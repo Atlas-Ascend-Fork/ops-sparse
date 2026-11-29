@@ -423,13 +423,16 @@ namespace {
             args->useCube = false;
             return ACL_SPARSE_STATUS_SUCCESS;
         }
+        // All execution paths narrow dimensions to uint32 tiling and use int32 CSR offsets.
+        CHECK_RET(spmv_stride::DimensionsFit(matInner->rows, matInner->cols, matInner->nnz,
+                      matInner->baseType == ACL_SPARSE_INDEX_BASE_ONE ? 1U : 0U),
+                  LOG_PRINT("[ERROR] SpMV: dimensions require uint32 rows/cols and int32 nnz+indexBase\n");
+                  return ACL_SPARSE_STATUS_INVALID_VALUE);
         const uint32_t valueBytes = valType == ACL_INT8 ? 1U :
             (valType == ACL_FLOAT16 || valType == ACL_BF16) ? 2U :
             valType == ACL_COMPLEX64 ? 8U : 4U;
         const uint32_t outputBytes = (outType == ACL_FLOAT16 || outType == ACL_BF16) ? 2U :
             outType == ACL_COMPLEX64 ? 8U : 4U;
-        CHECK_RET(matInner->rows != std::numeric_limits<uint64_t>::max(),
-                  return ACL_SPARSE_STATUS_INVALID_VALUE);
         const uint64_t lengths[5] = {matInner->rows + 1U, matInner->nnz, matInner->nnz,
                                      xRequired, yRequired};
         const int64_t strides[5] = {matInner->ptrStride, matInner->idxStride, matInner->valueStride,
@@ -444,10 +447,6 @@ namespace {
                       return ACL_SPARSE_STATUS_INVALID_VALUE);
             strided |= strides[i] != 1;
         }
-        CHECK_RET(!strided || spmv_stride::DimensionsFit(matInner->rows, matInner->cols, matInner->nnz,
-                      matInner->baseType == ACL_SPARSE_INDEX_BASE_ONE ? 1U : 0U),
-                  LOG_PRINT("[ERROR] SpMV: strided dimensions require uint32 rows/cols and int32 nnz+indexBase\n");
-                  return ACL_SPARSE_STATUS_INVALID_VALUE);
         size_t vectorBytes = 0;
         CHECK_RET(SpmvWorkspaceSize(opA, matA, vecY, computeType, vectorBytes) &&
                       spmv_stride::MakePlan(lengths, strides, widths, vectorBytes, args->stridePlan),

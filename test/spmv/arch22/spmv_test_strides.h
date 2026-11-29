@@ -91,7 +91,8 @@ template<typename T> static T StrideGet(const std::vector<uint8_t> &bytes, size_
 // Query only: fake nonnull device pointers are metadata and must never be dereferenced.
 static bool QuerySpmvStrideMetadata(aclsparseHandle_t handle, int64_t rows, int64_t cols,
                                     int64_t nnz, int base, bool accepted, bool transpose = false,
-                                    aclsparseSpMVAlg_t alg = ACL_SPARSE_SPMV_ALG_DEFAULT) {
+                                    aclsparseSpMVAlg_t alg = ACL_SPARSE_SPMV_ALG_DEFAULT,
+                                    int64_t stride = 2) {
     auto *fake = reinterpret_cast<void *>(0x10000);
     aclsparseSpMatDescr_t mat = nullptr;
     aclsparseDnVecDescr_t x = nullptr, y = nullptr;
@@ -100,8 +101,8 @@ static bool QuerySpmvStrideMetadata(aclsparseHandle_t handle, int64_t rows, int6
         base ? ACL_SPARSE_INDEX_BASE_ONE : ACL_SPARSE_INDEX_BASE_ZERO, ACL_FLOAT) == ACL_SPARSE_STATUS_SUCCESS &&
         aclsparseCreateDnVec(&x, transpose ? rows : cols, fake, ACL_FLOAT) == ACL_SPARSE_STATUS_SUCCESS &&
         aclsparseCreateDnVec(&y, transpose ? cols : rows, fake, ACL_FLOAT) == ACL_SPARSE_STATUS_SUCCESS &&
-        aclsparseDnVecSetStride(x, 2) == ACL_SPARSE_STATUS_SUCCESS &&
-        aclsparseDnVecSetStride(y, 2) == ACL_SPARSE_STATUS_SUCCESS;
+        aclsparseDnVecSetStride(x, stride) == ACL_SPARSE_STATUS_SUCCESS &&
+        aclsparseDnVecSetStride(y, stride) == ACL_SPARSE_STATUS_SUCCESS;
     float alpha = 1, beta = 0;
     size_t bytes = 123;
     auto status = created ? aclsparseSpMVGetBufferSize(handle,
@@ -117,17 +118,32 @@ static bool QuerySpmvStrideMetadata(aclsparseHandle_t handle, int64_t rows, int6
 static bool TestSpmvStrideMetadata(aclsparseHandle_t handle) {
     const int64_t u32 = std::numeric_limits<uint32_t>::max();
     const int64_t i32 = std::numeric_limits<int32_t>::max();
-    return QuerySpmvStrideMetadata(handle, u32 + 1, 1, 0, 0, false) &&
-        QuerySpmvStrideMetadata(handle, 1, u32 + 1, 0, 0, false) &&
-        QuerySpmvStrideMetadata(handle, 1, 1, i32 + 1, 0, false) &&
-        QuerySpmvStrideMetadata(handle, 1, 1, i32, 1, false) &&
-        QuerySpmvStrideMetadata(handle, 1, 1, i32, 0, true) &&
-        QuerySpmvStrideMetadata(handle, 1, 1, i32 - 1, 1, true) &&
-        QuerySpmvStrideMetadata(handle, u32, 1, 0, 0, true) &&
-        QuerySpmvStrideMetadata(handle, 1, u32, 0, 0, true) &&
-        QuerySpmvStrideMetadata(handle, 0, u32 + 1, i32 + 1, 0, true) &&
-        QuerySpmvStrideMetadata(handle, u32 + 1, 0, i32 + 1, 0, true, true) &&
-        QuerySpmvStrideMetadata(handle, 0, u32 + 1, 0, 0, true, false, ACL_SPARSE_SPMV_CSR_ALG_CUBE);
+    // Query both layouts and operations without allocating or reading device storage.
+    for (int64_t stride : {1, 2}) {
+        for (bool transpose : {false, true}) {
+            for (auto alg : {ACL_SPARSE_SPMV_ALG_DEFAULT, ACL_SPARSE_SPMV_CSR_ALG1,
+                             ACL_SPARSE_SPMV_CSR_ALG2, ACL_SPARSE_SPMV_CSR_ALG_CUBE}) {
+                if (transpose && alg == ACL_SPARSE_SPMV_CSR_ALG_CUBE) continue;
+                if (!QuerySpmvStrideMetadata(handle, u32 + 1, 1, 0, 0, false, transpose, alg, stride) ||
+                    !QuerySpmvStrideMetadata(handle, 1, u32 + 1, 0, 0, false, transpose, alg, stride) ||
+                    !QuerySpmvStrideMetadata(handle, 1, 1, i32 + 1, 0, false, transpose, alg, stride) ||
+                    !QuerySpmvStrideMetadata(handle, u32, 1, 0, 0, true, transpose, alg, stride) ||
+                    !QuerySpmvStrideMetadata(handle, 1, u32, 0, 0, true, transpose, alg, stride)) return false;
+                // CUBE queries for nonempty CSR may request platform-dependent workspace.
+                if (alg == ACL_SPARSE_SPMV_CSR_ALG_CUBE) continue;
+                if (!QuerySpmvStrideMetadata(handle, 1, 1, i32, 1, false, transpose, alg, stride) ||
+                    !QuerySpmvStrideMetadata(handle, 1, 1, i32, 0, true, transpose, alg, stride) ||
+                    !QuerySpmvStrideMetadata(handle, 1, 1, i32 - 1, 1, true, transpose, alg, stride)) return false;
+            }
+        }
+        if (!QuerySpmvStrideMetadata(handle, 0, u32 + 1, i32 + 1, 0, true,
+                                     false, ACL_SPARSE_SPMV_ALG_DEFAULT, stride) ||
+            !QuerySpmvStrideMetadata(handle, u32 + 1, 0, i32 + 1, 0, true,
+                                     true, ACL_SPARSE_SPMV_ALG_DEFAULT, stride) ||
+            !QuerySpmvStrideMetadata(handle, 0, u32 + 1, 0, 0, true,
+                                     false, ACL_SPARSE_SPMV_CSR_ALG_CUBE, stride)) return false;
+    }
+    return true;
 }
 
 // New fixture owns native byte buffers, allowing guards, offsets, and const input uploads.

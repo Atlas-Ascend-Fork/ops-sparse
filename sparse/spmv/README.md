@@ -366,8 +366,8 @@ ALG1/ALG2、beta=0 的 NaN Y、guard/gap、Y 非自然对齐、workspace 字节�
 同址更新全部五数组、CUBE 回退、宽转置及长度 1 的 `INT64_MAX` 步长。
 其中 Host 布局检查覆盖跨度/地址/对齐加法溢出，设备回归还检查 handle workspace 容量不足的错误码。
 
-非连续且输出非空时，arch22 新打包路径要求 rows/cols 可由 `uint32_t` 表示，
-且 `nnz + indexBase <= INT32_MAX`，以便原数值 tiling 和 I32 CSR 行偏移可表示输入；
-不满足时 query/execute 一致返回 `ACL_SPARSE_STATUS_INVALID_VALUE`。
-该检查不改变连续路径的既有能力。输出为空时 query 返回 0，执行直接 no-op，不构建打包 plan，
+输出非空时，arch22 的连续和非连续路径均要求 rows/cols 可由 `uint32_t` 表示，
+且 `nnz + indexBase <= INT32_MAX`，以便数值 tiling 和 I32 CSR 行偏移可表示输入。
+超出表示范围时，query/preprocess/execute 一致返回 `ACL_SPARSE_STATUS_INVALID_VALUE`。
+输出为空时 query 返回 0，执行直接 no-op，不构建打包 plan，
 也不施加上述新增范围限制；nnz=0 但 Y 非空仍执行 `beta * Y`。
