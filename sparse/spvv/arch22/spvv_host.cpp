@@ -132,6 +132,10 @@ aclsparseStatus_t aclsparseSpvv(aclsparseHandle_t handle, aclsparseOperation_t o
 
     // ---- Compute tiling ----
     auto ascendcPlatform = platform_ascendc::PlatformAscendCManager::GetInstance();
+    if (ascendcPlatform == nullptr) {
+        fprintf(stderr, "aclsparseSpvv: platform instance is nullptr\n");
+        return ACL_SPARSE_STATUS_INTERNAL_ERROR;
+    }
     uint32_t coreNum = ascendcPlatform->GetCoreNumAiv();
     if (coreNum == 0) {
         fprintf(stderr, "aclsparseSpvv: GetCoreNumAiv returned 0\n");
