@@ -281,7 +281,9 @@ inline NnzResult RunNnzStep(
         // NPU test wrapper: sync stream to ensure Nnz kernel completes before
         // reading nnzb. (Test wrapper sync for readback; operator host.cpp has
         // its own sync rules.)
-        aclrtSynchronizeStream(stream);
+        if (aclrtSynchronizeStream(stream) != ACL_SUCCESS) {
+            r.status = ACL_SPARSE_STATUS_EXECUTION_FAILED;
+        }
     }
     return r;
 }
@@ -369,7 +371,10 @@ inline void RunConvertAndReadback(
         dWorkspace, bufferSize, rowBlockDim, colBlockDim, dtype);
     if (result.convertRet != ACL_SPARSE_STATUS_SUCCESS) { return; }
 
-    aclrtSynchronizeStream(stream);
+    if (aclrtSynchronizeStream(stream) != ACL_SUCCESS) {
+        result.convertRet = ACL_SPARSE_STATUS_EXECUTION_FAILED;
+        return;
+    }
     csr2gebsr_npu_detail::ReadbackResults(
         result, dBsrRowPtr, dBsrColInd, dBsrVal,
         mb, blockSize, valSize, dtype);
