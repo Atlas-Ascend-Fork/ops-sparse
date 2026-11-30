@@ -1,0 +1,188 @@
+# -----------------------------------------------------------------------------------------------------------
+# Copyright (c) 2026 Huawei Technologies Co., Ltd.
+# This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+# CANN Open Software License Agreement Version 2.0 (the "License").
+# Please refer to the License for details. You may not use this file except in compliance with the License.
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+# INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+# See LICENSE in the root of the software repository for the full text of the License.
+# -----------------------------------------------------------------------------------------------------------
+
+"""Exercise the incremental check with real Git indexes and oat-py."""
+import importlib.util
+from datetime import datetime
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[2]
+HELPER = ROOT / "scripts/oat_check.py"
+spec = importlib.util.spec_from_file_location("oat_check", HELPER)
+helper = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(helper)
+
+
+class StagedPathsTest(unittest.TestCase):
+    def setUp(self):
+        if importlib.util.find_spec("oat") is None:
+            self.skipTest("Install oat-py to execute this integration suite")
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.repo = Path(self.directory.name)
+        for name in ("OAT.xml", "LICENSE", ".gitignore"):
+            shutil.copy2(ROOT / name, self.repo / name)
+        self.git("init", "-q")
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], cwd=str(self.repo), stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, check=True)
+
+    def add_file(self, name, compliant=False, stage=True):
+        path = self.repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        content = "int value = 1;\n"
+        if compliant:
+            header = HELPER.read_text(encoding="utf-8").splitlines()[1:11]
+            content = "\n".join("//" + line[1:] for line in header) + "\n" + content
+        path.write_text(content, encoding="utf-8")
+        if stage:
+            self.git("add", "--", name)
+        return path
+
+    def scan(self, *args):
+        result = subprocess.run([sys.executable, str(HELPER), *args], cwd=str(self.repo),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        summary = self.repo / "oat_reports/result.txt"
+        return result, summary.read_text(encoding="utf-8") if summary.exists() else ""
+
+    def test_bad_paths_are_scanned(self):
+        for name in ("plain.cpp", "host tests/bad case.cpp", "测试/用例.cpp", "quote'file.cpp"):
+            with self.subTest(name=name):
+                self.git("reset", "-q")
+                self.add_file(name)
+                result, summary = self.scan()
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("Files Checked: 1", summary)
+                self.assertIn("License Header Invalid Total Count: 1", summary)
+
+    def test_mixed_paths_count_actual_files(self):
+        self.add_file("plain.cpp")
+        self.add_file("host tests/bad case.cpp")
+        result, summary = self.scan()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("Files Checked: 2", summary)
+        self.assertIn("License Header Invalid Total Count: 2", summary)
+
+    def test_glob_name_does_not_select_unstaged_file(self):
+        self.add_file("case[1].cpp")
+        self.add_file("case1.cpp", compliant=True, stage=False)
+        result, summary = self.scan()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("Files Checked: 1", summary)
+
+    def test_explicit_space_path(self):
+        self.add_file("host tests/bad case.cpp", stage=False)
+        result, summary = self.scan("host tests/bad case.cpp")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("Files Checked: 1", summary)
+
+    def test_compliant_space_path_is_scanned(self):
+        self.add_file("host tests/good case.cpp", compliant=True)
+        result, summary = self.scan()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Files Checked: 1", summary)
+        timestamp = next(line[len("Scan Time: "):] for line in summary.splitlines()
+                         if line.startswith("Scan Time: "))
+        self.assertIsNotNone(datetime.fromisoformat(timestamp).utcoffset())
+
+    def test_empty_index(self):
+        result, summary = self.scan()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(summary, "")
+        self.assertFalse((self.repo / "oat_reports").exists())
+
+    def test_explicit_source_archive(self):
+        self.add_file("archive.cpp", stage=False)
+        shutil.rmtree(self.repo / ".git")
+        result, summary = self.scan("archive.cpp")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("Files Checked: 1", summary)
+        result, _ = self.scan()
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(b"not a git repository", result.stderr)
+
+    def test_unrepresentable_and_missing_paths_fail(self):
+        self.add_file("comma,name.cpp")
+        result, _ = self.scan()
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(b"comma-separated", result.stderr)
+        result, _ = self.scan("missing.cpp")
+        self.assertEqual(result.returncode, 2)
+
+    def test_git_error_fails(self):
+        environment = dict(os.environ, GIT_INDEX_FILE=str(self.repo / "broken-index"), LC_ALL="C")
+        (self.repo / "broken-index").write_bytes(b"invalid")
+        result = subprocess.run([sys.executable, str(HELPER)], cwd=str(self.repo),
+                                env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(b"index", result.stderr)
+
+    def test_report_requires_both_policy_counts(self):
+        with self.assertRaises(ValueError):
+            helper.report_sections("License Header Invalid Total Count: 0\n")
+        with self.assertRaises(ValueError):
+            helper.report_sections("Invalid File Type Total Count: 0\n" * 2)
+        counts, sections = helper.report_sections(
+            "Invalid File Type Total Count: 1\nName: bad.cpp\n"
+            "License Not Compatible Total Count: 0\n"
+            "License Header Invalid Total Count: 2\nName: other.cpp\n"
+            "Copyright Header Invalid Total Count: 1\nName: excluded.cpp\n")
+        self.assertEqual(sum(counts.values()), 3)
+        self.assertNotIn("Name: excluded.cpp", sections[helper.BLOCKING_HEADERS[1]])
+
+
+class GitFailureTest(unittest.TestCase):
+    def test_repository_probe_uses_stable_locale(self):
+        result = subprocess.CompletedProcess(
+            ["git"], 128, stdout=b"", stderr=b"fatal: not a git repository")
+        environment = dict(os.environ, LC_ALL="zh_CN.UTF-8")
+        with mock.patch.object(helper.os, "environ", environment):
+            with mock.patch.object(helper.subprocess, "run", return_value=result) as run:
+                self.assertEqual(helper.repository_root(True), Path.cwd())
+        self.assertEqual(run.call_args[1]["env"]["LC_ALL"], "C")
+        self.assertTrue(Path(run.call_args[0][0][0]).is_absolute())
+
+    def test_explicit_paths_do_not_hide_repository_errors(self):
+        result = subprocess.CompletedProcess(
+            ["git"], 128, stdout=b"", stderr=b"fatal: detected dubious ownership")
+        with mock.patch.object(helper.subprocess, "run", return_value=result):
+            with self.assertRaises(subprocess.CalledProcessError):
+                helper.repository_root(True)
+
+    def test_git_diagnostic_is_reported(self):
+        error = subprocess.CalledProcessError(128, ["git"], stderr=b"fatal: index file corrupt")
+        with mock.patch.object(helper, "repository_root", side_effect=error):
+            with self.assertLogs(helper.LOGGER, level="ERROR") as records:
+                self.assertEqual(helper.main(["explicit.cpp"]), 2)
+        self.assertIn("fatal: index file corrupt", records.output[0])
+
+    def test_staged_query_uses_absolute_git_path(self):
+        result = subprocess.CompletedProcess(["git"], 0, stdout=b"", stderr=b"")
+        with mock.patch.object(helper.subprocess, "run", return_value=result) as run:
+            self.assertEqual(helper.collect_files(Path.cwd(), []), [])
+        self.assertTrue(Path(run.call_args[0][0][0]).is_absolute())
+
+    def test_missing_git_fails_for_explicit_files(self):
+        with mock.patch.object(helper.shutil, "which", return_value=None):
+            with self.assertLogs(helper.LOGGER, level="ERROR") as records:
+                self.assertEqual(helper.main(["explicit.cpp"]), 2)
+        self.assertIn("Git executable was not found", records.output[0])
+
+
+if __name__ == "__main__":
+    unittest.main()
