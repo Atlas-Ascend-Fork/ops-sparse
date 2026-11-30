@@ -255,7 +255,7 @@ __aicore__ inline void SpmvBindRowRange(AscendC::GlobalTensor<int32_t> &rowPtrGm
                                         uint32_t indexBase,
                                         uint32_t &startValIdx, uint32_t &endValIdx) {
     if (blockRowNum > 0) {
-        rowPtrGm.SetGlobalBuffer((__gm__ int32_t *)csrRowPtr + startRow, blockRowNum + 1);
+        rowPtrGm.SetGlobalBuffer((__gm__ int32_t *)csrRowPtr + startRow, static_cast<uint64_t>(blockRowNum) + 1);
         int32_t s = rowPtrGm(0) - static_cast<int32_t>(indexBase);
         int32_t e = rowPtrGm(blockRowNum) - static_cast<int32_t>(indexBase);
         startValIdx = (e >= s) ? static_cast<uint32_t>(s) : 0;
@@ -264,6 +264,21 @@ __aicore__ inline void SpmvBindRowRange(AscendC::GlobalTensor<int32_t> &rowPtrGm
         startValIdx = 0;
         endValIdx = 0;
     }
+}
+
+template <bool INPUT_COMPLEX>
+__aicore__ inline void SpmvBindComplexCsrRange(
+    AscendC::GlobalTensor<int32_t> &rowPtrGm, AscendC::GlobalTensor<int32_t> &colIndGm,
+    AscendC::GlobalTensor<float> &valGm, GM_ADDR csrRowPtr, GM_ADDR csrColInd, GM_ADDR csrVal,
+    uint32_t startRow, uint32_t blockRowNum, uint32_t indexBase, uint32_t &startValIdx, uint32_t &endValIdx) {
+    SpmvBindRowRange(rowPtrGm, csrRowPtr, startRow, blockRowNum, indexBase, startValIdx, endValIdx);
+    if (blockRowNum == 0) {
+        return;
+    }
+    constexpr uint64_t lanesPerValue = INPUT_COMPLEX ? 2 : 1;
+    const uint32_t nnz = endValIdx - startValIdx;
+    colIndGm.SetGlobalBuffer((__gm__ int32_t *)csrColInd + startValIdx, nnz);
+    valGm.SetGlobalBuffer((__gm__ float *)csrVal + startValIdx * lanesPerValue, nnz * lanesPerValue);
 }
 
 // ValT -> CompT 转换：16bit 走矢量 Cast（禁止标量转换）；USE_HALF_I8 时 int8->float
@@ -462,13 +477,13 @@ __aicore__ inline void SpmvAccumulateTileSegs(KT &kernel, uint32_t indexBase,
 // TwoProd 守卫外提：tileSafe 为真（tile 级谓词已判定安全）时全部行段走无守卫
 // 快路径；否则逐行段由 kernel.RowDsSafe 判定（行内 max|val| 与该行的 x 值合成
 // 上界），按行选快/慢路径；absAlphaMax 为 |alpha|（复数取实虚部最大者）
-template <typename KT, typename CompT>
+template <typename KT, typename CompT, typename OffsetT>
 __aicore__ inline void SpmvAccumulateTileSegsDs(KT &kernel, uint32_t indexBase,
     const __ubuf__ int32_t *rpPtr, const __ubuf__ int32_t *colPtr,
     const __ubuf__ CompT *valPtr, const __ubuf__ CompT *xRowPtr,
     __ubuf__ float *accPtr, __ubuf__ float *accLoPtr,
     uint32_t row, uint32_t groupCount, int32_t t0, int32_t t1,
-    uint32_t winStart, uint32_t winEnd, bool tileSafe, float absAlphaMax) {
+    OffsetT winStart, OffsetT winEnd, bool tileSafe, float absAlphaMax) {
     SpmvRowSegCursor cur;
     cur.Init(rpPtr, indexBase, row, groupCount, t0, t1);
     uint32_t r;
@@ -1958,11 +1973,14 @@ private:
                                       int32_t &groupNnz0, int32_t &groupNnz1);
     // 均匀行长检测：全组行长均为 2 的幂 L（8<=L<=TILE 且对齐组起点）时返回 L，否则 0
     __aicore__ inline int32_t DetectUniformRowLen(uint32_t groupCount, int32_t groupNnz0);
-    __aicore__ inline void LoadXWindow(uint32_t winStart, uint32_t winFloats);
+    __aicore__ inline void LoadXWindow(uint64_t winStart, uint32_t winFloats);
+    __aicore__ inline void AccumulateWindow(uint64_t winStart, uint32_t winFloats, uint32_t winCountTotal,
+                                           uint32_t groupCount, int32_t groupNnz0, int32_t groupNnz1,
+                                           int32_t uniformL);
     // 软件流水预取一拍 colIdx/valsF（colIdx/valsF 在矢量阶段后不再被读）
     __aicore__ inline void PrefetchNzTile(int32_t nextT0, int32_t groupNnz1);
     // 矢量聚集本拍积：gather 偏移以字节为单位；多窗口时钳位 + Compare 掩码 + Select 置零
-    __aicore__ inline void GatherProdTile(uint32_t winStart, uint32_t winFloats,
+    __aicore__ inline void GatherProdTile(uint64_t winStart, uint32_t winFloats,
                                           uint32_t winCountTotal, int32_t valid);
     // indexBase 与窗口起点合并移位 + 多窗口钳位（同 V 流水按发射序执行，无需 barrier）
     __aicore__ inline void ClampColIdxForMultiWin(const AscendC::LocalTensor<int32_t> &colIdx,
@@ -2030,18 +2048,14 @@ __aicore__ inline void SpmvKernelC64<INPUT_COMPLEX>::Init(
     // 均分行：前 tempRowNum 个核各多拿一行
     SpmvSplitBlockRange(totalRowsNum, blockNum, this->blockRowNum, this->startRow);
 
+    // GM views use 64-bit element counts/offsets; doubling must happen after widening.
     xVecFGm.SetGlobalBuffer((__gm__ float *)xVec,
-                            this->totalColsNum * (INPUT_COMPLEX ? 2 : 1));
-    yVecFGm.SetGlobalBuffer((__gm__ float *)yVec + this->startRow * 2, this->blockRowNum * 2);
+                            static_cast<uint64_t>(this->totalColsNum) * (INPUT_COMPLEX ? 2 : 1));
+    yVecFGm.SetGlobalBuffer((__gm__ float *)yVec + static_cast<uint64_t>(this->startRow) * 2,
+                            static_cast<uint64_t>(this->blockRowNum) * 2);
 
-    SpmvBindRowRange(csrRowPtrGm, csrRowPtr, this->startRow, this->blockRowNum, this->indexBase,
-                     this->startValIdx, this->endValIdx);
-    if (this->blockRowNum > 0) {
-        csrColIndGm.SetGlobalBuffer((__gm__ int32_t *)csrColInd + this->startValIdx,
-                                    this->endValIdx - this->startValIdx);
-        csrValFGm.SetGlobalBuffer((__gm__ float *)csrVal + this->startValIdx * (INPUT_COMPLEX ? 2 : 1),
-                                  (this->endValIdx - this->startValIdx) * (INPUT_COMPLEX ? 2 : 1));
-    }
+    SpmvBindComplexCsrRange<INPUT_COMPLEX>(csrRowPtrGm, csrColIndGm, csrValFGm, csrRowPtr, csrColInd, csrVal,
+        this->startRow, this->blockRowNum, this->indexBase, this->startValIdx, this->endValIdx);
 
     pipe.InitBuffer(bufRowPtr, (SPMV_ROW_GROUP + 1) * sizeof(int32_t));
     pipe.InitBuffer(bufAccR, SPMV_ROW_GROUP * sizeof(float));
@@ -2076,7 +2090,8 @@ __aicore__ inline void SpmvKernelC64<INPUT_COMPLEX>::LoadNzTile(int32_t t0, int3
     AscendC::DataCopyExtParams cpV{1, (uint32_t)(valFloats * sizeof(float)), 0, 0, 0};
     AscendC::DataCopyPadExtParams<float> padV{false, 0, 0, 0};
     AscendC::DataCopyPad(
-        valsF, csrValFGm[(t0 - static_cast<int32_t>(this->startValIdx)) * (INPUT_COMPLEX ? 2 : 1)],
+        valsF, csrValFGm[static_cast<uint64_t>(t0 - static_cast<int32_t>(this->startValIdx)) *
+                        (INPUT_COMPLEX ? 2 : 1)],
         cpV, padV);
 }
 
@@ -2123,7 +2138,7 @@ __aicore__ inline int32_t SpmvKernelC64<INPUT_COMPLEX>::DetectUniformRowLen(
 
 template <bool INPUT_COMPLEX>
 __aicore__ inline void SpmvKernelC64<INPUT_COMPLEX>::LoadXWindow(
-    uint32_t winStart, uint32_t winFloats) {
+    uint64_t winStart, uint32_t winFloats) {
     AscendC::LocalTensor<float> xWin = bufXWin.Get<float>();
     // WAR：等上一窗口矢量 Gather 读完 xWin，再由 MTE2 覆写
     AscendC::PipeBarrier<PIPE_V>();
@@ -2179,12 +2194,12 @@ __aicore__ inline void SpmvKernelC64<INPUT_COMPLEX>::ComplexMulProdTile(
 
 template <bool INPUT_COMPLEX>
 __aicore__ inline void SpmvKernelC64<INPUT_COMPLEX>::GatherProdTile(
-    uint32_t winStart, uint32_t winFloats, uint32_t winCountTotal, int32_t valid) {
+    uint64_t winStart, uint32_t winFloats, uint32_t winCountTotal, int32_t valid) {
     AscendC::LocalTensor<int32_t> colIdx = bufColIdx.Get<int32_t>();
     AscendC::LocalTensor<float> valsF = bufValsF.Get<float>();
     AscendC::LocalTensor<float> xWin = bufXWin.Get<float>();
     const uint32_t winCElems = INPUT_COMPLEX ? (winFloats >> 1) : winFloats;
-    const uint32_t winCStart = INPUT_COMPLEX ? (winStart >> 1) : winStart;
+    const uint32_t winCStart = static_cast<uint32_t>(INPUT_COMPLEX ? (winStart >> 1) : winStart);
     AscendC::LocalTensor<float> prodR = bufProdR.Get<float>();
     AscendC::LocalTensor<float> xr = bufXr.Get<float>();
     AscendC::LocalTensor<int32_t> prodI32 = prodR.ReinterpretCast<int32_t>();
@@ -2332,7 +2347,7 @@ __aicore__ inline void SpmvKernelC64<INPUT_COMPLEX>::FinalizeGroup(uint32_t grou
     if (this->readY != 0) {
         AscendC::DataCopyExtParams cp{1, (uint32_t)(2 * groupCount * sizeof(float)), 0, 0, 0};
         AscendC::DataCopyPadExtParams<float> pad{false, 0, 0, 0};
-        AscendC::DataCopyPad(yTile, yVecFGm[groupStart * 2], cp, pad);
+        AscendC::DataCopyPad(yTile, yVecFGm[static_cast<uint64_t>(groupStart) * 2], cp, pad);
         // MTE2→标量读 yTile
         AscendC::PipeBarrier<PIPE_MTE2>();
     }
@@ -2355,9 +2370,46 @@ __aicore__ inline void SpmvKernelC64<INPUT_COMPLEX>::FinalizeGroup(uint32_t grou
     // 标量写 outBuf→MTE3 写出：无细粒度屏障可用，保留全屏障
     AscendC::PipeBarrier<PIPE_ALL>();
     AscendC::DataCopyExtParams cp{1, (uint32_t)(2 * groupCount * sizeof(float)), 0, 0, 0};
-    AscendC::DataCopyPad(yVecFGm[groupStart * 2], outBuf, cp);
+    AscendC::DataCopyPad(yVecFGm[static_cast<uint64_t>(groupStart) * 2], outBuf, cp);
     // MTE3 读 outBuf→次组 xWin 覆写 WAR（outBuf 复用 bufXWin），保留全屏障
     AscendC::PipeBarrier<PIPE_ALL>();
+}
+
+template <bool INPUT_COMPLEX>
+__aicore__ inline void SpmvKernelC64<INPUT_COMPLEX>::AccumulateWindow(
+    uint64_t winStart, uint32_t winFloats, uint32_t winCountTotal, uint32_t groupCount,
+    int32_t groupNnz0, int32_t groupNnz1, int32_t uniformL) {
+    LoadXWindow(winStart, winFloats);
+
+    uint32_t row = 0;
+    // 软件流水：先预取首拍；每拍矢量算完即发射下一拍 DMA（colIdx/valsF 在
+    // 矢量阶段后不再被读），让 DMA 与行段求和重叠，隐藏 GM 访存延迟
+    int32_t t0 = groupNnz0;
+    PrefetchNzTile(t0, groupNnz1);
+    for (; t0 < groupNnz1;) {
+        int32_t valid = groupNnz1 - t0;
+        if (valid > static_cast<int32_t>(SPMV_TILE_ELEMS_C64))
+            valid = SPMV_TILE_ELEMS_C64;
+        const int32_t t1 = t0 + valid;
+
+        // 等本拍 DMA 完成：MTE2→矢量 Gather，实测 PipeBarrier<PIPE_MTE2> 对 MTE2→V 不可靠（arch22），保留全屏障
+        AscendC::PipeBarrier<PIPE_ALL>();
+        GatherProdTile(winStart, winFloats, winCountTotal, valid);
+        // Gather 的写在 arch22 上不被 PipeBarrier<PIPE_V> 覆盖（实测确定性失败），保留全屏障
+        AscendC::PipeBarrier<PIPE_ALL>();
+        // 预取下一拍（colIdx/valsF 在矢量阶段后不再被读，DMA 与下方求和重叠）
+        PrefetchNzTile(t1, groupNnz1);
+
+        // 按行段求和进 accR/accI：均匀行长（组级检测 uniformL）时用对数折叠；
+        // 否则回退多累加器标量求和（行段游标跳过整段在 tile 前的行）
+        if (uniformL > 0) {
+            SumUniformTile(valid, uniformL, groupNnz0, t0);
+        }
+        else {
+            SumGenericTile(t0, t1, row, groupCount);
+        }
+        t0 = t1;
+    }
 }
 
 template <bool INPUT_COMPLEX>
@@ -2366,8 +2418,9 @@ __aicore__ inline void SpmvKernelC64<INPUT_COMPLEX>::Process() {
         return;
 
     // 窗口 float 总数（复数时 2*cols，窗口按偶数边界对齐，不拆散复数）
-    const uint32_t xFloats = this->totalColsNum * (INPUT_COMPLEX ? 2 : 1);
-    const uint32_t winCountTotal = (xFloats + XWIN_FLOATS - 1) / XWIN_FLOATS;
+    const uint64_t xFloats = static_cast<uint64_t>(this->totalColsNum) * (INPUT_COMPLEX ? 2 : 1);
+    const uint32_t winCountTotal = static_cast<uint32_t>((xFloats + XWIN_FLOATS - 1) / XWIN_FLOATS);
+    constexpr uint64_t MAX_CSR_COLUMN_INDEX = 0x7fffffffULL;
 
     if constexpr (INPUT_COMPLEX) {
         // vals 解交错字节偏移：iota8 = 8j 与 8j+4，一次构建全程复用
@@ -2379,8 +2432,9 @@ __aicore__ inline void SpmvKernelC64<INPUT_COMPLEX>::Process() {
         AscendC::PipeBarrier<PIPE_V>();
     }
 
-    for (uint32_t groupStart = 0; groupStart < this->blockRowNum; groupStart += SPMV_ROW_GROUP) {
-        uint32_t groupCount = this->blockRowNum - groupStart;
+    uint32_t groupCount = 0;
+    for (uint32_t groupStart = 0; groupStart < this->blockRowNum; groupStart += groupCount) {
+        groupCount = this->blockRowNum - groupStart;
         if (groupCount > SPMV_ROW_GROUP)
             groupCount = SPMV_ROW_GROUP;
 
@@ -2389,42 +2443,15 @@ __aicore__ inline void SpmvKernelC64<INPUT_COMPLEX>::Process() {
         const int32_t uniformL = DetectUniformRowLen(groupCount, groupNnz0);
 
         for (uint32_t w = 0; w < winCountTotal; w++) {
-            const uint32_t winStart = w * XWIN_FLOATS;
-            uint32_t winFloats = xFloats - winStart;
-            if (winFloats > XWIN_FLOATS)
-                winFloats = XWIN_FLOATS;
-            const uint32_t winEnd = winStart + winFloats;
+            const uint64_t winStart = static_cast<uint64_t>(w) * XWIN_FLOATS;
+            const uint32_t winFloats = static_cast<uint32_t>(
+                xFloats - winStart < XWIN_FLOATS ? xFloats - winStart : XWIN_FLOATS);
+            // CSR columns are int32; later windows cannot contain a valid index.
+            const uint64_t winCStart = INPUT_COMPLEX ? winStart / 2 : winStart;
+            if (winCStart + this->indexBase > MAX_CSR_COLUMN_INDEX)
+                break;
 
-            LoadXWindow(winStart, winFloats);
-
-            uint32_t row = 0;
-            // 软件流水：先预取首拍；每拍矢量算完即发射下一拍 DMA（colIdx/valsF 在
-            // 矢量阶段后不再被读），让 DMA 与行段求和重叠，隐藏 GM 访存延迟
-            int32_t t0 = groupNnz0;
-            PrefetchNzTile(t0, groupNnz1);
-            for (; t0 < groupNnz1; t0 += SPMV_TILE_ELEMS_C64) {
-                int32_t valid = groupNnz1 - t0;
-                if (valid > static_cast<int32_t>(SPMV_TILE_ELEMS_C64))
-                    valid = SPMV_TILE_ELEMS_C64;
-                const int32_t t1 = t0 + valid;
-
-                // 等本拍 DMA 完成：MTE2→矢量 Gather，实测 PipeBarrier<PIPE_MTE2> 对 MTE2→V 不可靠（arch22），保留全屏障
-                AscendC::PipeBarrier<PIPE_ALL>();
-                GatherProdTile(winStart, winFloats, winCountTotal, valid);
-                // Gather 的写在 arch22 上不被 PipeBarrier<PIPE_V> 覆盖（实测确定性失败），保留全屏障
-                AscendC::PipeBarrier<PIPE_ALL>();
-                // 预取下一拍（colIdx/valsF 在矢量阶段后不再被读，DMA 与下方求和重叠）
-                PrefetchNzTile(t1, groupNnz1);
-
-                // 按行段求和进 accR/accI：均匀行长（组级检测 uniformL）时用对数折叠；
-                // 否则回退多累加器标量求和（行段游标跳过整段在 tile 前的行）
-                if (uniformL > 0) {
-                    SumUniformTile(valid, uniformL, groupNnz0, t0);
-                }
-                else {
-                    SumGenericTile(t0, t1, row, groupCount);
-                }
-            }
+            AccumulateWindow(winStart, winFloats, winCountTotal, groupCount, groupNnz0, groupNnz1, uniformL);
         }
         FinalizeGroup(groupStart, groupCount);
     }
@@ -2464,13 +2491,13 @@ public:
                                            const __ubuf__ int32_t *colPtr, const __ubuf__ float *valPtr,
                                            const __ubuf__ float *xRowPtr, __ubuf__ float *accPtr,
                                            __ubuf__ float *accLoPtr, int32_t t0,
-                                           uint32_t winStart, uint32_t winEnd);
+                                           uint64_t winStart, uint64_t winEnd);
     // 行级安全谓词（守卫外提）：行段内（限窗口）max|val 分量| 与本行 max|x 分量|
     // 的上界乘积覆盖复乘 4 个实数积与 alpha 结合 4 个实数积的全部溢出风险
     __aicore__ inline bool RowDsSafe(uint32_t r, int32_t lo, int32_t hi,
                                      const __ubuf__ int32_t *colPtr, const __ubuf__ float *valPtr,
                                      const __ubuf__ float *xRowPtr, int32_t t0,
-                                     uint32_t winStart, uint32_t winEnd, float absAlphaMax);
+                                     uint64_t winStart, uint64_t winEnd, float absAlphaMax);
 
 private:
     __aicore__ inline void ScaleBeta();
@@ -2481,7 +2508,7 @@ private:
     // 行组头：rowPtr 批量入 UB + 本组 x 入 UB + 本组 nnz 区间
     __aicore__ inline SpmvGroupHead BeginGroup(uint32_t groupStart);
     __aicore__ inline void AccumulateWindow(uint32_t winStart, uint32_t winEnd);
-    __aicore__ inline void AccumulateWindowDs(uint32_t winStart, uint32_t winEnd);
+    __aicore__ inline void AccumulateWindowDs(uint64_t winStart, uint64_t winEnd);
     __aicore__ inline void FinalizeDs();
     // 矢量 TwoSum 合并第 g 组 (hi, lo) 平面（分量独立）
     __aicore__ inline void MergeGroupPlanes(uint32_t g, uint32_t chunkFloats, uint32_t col0,
@@ -2516,7 +2543,7 @@ private:
     uint32_t yBlockStart;
     uint32_t yBlockCount;
     uint32_t dsGroups;   // 参与累加的核组数 = min(blockNum, max(rows,1))
-    uint32_t dsStride;   // 每核每平面 float 数 = roundUp(2*cols, 8)
+    uint64_t dsStride;   // 每核每平面 float 数 = roundUp(2*cols, 8)
 };
 
 template <bool INPUT_COMPLEX>
@@ -2536,7 +2563,7 @@ __aicore__ inline void SpmvKernelC64Trans<INPUT_COMPLEX>::Init(
         uint32_t rr = totalRowsNum > 0 ? totalRowsNum : 1;
         this->dsGroups = blockNum > 0 && blockNum < rr ? blockNum : rr;
         // 每核每平面 float 数（复数 2*cols）按 32B（8 float）对齐
-        this->dsStride = (2 * totalColsNum + 7) / 8 * 8;
+        this->dsStride = (static_cast<uint64_t>(totalColsNum) * 2 + 7) / 8 * 8;
     }
     if (blockNum > 0) {
         // 均分行：前 tempRowNum 个核各多拿一行
@@ -2549,19 +2576,14 @@ __aicore__ inline void SpmvKernelC64Trans<INPUT_COMPLEX>::Init(
         this->yBlockCount = 0;
     }
 
+    // GM views use 64-bit element counts/offsets; doubling must happen after widening.
     xVecFGm.SetGlobalBuffer((__gm__ float *)xVec,
-                            this->totalRowsNum * (INPUT_COMPLEX ? 2 : 1));
-    yVecFGm.SetGlobalBuffer((__gm__ float *)yVec, this->totalColsNum * 2);
-    wsGm.SetGlobalBuffer((__gm__ float *)ws, 2 * this->dsGroups * this->dsStride);
+                            static_cast<uint64_t>(this->totalRowsNum) * (INPUT_COMPLEX ? 2 : 1));
+    yVecFGm.SetGlobalBuffer((__gm__ float *)yVec, static_cast<uint64_t>(this->totalColsNum) * 2);
+    wsGm.SetGlobalBuffer((__gm__ float *)ws, static_cast<uint64_t>(2) * this->dsGroups * this->dsStride);
 
-    SpmvBindRowRange(csrRowPtrGm, csrRowPtr, this->startRow, this->blockRowNum, this->indexBase,
-                     this->startValIdx, this->endValIdx);
-    if (this->blockRowNum > 0) {
-        csrColIndGm.SetGlobalBuffer((__gm__ int32_t *)csrColInd + this->startValIdx,
-                                    this->endValIdx - this->startValIdx);
-        csrValFGm.SetGlobalBuffer((__gm__ float *)csrVal + this->startValIdx * (INPUT_COMPLEX ? 2 : 1),
-                                  (this->endValIdx - this->startValIdx) * (INPUT_COMPLEX ? 2 : 1));
-    }
+    SpmvBindComplexCsrRange<INPUT_COMPLEX>(csrRowPtrGm, csrColIndGm, csrValFGm, csrRowPtr, csrColInd, csrVal,
+        this->startRow, this->blockRowNum, this->indexBase, this->startValIdx, this->endValIdx);
 
     pipe.InitBuffer(bufRowPtr, (SPMV_ROW_GROUP + 1) * sizeof(int32_t));
     pipe.InitBuffer(bufXRow, SPMV_ROW_GROUP * (INPUT_COMPLEX ? 2 : 1) * sizeof(float));
@@ -2624,7 +2646,7 @@ __aicore__ inline void SpmvKernelC64Trans<INPUT_COMPLEX>::LoadXGroup(
     AscendC::DataCopyExtParams cpX{1,
         (uint32_t)(count * (INPUT_COMPLEX ? 2 : 1) * sizeof(float)), 0, 0, 0};
     AscendC::DataCopyPadExtParams<float> padX{false, 0, 0, 0};
-    AscendC::DataCopyPad(xRow, xVecFGm[globalRow * (INPUT_COMPLEX ? 2 : 1)], cpX, padX);
+    AscendC::DataCopyPad(xRow, xVecFGm[static_cast<uint64_t>(globalRow) * (INPUT_COMPLEX ? 2 : 1)], cpX, padX);
     // MTE2→标量读 xRow
     AscendC::PipeBarrier<PIPE_MTE2>();
 }
@@ -2638,7 +2660,8 @@ __aicore__ inline void SpmvKernelC64Trans<INPUT_COMPLEX>::LoadNzTile(int32_t t0,
     AscendC::DataCopyExtParams cpV{1, (uint32_t)(valFloats * sizeof(float)), 0, 0, 0};
     AscendC::DataCopyPadExtParams<float> padV{false, 0, 0, 0};
     AscendC::DataCopyPad(valsF,
-        csrValFGm[(t0 - static_cast<int32_t>(this->startValIdx)) * (INPUT_COMPLEX ? 2 : 1)],
+        csrValFGm[static_cast<uint64_t>(t0 - static_cast<int32_t>(this->startValIdx)) *
+                  (INPUT_COMPLEX ? 2 : 1)],
         cpV, padV);
     // MTE2→矢量 Adds（减基）：实测 PipeBarrier<PIPE_MTE2> 对 MTE2→V 不可靠（arch22），保留全屏障
     AscendC::PipeBarrier<PIPE_ALL>();
@@ -2693,7 +2716,7 @@ __aicore__ inline void SpmvKernelC64Trans<INPUT_COMPLEX>::AccumulateWindow(
 
 template <bool INPUT_COMPLEX>
 __aicore__ inline void SpmvKernelC64Trans<INPUT_COMPLEX>::AccumulateWindowDs(
-    uint32_t winStart, uint32_t winEnd) {
+    uint64_t winStart, uint64_t winEnd) {
     AscendC::LocalTensor<int32_t> rowPtr = bufRowPtr.Get<int32_t>();
     AscendC::LocalTensor<float> xRow = bufXRow.Get<float>();
     AscendC::LocalTensor<int32_t> colIdx = bufColIdx.Get<int32_t>();
@@ -2704,16 +2727,17 @@ __aicore__ inline void SpmvKernelC64Trans<INPUT_COMPLEX>::AccumulateWindowDs(
     const float absAlphaMax = SpmvAbsF(this->alphaRe) > SpmvAbsF(this->alphaIm) ?
                               SpmvAbsF(this->alphaRe) : SpmvAbsF(this->alphaIm);
 
-    for (uint32_t groupStart = 0; groupStart < this->blockRowNum; groupStart += SPMV_ROW_GROUP) {
+    uint32_t groupCount = 0;
+    for (uint32_t groupStart = 0; groupStart < this->blockRowNum; groupStart += groupCount) {
         const SpmvGroupHead head = BeginGroup(groupStart);
-        const uint32_t groupCount = head.groupCount;
+        groupCount = head.groupCount;
         // 守卫外提谓词的组级量：本组 x 的 max|x 分量|（矢量归约借 bufRedWk）。
         // xRow 由 DMA 直写（LoadXGroup 仅 PIPE_MTE2 收尾，MTE2→V 实测不可靠），补全屏障
         AscendC::PipeBarrier<PIPE_ALL>();
         const float grpMaxX = SpmvVecMaxAbs(
             xRow, static_cast<int32_t>(groupCount * (INPUT_COMPLEX ? 2 : 1)), redWk);
         uint32_t row = 0;
-        for (int32_t t0 = head.groupNnz0; t0 < head.groupNnz1; t0 += SPMV_TILE_ELEMS) {
+        for (int32_t t0 = head.groupNnz0; t0 < head.groupNnz1;) {
             int32_t valid;
             const int32_t t1 = SpmvBeginTile(t0, head.groupNnz1, valid);
             LoadNzTile(t0, valid);
@@ -2742,6 +2766,7 @@ __aicore__ inline void SpmvKernelC64Trans<INPUT_COMPLEX>::AccumulateWindowDs(
             SpmvAccumulateTileSegsDs(*this, this->indexBase, rpPtr, colPtr, valPtr, xRowPtr,
                                      accPtr, accLoPtr, row, groupCount, t0, t1, winStart, winEnd,
                                      tileSafe, absAlphaMax);
+            t0 = t1;
         }
     }
 }
@@ -2786,12 +2811,12 @@ __aicore__ inline void SpmvKernelC64Trans<INPUT_COMPLEX>::AccumulateSegDs(
     uint32_t r, int32_t lo, int32_t hi,
     const __ubuf__ int32_t *colPtr, const __ubuf__ float *valPtr, const __ubuf__ float *xRowPtr,
     __ubuf__ float *accPtr, __ubuf__ float *accLoPtr, int32_t t0,
-    uint32_t winStart, uint32_t winEnd) {
+    uint64_t winStart, uint64_t winEnd) {
     float xr, xi;
     SpmvFetchXRI<INPUT_COMPLEX>(xRowPtr, r, xr, xi);
     for (int32_t j = lo; j < hi; j++) {
         int32_t c = colPtr[j - t0];
-        uint32_t yIdx = 2u * static_cast<uint32_t>(c);
+        uint64_t yIdx = static_cast<uint64_t>(c) * 2;
         if (yIdx >= winStart && yIdx < winEnd) {
             // p = v * x（复数，Dekker 精确积分量）
             float prH, prL, piH, piL;
@@ -2824,7 +2849,7 @@ __aicore__ inline void SpmvKernelC64Trans<INPUT_COMPLEX>::AccumulateSegDs(
             SpmvTwoSum(a, b, t, te);
             ciH = t; ciL = te + ae + be + (this->alphaRe * piL + this->alphaIm * prL);
             // TwoSum 合并入 (acc, accLo)
-            uint32_t slot = yIdx - winStart;
+            uint32_t slot = static_cast<uint32_t>(yIdx - winStart);
             SpmvDsMerge(accPtr, accLoPtr, slot, crH, crL);
             SpmvDsMerge(accPtr, accLoPtr, slot + 1, ciH, ciL);
         }
@@ -2840,7 +2865,7 @@ template <bool INPUT_COMPLEX>
 __aicore__ inline bool SpmvKernelC64Trans<INPUT_COMPLEX>::RowDsSafe(
     uint32_t r, int32_t lo, int32_t hi,
     const __ubuf__ int32_t *colPtr, const __ubuf__ float *valPtr, const __ubuf__ float *xRowPtr,
-    int32_t t0, uint32_t winStart, uint32_t winEnd, float absAlphaMax) {
+    int32_t t0, uint64_t winStart, uint64_t winEnd, float absAlphaMax) {
     float xr, xi;
     SpmvFetchXRI<INPUT_COMPLEX>(xRowPtr, r, xr, xi);
     const float ar = SpmvAbsF(xr), ai = SpmvAbsF(xi);
@@ -2848,7 +2873,7 @@ __aicore__ inline bool SpmvKernelC64Trans<INPUT_COMPLEX>::RowDsSafe(
     float rowMax = 0.0f;
     for (int32_t j = lo; j < hi; j++) {
         int32_t c = colPtr[j - t0];
-        uint32_t yIdx = 2u * static_cast<uint32_t>(c);
+        uint64_t yIdx = static_cast<uint64_t>(c) * 2;
         if (yIdx >= winStart && yIdx < winEnd) {
             float av = SpmvAbsF(valPtr[(j - t0) * (INPUT_COMPLEX ? 2 : 1)]);
             rowMax = av > rowMax ? av : rowMax;
@@ -2877,10 +2902,11 @@ __aicore__ inline void SpmvKernelC64Trans<INPUT_COMPLEX>::FinalizeDs() {
     const uint32_t tmpVOff = 8192;  // tmpV = big[8192]
     const uint32_t y0Off = 8192;    // y0 staging = bigLo[8192]
 
-    for (uint32_t colOff = 0; colOff < this->yBlockCount; colOff += SPMV_TILE_ELEMS_C64) {
-        uint32_t chunkCols = SPMV_TILE_ELEMS_C64;
-        if (colOff + chunkCols > this->yBlockCount)
-            chunkCols = this->yBlockCount - colOff;
+    uint32_t chunkCols = 0;
+    for (uint32_t colOff = 0; colOff < this->yBlockCount; colOff += chunkCols) {
+        chunkCols = this->yBlockCount - colOff;
+        if (chunkCols > SPMV_TILE_ELEMS_C64)
+            chunkCols = SPMV_TILE_ELEMS_C64;
         const uint32_t chunkFloats = 2 * chunkCols;
         const uint32_t col0 = this->yBlockStart + colOff;
 
@@ -2900,7 +2926,7 @@ __aicore__ inline void SpmvKernelC64Trans<INPUT_COMPLEX>::FinalizeDs() {
         if (this->readY != 0) {
             AscendC::DataCopyExtParams cpY{1, (uint32_t)(chunkFloats * sizeof(float)), 0, 0, 0};
             AscendC::DataCopyPadExtParams<float> padY{false, 0, 0, 0};
-            AscendC::DataCopyPad(bigLo[y0Off], yVecFGm[2 * col0], cpY, padY);
+            AscendC::DataCopyPad(bigLo[y0Off], yVecFGm[static_cast<uint64_t>(col0) * 2], cpY, padY);
             // MTE2→标量读 y0Ptr：细粒度化实测破环（c64 trans DS finalize），保留全屏障
             AscendC::PipeBarrier<PIPE_ALL>();
             CombineBetaY0(chunkCols, hiPtr, loPtr, y0Ptr, outPtr);
@@ -2913,7 +2939,7 @@ __aicore__ inline void SpmvKernelC64Trans<INPUT_COMPLEX>::FinalizeDs() {
         // 标量写 outPtr→MTE3 写出：无细粒度屏障可用，保留全屏障
         AscendC::PipeBarrier<PIPE_ALL>();
         AscendC::DataCopyExtParams cpO{1, (uint32_t)(chunkFloats * sizeof(float)), 0, 0, 0};
-        AscendC::DataCopyPad(yVecFGm[2 * col0], big[tmpVOff], cpO);
+        AscendC::DataCopyPad(yVecFGm[static_cast<uint64_t>(col0) * 2], big[tmpVOff], cpO);
         // MTE3 读出→次 chunk 覆写 WAR，保留全屏障
         AscendC::PipeBarrier<PIPE_ALL>();
     }
@@ -2926,8 +2952,8 @@ __aicore__ inline void SpmvKernelC64Trans<INPUT_COMPLEX>::MergeGroupPlanes(
     AscendC::LocalTensor<float> bigLo = bufYAccLo.Get<float>();
     AscendC::LocalTensor<float> tmpT = bufColIdx.Get<float>();
     AscendC::LocalTensor<float> tmpU = bufValsF.Get<float>();
-    uint64_t hiBase = static_cast<uint64_t>(g) * this->dsStride + 2 * col0;
-    uint64_t loBase = static_cast<uint64_t>(this->dsGroups + g) * this->dsStride + 2 * col0;
+    uint64_t hiBase = static_cast<uint64_t>(g) * this->dsStride + static_cast<uint64_t>(col0) * 2;
+    uint64_t loBase = (static_cast<uint64_t>(this->dsGroups) + g) * this->dsStride + static_cast<uint64_t>(col0) * 2;
     AscendC::DataCopyExtParams cp{1, (uint32_t)(chunkFloats * sizeof(float)), 0, 0, 0};
     AscendC::DataCopyPadExtParams<float> pad{false, 0, 0, 0};
     AscendC::DataCopyPad(big[0], wsGm[hiBase], cp, pad);
@@ -2986,14 +3012,13 @@ __aicore__ inline void SpmvKernelC64Trans<INPUT_COMPLEX>::Process() {
     // double-single 结合；每核写自己专属的 ws 平面，跨核顺序无关）
     AscendC::LocalTensor<float> yAcc = bufYAcc.Get<float>();
     AscendC::LocalTensor<float> yAccLo = bufYAccLo.Get<float>();
-    const uint32_t yFloats = this->totalColsNum * 2;
-    const uint32_t winCountTotal = (yFloats + YWIN_FLOATS - 1) / YWIN_FLOATS;
+    const uint64_t yFloats = static_cast<uint64_t>(this->totalColsNum) * 2;
+    const uint32_t winCountTotal = static_cast<uint32_t>((yFloats + YWIN_FLOATS - 1) / YWIN_FLOATS);
 
     for (uint32_t w = 0; w < winCountTotal; w++) {
-        const uint32_t winStart = w * YWIN_FLOATS;
-        uint32_t winFloats = yFloats - winStart;
-        if (winFloats > YWIN_FLOATS)
-            winFloats = YWIN_FLOATS;
+        const uint64_t winStart = static_cast<uint64_t>(w) * YWIN_FLOATS;
+        const uint32_t winFloats = static_cast<uint32_t>(
+            yFloats - winStart < YWIN_FLOATS ? yFloats - winStart : YWIN_FLOATS);
 
         AscendC::Duplicate(yAcc, 0.0f, winFloats);
         AscendC::Duplicate(yAccLo, 0.0f, winFloats);
@@ -3008,7 +3033,7 @@ __aicore__ inline void SpmvKernelC64Trans<INPUT_COMPLEX>::Process() {
         AscendC::PipeBarrier<PIPE_ALL>();
         if (AscendC::GetBlockIdx() < this->dsGroups) {
             uint64_t hiBase = static_cast<uint64_t>(AscendC::GetBlockIdx()) * this->dsStride + winStart;
-            uint64_t loBase = static_cast<uint64_t>(this->dsGroups + AscendC::GetBlockIdx()) * this->dsStride + winStart;
+            uint64_t loBase = (static_cast<uint64_t>(this->dsGroups) + AscendC::GetBlockIdx()) * this->dsStride + winStart;
             AscendC::DataCopyExtParams cp{1, (uint32_t)(winFloats * sizeof(float)), 0, 0, 0};
             AscendC::DataCopyPad(wsGm[hiBase], yAcc, cp);
             AscendC::DataCopyPad(wsGm[loBase], yAccLo, cp);
