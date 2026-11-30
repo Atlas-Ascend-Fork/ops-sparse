@@ -10,16 +10,22 @@ arch22源码按`host/`、`kernel/`组织；本目录保留原生GTest入口。
 
 ## 构建与运行
 
-从仓库根目录执行，使用目标设备配套的CANN环境：
+从仓库根目录执行，使用目标设备配套的CANN环境。以下环境脚本路径以实际安装位置为准：
 
 ```bash
-source /usr/local/Ascend/cann-9.1.0/set_env.sh
+source /usr/local/Ascend/cann/set_env.sh
 SOC=ascend910b3
 # Atlas A3系列产品：SOC=ascend910_93；有具体后缀时使用环境对应的实际SOC名称
-cmake -S . -B "build-$SOC" -DSOC_VERSION="$SOC" -DOP_LIST=spsv -DBUILD_TEST=ON
-cmake --build "build-$SOC" -j2
-SPSV_TEST_DEVICE_ID=0 "./build-$SOC/test/spsv/spsv_test"
+BUILD_DIR="$PWD/build-$SOC"
+cmake -S . -B "$BUILD_DIR" -DSOC_VERSION="$SOC" -DOP_LIST=spsv -DBUILD_TEST=ON
+cmake --build "$BUILD_DIR" -j2
+LD_LIBRARY_PATH="${BUILD_DIR}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" SPSV_TEST_DEVICE_ID=0 \
+    "$BUILD_DIR/test/spsv/spsv_test"
 ```
+
+运行时将构建目录放在 `LD_LIBRARY_PATH` 的首位，确保加载当前构建的
+`libops_sparse.so`，避免加载 CANN 已安装版本时出现缺少 SpSV 符号的错误。
+也可使用仓库入口 `bash build.sh --soc=ascend910b --ops=spsv --run` 构建和运行测试。
 
 可使用GTest标准选项`--gtest_filter`选择测试组，或使用`--gtest_output=xml:路径`
 保存运行结果；无需额外配置报告目录。
