@@ -46,6 +46,16 @@ Self-extractable archive "cann-910b-ops-sparse-${cann_version}_linux-${arch}.run
 
 编译成功后，run包存放于项目根目录的build_out目录下。
 
+打包依赖 makeself 默认保存在源码目录的 `third-party/makeself/`，构建时清理
+`build/` 会保留该依赖。离线服务器可预先放入同一版本的 `makeself.sh` 与
+`makeself-header.sh`，并为 `makeself.sh` 添加执行权限。缺少这两个文件时，
+联网构建会下载仓库指定版本并校验 SHA256。
+
+可通过环境变量 `CANN_3RD_LIB_PATH` 指定外部依赖根目录，例如
+`CANN_3RD_LIB_PATH=/opt/ops-sparse-deps bash build.sh --pkg --soc=ascend910b --ops=spmv`。
+直接调用 CMake 时使用 `-DCANN_3RD_LIB_PATH=/opt/ops-sparse-deps`，或用
+`-DFETCHCONTENT_SOURCE_DIR_MAKESELF=/opt/makeself` 指定完整的 makeself 源码目录。
+
 ### 2. 安装Spmv算子包
 
 ```bash

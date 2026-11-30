@@ -13,7 +13,7 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/version.cmake)
 
 # makeself 依赖的路径（与 build.sh 中 CANN_3RD_LIB_PATH 对应）
 if(NOT DEFINED CANN_3RD_LIB_PATH)
-  set(CANN_3RD_LIB_PATH "${CMAKE_BINARY_DIR}/third_party")
+  set(CANN_3RD_LIB_PATH "${CMAKE_SOURCE_DIR}/third-party")
 endif()
 # download makeself package
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/third_party/makeself-fetch.cmake)

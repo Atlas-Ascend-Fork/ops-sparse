@@ -62,6 +62,7 @@ ascend_download
 
 # makeself
 makeself
+/third-party/makeself/
 
 # tbetoolkits log files
 tbetoolkits-*.log

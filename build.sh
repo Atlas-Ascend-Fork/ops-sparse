@@ -25,7 +25,7 @@ export BASE_PATH
 cd "${BASE_PATH}"
 export BUILD_PATH="${BASE_PATH}/build"
 export BUILD_OUT_PATH="${BASE_PATH}/build_out"
-CANN_3RD_LIB_PATH="${BUILD_PATH}/third_party"
+CANN_3RD_LIB_PATH="${CANN_3RD_LIB_PATH:-${BASE_PATH}/third-party}"
 
 ARCH_INFO=$(uname -m)
 

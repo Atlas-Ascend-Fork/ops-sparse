@@ -9,7 +9,16 @@
 # ----------------------------------------------------------------------------
 
 set(MAKESELF_NAME "makeself")
-set(MAKESELF_PATH ${CANN_3RD_LIB_PATH}/makeself)
+if(FETCHCONTENT_SOURCE_DIR_MAKESELF)
+    get_filename_component(MAKESELF_PATH "${FETCHCONTENT_SOURCE_DIR_MAKESELF}" ABSOLUTE
+        BASE_DIR "${CMAKE_SOURCE_DIR}")
+    if(NOT EXISTS "${MAKESELF_PATH}/makeself-header.sh" OR NOT EXISTS "${MAKESELF_PATH}/makeself.sh")
+        message(FATAL_ERROR "FETCHCONTENT_SOURCE_DIR_MAKESELF must contain makeself.sh and makeself-header.sh: ${MAKESELF_PATH}")
+    endif()
+else()
+    get_filename_component(MAKESELF_PATH "${CANN_3RD_LIB_PATH}/makeself" ABSOLUTE
+        BASE_DIR "${CMAKE_SOURCE_DIR}")
+endif()
 
 if (POLICY CMP0135)
     cmake_policy(SET CMP0135 NEW)
@@ -29,9 +38,18 @@ if (NOT EXISTS "${MAKESELF_PATH}/makeself-header.sh" OR NOT EXISTS "${MAKESELF_P
     )
     FetchContent_MakeAvailable(${MAKESELF_NAME})
     execute_process(
-        COMMAND chmod 700 "${MAKESELF_PATH}/makeself.sh"
-        COMMAND chmod 700 "${MAKESELF_PATH}/makeself-header.sh"
+        COMMAND chmod 700 "${MAKESELF_PATH}/makeself.sh" "${MAKESELF_PATH}/makeself-header.sh"
         RESULT_VARIABLE CHMOD_RESULT
         ERROR_VARIABLE CHMOD_ERROR
     )
+    if(NOT CHMOD_RESULT EQUAL 0)
+        message(FATAL_ERROR "Cannot prepare makeself scripts: ${CHMOD_ERROR}")
+    endif()
+endif()
+
+if(UNIX)
+    execute_process(COMMAND test -x "${MAKESELF_PATH}/makeself.sh" RESULT_VARIABLE MAKESELF_EXECUTABLE)
+    if(NOT MAKESELF_EXECUTABLE EQUAL 0)
+        message(FATAL_ERROR "makeself.sh is not executable: ${MAKESELF_PATH}/makeself.sh")
+    endif()
 endif()
