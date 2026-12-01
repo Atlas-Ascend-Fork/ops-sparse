@@ -702,38 +702,73 @@ static void CheckBasicRejections(aclsparseHandle_t h,
            ACL_SPARSE_STATUS_INVALID_VALUE);
 }
 
+struct InvalidArgsCleanup {
+    void *dA = nullptr;
+    void *dOff = nullptr;
+    void *dIdx = nullptr;
+    void *dV = nullptr;
+    void *ws = nullptr;
+    aclsparseDnMatDescr_t A = nullptr;
+    aclsparseSpMatDescr_t B = nullptr;
+
+    ~InvalidArgsCleanup()
+    {
+        if (B != nullptr) {
+            aclsparseDestroySpMat(B);
+        }
+        if (A != nullptr) {
+            aclsparseDestroyDnMat(A);
+        }
+        if (ws != nullptr) {
+            aclrtFree(ws);
+        }
+        if (dV != nullptr) {
+            aclrtFree(dV);
+        }
+        if (dIdx != nullptr) {
+            aclrtFree(dIdx);
+        }
+        if (dOff != nullptr) {
+            aclrtFree(dOff);
+        }
+        if (dA != nullptr) {
+            aclrtFree(dA);
+        }
+    }
+};
+
 TEST(ErrorPaths, InvalidArguments)
 {
     std::vector<ErrItem> items;
+    InvalidArgsCleanup res;
 
-    void *dA = nullptr, *dOff = nullptr, *dIdx = nullptr, *dV = nullptr;
-    ASSERT_EQ(aclrtMalloc(&dA, 4096, ACL_MEM_MALLOC_HUGE_FIRST), ACL_SUCCESS);
-    ASSERT_EQ(aclrtMalloc(&dOff, 8 * 4, ACL_MEM_MALLOC_HUGE_FIRST),
+    ASSERT_EQ(aclrtMalloc(&res.dA, 4096, ACL_MEM_MALLOC_HUGE_FIRST),
               ACL_SUCCESS);
-    ASSERT_EQ(aclrtMalloc(&dIdx, 4096, ACL_MEM_MALLOC_HUGE_FIRST),
+    ASSERT_EQ(aclrtMalloc(&res.dOff, 8 * 4, ACL_MEM_MALLOC_HUGE_FIRST),
               ACL_SUCCESS);
-    ASSERT_EQ(aclrtMalloc(&dV, 16384, ACL_MEM_MALLOC_HUGE_FIRST),
+    ASSERT_EQ(aclrtMalloc(&res.dIdx, 4096, ACL_MEM_MALLOC_HUGE_FIRST),
               ACL_SUCCESS);
-    aclsparseDnMatDescr_t A = nullptr;
-    aclsparseSpMatDescr_t B = nullptr;
-    ASSERT_EQ(aclsparseCreateDnMat(&A, 4, 5, 5, dA, ACL_FLOAT,
+    ASSERT_EQ(aclrtMalloc(&res.dV, 16384, ACL_MEM_MALLOC_HUGE_FIRST),
+              ACL_SUCCESS);
+    ASSERT_EQ(aclsparseCreateDnMat(&res.A, 4, 5, 5, res.dA, ACL_FLOAT,
                                    ACL_SPARSE_ORDER_ROW),
               ACL_SPARSE_STATUS_SUCCESS);
-    ASSERT_EQ(aclsparseCreateCsr(&B, 4, 5, 0, dOff, nullptr, nullptr,
+    ASSERT_EQ(aclsparseCreateCsr(&res.B, 4, 5, 0, res.dOff, nullptr, nullptr,
                                  ACL_SPARSE_INDEX_32I, ACL_SPARSE_INDEX_32I,
                                  ACL_SPARSE_INDEX_BASE_ZERO, ACL_FLOAT),
               ACL_SPARSE_STATUS_SUCCESS);
     size_t bs = 0;
-    void *ws = nullptr;
     aclsparseDenseToSparseGetBufferSize(
-        dts_handle, A, B, ACL_SPARSE_DENSETOSPARSE_ALG_DEFAULT, &bs);
+        dts_handle, res.A, res.B, ACL_SPARSE_DENSETOSPARSE_ALG_DEFAULT, &bs);
     if (bs) {
-        aclrtMalloc(&ws, bs, ACL_MEM_MALLOC_HUGE_FIRST);
+        ASSERT_EQ(aclrtMalloc(&res.ws, bs, ACL_MEM_MALLOC_HUGE_FIRST),
+                  ACL_SUCCESS);
     }
-    CheckBasicRejections(dts_handle, A, B, ws, &bs, dOff, dIdx, dV, items);
-
-    CheckDescriptorRejections(dts_handle, A, B, &bs, dOff, dV, items);
-    CheckDimensionLimits(dts_handle, dOff, items);
+    CheckBasicRejections(dts_handle, res.A, res.B, res.ws, &bs, res.dOff,
+                         res.dIdx, res.dV, items);
+    CheckDescriptorRejections(dts_handle, res.A, res.B, &bs, res.dOff, res.dV,
+                              items);
+    CheckDimensionLimits(dts_handle, res.dOff, items);
     for (const ErrItem &it : items) {
         CaseRecord r;
         r.caseId = std::string("ERR_") + it.name;
