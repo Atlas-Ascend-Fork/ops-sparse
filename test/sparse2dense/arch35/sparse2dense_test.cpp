@@ -181,7 +181,7 @@ static aclsparseStatus_t CreateL2Descriptors(const std::string &mutation,
     auto denseType = mutation == "b_value_type_differs" ? ACL_FLOAT16 : ACL_FLOAT;
     auto sparseType = mutation == "fp64_value_type" ? ACL_DOUBLE
                      : mutation == "complex64_value_type" ? ACL_COMPLEX64
-                     : mutation == "b_value_type_differs" ? ACL_FLOAT : ACL_FLOAT;
+                     : ACL_FLOAT;
 
     int64_t m = 2, n = 2;
     int64_t sparseM = mutation == "b_shape_m_plus_1" ? 3 : m;
