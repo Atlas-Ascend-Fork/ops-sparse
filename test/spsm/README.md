@@ -55,7 +55,7 @@ bash build.sh --ops=spsm --soc=ascend950 --run
 (cd build/test/spsm && ./spsm_test --gtest_color=no)
 ```
 
-当前 arch35 完整测试目标包含 248 项测试。测试结果以 GTest 进程退出码和生成的 XML 为准；
+当前 arch35 完整测试目标包含 256 项测试。测试结果以 GTest 进程退出码和生成的 XML 为准；
 需要保留报告时可执行：
 
 ```bash
@@ -69,6 +69,7 @@ bash build.sh --ops=spsm --soc=ascend950 --run
 | 测试类别 | 测试入口 | 主要覆盖内容 |
 | --- | --- | --- |
 | 参数化功能和精度 | `spsm_test.cpp`、`spsm_test.csv` | 数据类型、稀疏格式、转置、填充模式、对角类型和稠密布局 |
+| CSC/COO 格式回归 | `SpsmFormatRegressionTest` | 独立组合 LOWER/COL、UPPER/ROW，转置、base 1、乱序和重复对角坐标，与 Eigen 参考解比对 |
 | 接口契约和异常 | `SpsmExceptionTest` | 空指针、尺寸、类型、算法、leading dimension、stage 顺序和无效 update |
 | 生命周期和内存边界 | `SpsmExtendedTest` | workspace 大小与生命周期、销毁后的 plan、独立 stream、地址重叠和异步返回 |
 | 性能 | `spsm_perf` | Analysis、Update、Solve 的设备侧耗时以及 workspace 字节数 |

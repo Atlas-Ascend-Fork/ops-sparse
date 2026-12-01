@@ -34,6 +34,16 @@ struct Entry
     float real, imag;
 };
 
+struct FormatCase
+{
+    const char* name;
+    int format;
+    bool upper, unit;
+    aclsparseOrder_t order;
+    aclsparseOperation_t opA, opB;
+    int base;
+};
+
 struct Problem
 {
     int m = 7, n = 5, format, components, base;
@@ -51,6 +61,25 @@ struct Problem
     DnMatManager b, c;
     SpSMDescrManager plan;
     const void* alphaPtr = nullptr;
+
+    explicit Problem(const FormatCase& test)
+        : format(test.format)
+        , components(1)
+        , base(test.base)
+        , upper(test.upper)
+        , unit(test.unit)
+        , alias(false)
+        , deviceAlpha(false)
+        , opA(test.opA)
+        , opB(test.opB)
+        , orderB(test.order)
+        , orderC(test.order)
+        , type(ACL_FLOAT)
+    {
+        BuildSparse();
+        BuildDense();
+        alphaPtr = alpha;
+    }
 
     explicit Problem(int id, int rows = 7, int columns = 5, int pattern = 0)
         : m(rows)
@@ -531,6 +560,43 @@ TEST_P(SpsmExtendedTest, MixedDistributionSeventyTwentyTen)
 }
 
 INSTANTIATE_TEST_SUITE_P(Ascend950, SpsmExtendedTest, testing::Range(0, 54));
+
+class SpsmFormatRegressionTest : public SpsmTestEnvironment<testing::TestWithParam<FormatCase>> { };
+
+TEST_P(SpsmFormatRegressionTest, IndependentLayoutAndFill)
+{
+    HandleManager handle;
+    handle.setStream(env->stream());
+    Problem p(GetParam());
+    size_t bytes = 0;
+    ASSERT_EQ(p.Size(handle.get(), bytes), SUCCESS);
+    p.workspace = DeviceBuffer::alloc(bytes);
+    ASSERT_EQ(p.Analyze(handle.get()), SUCCESS);
+    SolveAndSynchronize(p, handle, env->stream());
+    p.Verify(p.Golden(p.values));
+}
+
+// These explicit cases keep dense order independent from triangular fill.
+// BuildSparse preserves unsorted minor indices and duplicate diagonal entries.
+INSTANTIATE_TEST_SUITE_P(Ascend950, SpsmFormatRegressionTest,
+    testing::Values(
+        FormatCase { "CscLowerColumn", 1, false, false, ACL_SPARSE_ORDER_COL,
+            ACL_SPARSE_OP_NON_TRANSPOSE, ACL_SPARSE_OP_NON_TRANSPOSE, 0 },
+        FormatCase { "CscUpperUnitRow", 1, true, true, ACL_SPARSE_ORDER_ROW,
+            ACL_SPARSE_OP_NON_TRANSPOSE, ACL_SPARSE_OP_NON_TRANSPOSE, 0 },
+        FormatCase { "CscLowerTransposeColumn", 1, false, false, ACL_SPARSE_ORDER_COL,
+            ACL_SPARSE_OP_TRANSPOSE, ACL_SPARSE_OP_NON_TRANSPOSE, 0 },
+        FormatCase { "CscBaseOneUnsortedColumn", 1, false, false, ACL_SPARSE_ORDER_COL,
+            ACL_SPARSE_OP_NON_TRANSPOSE, ACL_SPARSE_OP_NON_TRANSPOSE, 1 },
+        FormatCase { "CooLowerColumn", 2, false, false, ACL_SPARSE_ORDER_COL,
+            ACL_SPARSE_OP_NON_TRANSPOSE, ACL_SPARSE_OP_NON_TRANSPOSE, 0 },
+        FormatCase { "CooUpperUnitRowRhsTranspose", 2, true, true, ACL_SPARSE_ORDER_ROW,
+            ACL_SPARSE_OP_NON_TRANSPOSE, ACL_SPARSE_OP_TRANSPOSE, 0 },
+        FormatCase { "CooBaseOneUnsortedColumn", 2, false, false, ACL_SPARSE_ORDER_COL,
+            ACL_SPARSE_OP_NON_TRANSPOSE, ACL_SPARSE_OP_NON_TRANSPOSE, 1 },
+        FormatCase { "CooUpperDuplicateDiagonalRow", 2, true, false, ACL_SPARSE_ORDER_ROW,
+            ACL_SPARSE_OP_NON_TRANSPOSE, ACL_SPARSE_OP_NON_TRANSPOSE, 0 }),
+    [](const testing::TestParamInfo<FormatCase>& info) { return info.param.name; });
 
 class SpsmBoundaryTest : public SpsmTestEnvironment<testing::Test> { };
 
