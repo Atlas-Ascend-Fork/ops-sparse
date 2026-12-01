@@ -668,6 +668,12 @@ static int RunBwBench(aclrtStream stream, int warmup, int iters) {
     auto r2 = aclrtMalloc(&dDst, size, ACL_MEM_MALLOC_HUGE_FIRST);
     if (r1 != ACL_SUCCESS || r2 != ACL_SUCCESS) {
         std::cerr << "bwbench: aclrtMalloc failed r1=" << r1 << " r2=" << r2 << std::endl;
+        if (dSrc != nullptr) {
+            aclrtFree(dSrc);
+        }
+        if (dDst != nullptr) {
+            aclrtFree(dDst);
+        }
         return 1;
     }
     // touch pages (avoid first-touch overhead in measured iters)
