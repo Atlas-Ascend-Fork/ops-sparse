@@ -254,10 +254,17 @@ function(ops_sparse_add_gtest_tests operator link_lib)
     else()
         set(_csv_file "${_base_dir}/${_source_prefix}_test.csv")
     endif()
-    if(EXISTS ${_csv_file})
+    # Regenerate the build rule when the optional parameter file appears or disappears.
+    file(GLOB _csv_input LIST_DIRECTORIES false CONFIGURE_DEPENDS "${_csv_file}")
+    set(_csv_output "$<TARGET_FILE_DIR:${target}>/${_source_prefix}_test.csv")
+    if(_csv_input)
+        set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${_csv_file}")
         add_custom_command(TARGET ${target} POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy ${_csv_file} $<TARGET_FILE_DIR:${target}>/${_source_prefix}_test.csv
-            COMMENT "Copying ${_source_prefix}_test.csv to build dir"
-        )
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_csv_file}" "${_csv_output}"
+            VERBATIM)
+    else()
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E remove -f "${_csv_output}"
+            VERBATIM)
     endif()
 endfunction()
