@@ -24,6 +24,7 @@ if(TARGET sddmm_test)
         target_sources(sddmm_test PRIVATE
             arch35/sddmm_test_bsr_support.cpp
             arch35/sddmm_test_csr_support.cpp
+            arch35/sddmm_test_descriptor.cpp
             arch35/sddmm_test_complex_support.cpp
             arch35/sddmm_test_pattern.cpp
             arch35/sddmm_test_workspace_support.cpp)

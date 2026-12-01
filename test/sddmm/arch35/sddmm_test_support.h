@@ -13,7 +13,7 @@
 #ifndef TEST_SDDMM_SDDMM_ARCH35_SDDMM_TEST_SUPPORT_H_
 #define TEST_SDDMM_SDDMM_ARCH35_SDDMM_TEST_SUPPORT_H_
 
-// Support declarations for the cases registered in the existing sddmm_test.cpp.
+// Shared support declarations for the arch35 SDDMM test translation units.
 #include "test_common.h"
 #include "sddmm_golden.h"
 #include "sddmm_npu_wrapper.h"

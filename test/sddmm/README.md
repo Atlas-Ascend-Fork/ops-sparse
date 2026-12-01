@@ -27,7 +27,8 @@ test/sddmm/
 ├── sddmm_test_common.h            # arch22 参数化测试入口辅助
 ├── arch22/                       # arch22 CSV 和 SddmmContract 三阶段回归
 └── arch35/
-    ├── sddmm_test.cpp             # 全部 GTest、CSV、描述符与扩展回归测试
+    ├── sddmm_test.cpp             # CSV、异常参数与扩展 NPU 回归测试
+    ├── sddmm_test_descriptor.cpp  # BSR 与 strided-batch 描述符接口测试
     ├── sddmm_test_support.h       # 辅助类型和函数声明
     ├── sddmm_test_bsr_support.cpp # BSR 数据、参考计算与执行辅助实现
     ├── sddmm_test_csr_support.cpp # CSR、状态与描述符辅助实现
@@ -66,9 +67,10 @@ bash build.sh --ops=sddmm --soc=ascend950 --run
 
 此入口构建 `sddmm_test` 和 `sddmm_perf`；未设置 GTest 过滤条件时，
 运行 arch35 对应的全部 SDDMM C++ GTest 和 CSV 用例。测试从
-`build/test/sddmm` 运行，以读取构建阶段复制的 CSV。所有扩展回归用例
-与既有用例统一位于 `sddmm_test.cpp`；support 源文件仅提供辅助实现，
-由同一个 `sddmm_test` 目标编译链接，无需额外入口。
+`build/test/sddmm` 运行，以读取构建阶段复制的 CSV。描述符接口用例位于
+`arch35/sddmm_test_descriptor.cpp`，其余既有与扩展回归用例位于
+`arch35/sddmm_test.cpp`；support 源文件仅提供辅助实现。上述源文件均由
+同一个 `sddmm_test` 目标编译链接，无需额外入口，GTest 测试名和过滤器保持不变。
 验收时应检查退出码为 0、测试汇总无失败，并核对实际执行用例；
 以本次运行结果作为验收依据。
 
