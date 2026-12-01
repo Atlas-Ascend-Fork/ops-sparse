@@ -164,7 +164,7 @@ class BuildPyWithOps(_build_py):
 
 def _clean_build_artifacts():
     """Remove wheel build artifacts before starting a new wheel build."""
-    for path in (HERE / "build", HERE / "dist", *HERE.glob("*.egg-info")):
+    for path in (HERE / "build", *HERE.glob("*.egg-info")):
         if path.is_dir():
             shutil.rmtree(path)
 
@@ -175,7 +175,7 @@ if _bdist_wheel is not None:
         """Build a wheel from a clean staging directory."""
 
         def run(self):
-            # Reject invalid selections before deleting any prior wheel.
+            # Validate the selection before cleaning the staging directory.
             _operator_extensions()
             _clean_build_artifacts()
             super().run()

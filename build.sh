@@ -227,10 +227,8 @@ if [ "${ENABLE_TORCH_EXTENSION}" == "TRUE" ]; then
 
     (
         cd "${BASE_PATH}/torch_extension"
-        python3 -m build --wheel -n
+        python3 -m build --wheel -n --outdir "${BUILD_OUT_PATH}"
     )
-    mkdir -p "${BUILD_OUT_PATH}"
-    cp "${BASE_PATH}/torch_extension/dist/"*.whl "${BUILD_OUT_PATH}/"
     exit 0
 fi
 

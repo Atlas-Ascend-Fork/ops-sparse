@@ -344,3 +344,19 @@ def test_direct_wheel_rejects_invalid_selection_before_cleaning(tmp_path, raw_op
     assert f"TORCH_EXTENSION_OPS {diagnostic}" in run.stdout + run.stderr
     assert list(dist.glob("*.whl")) == [existing_wheel]
     assert existing_wheel.read_bytes() == original
+
+
+def test_wheel_driver_preserves_source_archive(tmp_path):
+    checkout = create_checkout(tmp_path, False)
+    project = checkout / "torch_extension"
+    dist = project / "dist"
+    run_package_command(project, dist, "sdist", "gather")
+    archive, = dist.glob("*.tar.gz")
+    original = archive.read_bytes()
+    subprocess.run(
+        [command_path("bash"), str(checkout / "build.sh"), "--torch_extension", "--ops=gather"],
+        cwd=checkout, check=True, env=dict(os.environ, ASCEND_HOME_PATH=str(tmp_path),
+            PATH=str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"]),
+    )
+    assert archive.read_bytes() == original
+    assert_wheel_source_bytes(checkout)
