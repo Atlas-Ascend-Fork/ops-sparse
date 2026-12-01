@@ -112,6 +112,8 @@ aclsparseStatus_t aclsparseDestroyCubeSpmmMat(
 
 - 传入 `nullptr` 时直接返回 `ACL_SPARSE_STATUS_SUCCESS`。
 - 会释放由 `aclsparseCubeSpmmPreprocess` 分配在描述符内的设备内存（`rwPtr`、`colRef`、`vals`、`coreInfo`）。
+- `Preprocess`、`GetBufferSize`、`CubeSpmm` 与销毁接口仅接受本库创建且仍在登记中的 Cube SpMM 描述符；未登记对象返回 `ACL_SPARSE_STATUS_INVALID_VALUE`。同一描述符的调用由对象锁串行化；销毁会等待已取得对象锁的调用完成，销毁后等待中的调用返回无效状态。不同描述符可以并发调用。
+- 调用方仍须管理句柄生命周期，并在销毁后停止使用所有别名。句柄是原始指针；若新对象复用了旧地址，登记表无法区分旧别名与新句柄，因此不保证识别所有悬垂句柄。稠密 B/C 描述符也须在调用完成前保持有效，且不得并发销毁或修改。
 
 ---
 

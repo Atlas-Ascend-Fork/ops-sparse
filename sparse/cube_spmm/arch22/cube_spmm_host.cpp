@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <limits>
 #include <new>
+#include <unordered_map>
 #include <vector>
 #include <iostream>
 
@@ -23,6 +24,7 @@
 #include "aclsparse_handle_internal.h"
 #include "tiling/platform/platform_ascendc.h"
 #include "cube_spmm.h"
+#include "cube_spmm_descr_guard.h"
 
 extern "C" void cube_spmm_zero_launch(
     GM_ADDR c, uint32_t rows, uint32_t cols, uint32_t ld, uint32_t blocks, void *stream);
@@ -34,6 +36,56 @@ extern "C" void cube_spmm_kernel_launch(
     uint32_t usedCoreNum, void *stream, bool outputPrecleared);
 
 namespace cube_spmm {
+
+struct DescriptorState {
+    std::mutex mutex;
+    bool live = true;
+};
+
+namespace {
+std::mutex descriptorRegistryMutex;
+std::unordered_map<aclsparseConstCubeSpmmMatDescr_t, std::shared_ptr<DescriptorState>> descriptorRegistry;
+}
+
+aclsparseStatus_t RegisterDescriptor(aclsparseConstCubeSpmmMatDescr_t descr)
+{
+    try {
+        auto state = std::make_shared<DescriptorState>();
+        std::lock_guard<std::mutex> lock(descriptorRegistryMutex);
+        descriptorRegistry.emplace(descr, std::move(state));
+    } catch (const std::bad_alloc &) {
+        return ACL_SPARSE_STATUS_ALLOC_FAILED;
+    }
+    return ACL_SPARSE_STATUS_SUCCESS;
+}
+
+DescriptorGuard::DescriptorGuard(aclsparseConstCubeSpmmMatDescr_t descr)
+{
+    if (descr == nullptr) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(descriptorRegistryMutex);
+        auto it = descriptorRegistry.find(descr);
+        if (it == descriptorRegistry.end()) {
+            return;
+        }
+        state_ = it->second;
+    }
+    lock_ = std::unique_lock<std::mutex>(state_->mutex);
+}
+
+bool DescriptorGuard::IsValid() const
+{
+    return state_ != nullptr && state_->live;
+}
+
+void DescriptorGuard::Retire(aclsparseConstCubeSpmmMatDescr_t descr)
+{
+    std::lock_guard<std::mutex> lock(descriptorRegistryMutex);
+    state_->live = false;
+    descriptorRegistry.erase(descr);
+}
 
 inline aclsparseCubeSpmmMatDescr *ToCubeSpmmMatInner(aclsparseConstCubeSpmmMatDescr_t desc)
 {
@@ -62,13 +114,15 @@ static aclsparseStatus_t ValidateDenseByteSizes(
     return ACL_SPARSE_STATUS_SUCCESS;
 }
 
-static aclsparseStatus_t ValidateDescriptorsNotNull(
-    aclsparseConstCubeSpmmMatDescr_t matA,
+static aclsparseStatus_t ValidateDenseDescriptors(
     aclsparseConstDnMatDescr_t matB,
     aclsparseConstDnMatDescr_t matC)
 {
-    if (matA == nullptr || matB == nullptr || matC == nullptr) {
+    if (matB == nullptr || matC == nullptr) {
         return ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR;
+    }
+    if (matB->signature != kDnMatSignature || matC->signature != kDnMatSignature) {
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
     return ACL_SPARSE_STATUS_SUCCESS;
 }
@@ -119,9 +173,16 @@ static aclsparseStatus_t ValidateCubeSpmmCommon(
     aclsparseConstCubeSpmmMatDescr_t matA,
     aclsparseConstDnMatDescr_t matB,
     aclsparseConstDnMatDescr_t matC,
-    aclDataType computeType)
+    aclDataType computeType,
+    const DescriptorGuard &guard)
 {
-    aclsparseStatus_t st = ValidateDescriptorsNotNull(matA, matB, matC);
+    if (matA == nullptr) {
+        return ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR;
+    }
+    if (!guard.IsValid()) {
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    aclsparseStatus_t st = ValidateDenseDescriptors(matB, matC);
     if (st != ACL_SPARSE_STATUS_SUCCESS) {
         return st;
     }
@@ -334,6 +395,11 @@ aclsparseStatus_t aclsparseCreateCubeSpmmMat(
     inner->ptrType = ACL_SPARSE_INDEX_32I;
     inner->IdxType = ACL_SPARSE_INDEX_32I;
     inner->valueType = ACL_FLOAT16;
+    const aclsparseStatus_t st = cube_spmm::RegisterDescriptor(inner);
+    if (st != ACL_SPARSE_STATUS_SUCCESS) {
+        delete inner;
+        return st;
+    }
     *descr = inner;
     return ACL_SPARSE_STATUS_SUCCESS;
 }
@@ -344,6 +410,11 @@ aclsparseStatus_t aclsparseDestroyCubeSpmmMat(
     if (descr == nullptr) {
         return ACL_SPARSE_STATUS_SUCCESS;
     }
+    cube_spmm::DescriptorGuard guard(descr);
+    if (!guard.IsValid()) {
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    guard.Retire(descr);
     auto *inner = cube_spmm::ToCubeSpmmMatInner(descr);
     if (inner->rwPtr != nullptr) { aclrtFree(inner->rwPtr); }
     if (inner->colRef != nullptr) { aclrtFree(inner->colRef); }
@@ -367,7 +438,8 @@ aclsparseStatus_t aclsparseCubeSpmmGetBufferSize(
     if (size == nullptr) {
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
-    aclsparseStatus_t st = cube_spmm::ValidateCubeSpmmCommon(matA, matB, matC, computeType);
+    cube_spmm::DescriptorGuard guard(matA);
+    aclsparseStatus_t st = cube_spmm::ValidateCubeSpmmCommon(matA, matB, matC, computeType, guard);
     if (st != ACL_SPARSE_STATUS_SUCCESS) {
         return st;
     }
@@ -387,7 +459,8 @@ aclsparseStatus_t aclsparseCubeSpmm(
     if (handle == nullptr) {
         return ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR;
     }
-    aclsparseStatus_t st = cube_spmm::ValidateCubeSpmmCommon(matA, matB, matC, computeType);
+    cube_spmm::DescriptorGuard guard(matA);
+    aclsparseStatus_t st = cube_spmm::ValidateCubeSpmmCommon(matA, matB, matC, computeType, guard);
     if (st != ACL_SPARSE_STATUS_SUCCESS) {
         return st;
     }

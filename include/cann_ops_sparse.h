@@ -1303,13 +1303,17 @@ aclsparseStatus_t aclsparseCubeSpmm1dDestroyPlan(aclsparseCubeSpmm1dPlan_t plan)
  * @param blockM    行方向块大小。
  * @param blockK    列方向块大小。
  * @param numCores  使用的 AICore 数。
- * @return aclsparseStatus_t
+ * @retval ACL_SPARSE_STATUS_ALLOC_FAILED 描述符对象或注册表分配失败。
  */
 aclsparseStatus_t aclsparseCreateCubeSpmmMat(aclsparseCubeSpmmMatDescr_t* descr, int64_t rows, int64_t cols,
                                              int64_t nnz, int64_t blockM, int64_t blockK, int32_t numCores);
 
 /**
  * @brief 销毁 Cube SpMM 稀疏矩阵描述符。
+ * 同一 Cube 描述符的消费与销毁调用串行化。调用方须在销毁后停止使用句柄及其别名；
+ * 原始指针地址被新对象复用时无法识别旧别名。B/C 描述符须在消费调用期间保持有效。
+ * @retval ACL_SPARSE_STATUS_SUCCESS descr 为 nullptr 时也返回成功。
+ * @retval ACL_SPARSE_STATUS_INVALID_VALUE descr 非空但未注册。
  */
 aclsparseStatus_t aclsparseDestroyCubeSpmmMat(aclsparseConstCubeSpmmMatDescr_t descr);
 
@@ -1318,6 +1322,7 @@ aclsparseStatus_t aclsparseDestroyCubeSpmmMat(aclsparseConstCubeSpmmMatDescr_t d
  *
  * 当前实现不需要 device workspace：tiling 作为 kernel 启动参数随 <<<>>> 下发，
  * 本接口固定返回 0，aclsparseCubeSpmm 的 buffer 可传 nullptr。
+ * @retval ACL_SPARSE_STATUS_INVALID_VALUE matA 非空但未注册时可返回此状态。
  */
 aclsparseStatus_t aclsparseCubeSpmmGetBufferSize(aclsparseHandle_t handle, const void* alpha,
                                                  aclsparseConstCubeSpmmMatDescr_t matA, aclsparseConstDnMatDescr_t matB,
@@ -1333,6 +1338,7 @@ aclsparseStatus_t aclsparseCubeSpmmGetBufferSize(aclsparseHandle_t handle, const
  * @param cooRows   设备 COO 行索引（int32）。
  * @param cooCols   设备 COO 列索引（int32）。
  * @param cooVals   设备 COO 值（float16，按 uint16_t 传入）。
+ * @retval ACL_SPARSE_STATUS_INVALID_VALUE matA 非空但未注册时可返回此状态。
  */
 aclsparseStatus_t aclsparseCubeSpmmPreprocess(aclsparseHandle_t handle, const void* alpha,
                                               aclsparseCubeSpmmMatDescr_t matA, const int32_t* cooRows,
@@ -1364,6 +1370,7 @@ aclsparseStatus_t aclsparseCubeSpmmPadDenseMatrixB(aclsparseHandle_t handle, int
  * 仅支持 opA = NON_TRANSPOSE, opB = NON_TRANSPOSE；B/C 的 N 需已经过 padding 对齐。
  * 每次调用都会按当前 B/C 维度重建 tiling，并作为 kernel 启动参数随 <<<>>> 下发；
  * 当前实现不使用 workspace，buffer 可传 nullptr。
+ * @retval ACL_SPARSE_STATUS_INVALID_VALUE matA 非空但未注册时可返回此状态。
  */
 aclsparseStatus_t aclsparseCubeSpmm(aclsparseHandle_t handle, const void* alpha, aclsparseConstCubeSpmmMatDescr_t matA,
                                     aclsparseConstDnMatDescr_t matB, const void* beta, aclsparseDnMatDescr_t matC,

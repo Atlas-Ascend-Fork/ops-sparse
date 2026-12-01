@@ -27,6 +27,7 @@
 #include "acl/acl.h"
 #include "aclsparse_fp16_utils.h"
 #include "cann_ops_sparse.h"
+#include "aclsparse_descr_internal.h"
 #include "../../frame/presmoke.h"
 
 namespace {
@@ -670,6 +671,70 @@ bool RunIssue318WideBStrideCases(aclsparseHandle_t handle, aclrtStream stream, i
 
 }  // namespace
 
+static bool CheckInvalidCubeDescriptor(aclsparseHandle_t handle, aclsparseCubeSpmmMatDescr_t matA,
+                                      aclsparseDnMatDescr_t b, aclsparseDnMatDescr_t c)
+{
+    size_t size = 123;
+    const int32_t cooIndex = 0;
+    const uint16_t cooValue = 0;
+    bool pass = (aclsparseCubeSpmmGetBufferSize(handle, nullptr, matA, b, nullptr, c, ACL_FLOAT, &size) ==
+                 ACL_SPARSE_STATUS_INVALID_VALUE && size == 123);
+    pass = (aclsparseCubeSpmm(handle, nullptr, matA, b, nullptr, c, ACL_FLOAT, nullptr) ==
+            ACL_SPARSE_STATUS_INVALID_VALUE) && pass;
+    pass = (aclsparseCubeSpmmPreprocess(handle, nullptr, matA, &cooIndex, &cooIndex, &cooValue, ACL_FLOAT) ==
+            ACL_SPARSE_STATUS_INVALID_VALUE) && pass;
+    pass = (aclsparseDestroyCubeSpmmMat(matA) == ACL_SPARSE_STATUS_INVALID_VALUE) && pass;
+    return pass;
+}
+
+static bool RunDescriptorValidationCases(aclsparseHandle_t handle)
+{
+    // Owned descriptors use their public creation/destruction APIs.
+    uint16_t bValues[16 * 16] = {};
+    float cValues[16 * 16] = {};
+    size_t size = 123;
+    bool pass = true;
+    aclsparseCubeSpmmMatDescr_t owned = nullptr;
+    if (aclsparseCreateCubeSpmmMat(&owned, 16, 16, 0, 16, 16, 1) != ACL_SPARSE_STATUS_SUCCESS) {
+        return false;
+    }
+    aclsparseDnMatDescr_t b = nullptr;
+    aclsparseDnMatDescr_t c = nullptr;
+    if (aclsparseCreateDnMat(&b, 16, 16, 16, bValues, ACL_FLOAT16, ACL_SPARSE_ORDER_ROW) !=
+        ACL_SPARSE_STATUS_SUCCESS) {
+        aclsparseDestroyCubeSpmmMat(owned);
+        return false;
+    }
+    if (aclsparseCreateDnMat(&c, 16, 16, 16, cValues, ACL_FLOAT, ACL_SPARSE_ORDER_ROW) !=
+        ACL_SPARSE_STATUS_SUCCESS) {
+        aclsparseDestroyDnMat(b);
+        aclsparseDestroyCubeSpmmMat(owned);
+        return false;
+    }
+    pass = (aclsparseCubeSpmmGetBufferSize(handle, nullptr, owned, b, nullptr, c, ACL_FLOAT, &size) ==
+            ACL_SPARSE_STATUS_SUCCESS && size == 0) && pass;
+    // A fully initialized copy has legitimate storage but was never registered.
+    aclsparseCubeSpmmMatDescr unregistered = *owned;
+    pass = CheckInvalidCubeDescriptor(handle, &unregistered, b, c) && pass;
+    for (auto *dense : {b, c}) {
+        dense->signature = 0;
+        size = 123;
+        pass = (aclsparseCubeSpmmGetBufferSize(handle, nullptr, owned, b, nullptr, c, ACL_FLOAT, &size) ==
+                ACL_SPARSE_STATUS_INVALID_VALUE && size == 123) && pass;
+        pass = (aclsparseCubeSpmm(handle, nullptr, owned, b, nullptr, c, ACL_FLOAT, nullptr) ==
+                ACL_SPARSE_STATUS_INVALID_VALUE) && pass;
+        dense->signature = kDnMatSignature;
+    }
+    pass = (aclsparseCubeSpmm(handle, nullptr, owned, b, nullptr, c, ACL_FLOAT, nullptr) ==
+            ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES) && pass;
+    pass = (aclsparseDestroyCubeSpmmMat(owned) == ACL_SPARSE_STATUS_SUCCESS) && pass;
+    // Check the retired handle immediately, before any new descriptor allocation.
+    pass = CheckInvalidCubeDescriptor(handle, owned, b, c) && pass;
+    pass = (aclsparseDestroyDnMat(b) == ACL_SPARSE_STATUS_SUCCESS) && pass;
+    pass = (aclsparseDestroyDnMat(c) == ACL_SPARSE_STATUS_SUCCESS) && pass;
+    return pass;
+}
+
 static bool PrepareTestInputs(
     int argc, char **argv,
     int64_t &M, int64_t &K, int64_t &N, int64_t &nnz,
@@ -758,6 +823,7 @@ int main(int argc, char **argv)
 
     bool pass = ExecuteCubeSpmmTest(env.handle, env.stream, M, K, N, nnz,
                                     cooRows, cooCols, cooVals, numCores);
+    pass = RunDescriptorValidationCases(env.handle) && pass;
     pass = RunIssue318RegressionCases(env.handle, env.stream, numCores) && pass;
     pass = RunIssue318BlockBoundaryCases(env.handle, env.stream, numCores) && pass;
     pass = RunIssue318NaturalKCases(env.handle, env.stream, numCores) && pass;

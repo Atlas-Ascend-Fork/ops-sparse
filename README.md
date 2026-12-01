@@ -80,7 +80,7 @@ git clone -b ${tag_version} https://gitcode.com/cann/ops-sparse.git
 
 ops-sparse仓关键目录结构请参见[目录结构](docs/zh/install/dir_structure.md)。
 
-> **说明**：当前算子调用样例位于`test/`目录下（如`test/spmv/arch22/spmv_test.cpp`），`examples/`为预留目录。各算子的详细调用说明可参考`test/<算子名>/README.md`。
+> **说明**：独立算子调用样例位于`examples/`目录下（如`examples/cube_spmm_1d/cube_spmm_1d_csr.c`）；`test/`目录下还包含测试用例（如`test/spmv/arch22/spmv_test.cpp`）。各算子的详细调用说明可参考`test/<算子名>/README.md`。
 
 ## 💬相关信息
 

@@ -55,7 +55,7 @@
 │   ├── setup.py                                       # pip 安装入口（依赖 torch>=2.6.0 与 torch_npu）
 │   └── MANIFEST.in / requirements.txt                # 打包清单与 Python 依赖
 ├── torch_npu                                          # PyTorch/torch_npu SpMV 桥接（可选目标 BUILD_TORCH_ADAPTER，默认 OFF）
-├── examples                                           # 算子调用示例代码（预留目录，当前样例位于 test/ 下）
+├── examples                                           # 独立算子调用示例代码（如 cube_spmm_1d/cube_spmm_1d_csr.c）
 ├── scripts                                            # 辅助脚本（打包安装说明、版本信息生成等）
 │   ├── package
 │   └── util

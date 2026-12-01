@@ -415,3 +415,13 @@ TEST_F(BlockedEllGetExceptionTest, GetOnCorruptedSignature) {
     descr->signature = savedSignature; // 恢复签名，使 Destroy 可正常释放
     aclsparseDestroySpMat(descr);
 }
+
+TEST(BlockedEllCreateValidationTest, InvalidValueTypePreservesOutput)
+{
+    for (aclDataType type : {ACL_DT_UNDEFINED, ACL_STRING}) {
+        aclsparseSpMatDescr_t descr = nullptr;
+        EXPECT_EQ(aclsparseCreateBlockedEll(&descr, 0, 0, 2, 0, nullptr, nullptr,
+            ACL_SPARSE_INDEX_32I, ACL_SPARSE_INDEX_BASE_ZERO, type), ACL_SPARSE_STATUS_INVALID_VALUE);
+        EXPECT_EQ(descr, nullptr);
+    }
+}

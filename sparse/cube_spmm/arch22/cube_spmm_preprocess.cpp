@@ -11,6 +11,7 @@
  */
 
 #include "cube_spmm_preprocess.h"
+#include "cube_spmm_descr_guard.h"
 
 #include <algorithm>
 #include <cmath>
@@ -501,6 +502,10 @@ aclsparseStatus_t aclsparseCubeSpmmPreprocess(
     }
     if (matA == nullptr) {
         return ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR;
+    }
+    cube_spmm::DescriptorGuard guard(matA);
+    if (!guard.IsValid()) {
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
     if (matA->rows <= 0 || matA->cols <= 0 || matA->nnz < 0) {
         return ACL_SPARSE_STATUS_INVALID_VALUE;

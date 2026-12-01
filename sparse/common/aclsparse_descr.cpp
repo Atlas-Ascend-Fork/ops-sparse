@@ -848,6 +848,9 @@ aclsparseStatus_t aclsparseCreateBlockedEll(
         (indexBase != ACL_SPARSE_INDEX_BASE_ZERO && indexBase != ACL_SPARSE_INDEX_BASE_ONE)) {
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
+    if (!IsValidSparseValueType(valueType)) {
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
     // 描述符只约束上界与容量：ellCols 可以取到补齐后的列范围（尾块的 slot 仍然
     // 存在并填零）。是否必须为整块列由各架构 host 层自行决定——arch22 在
     // ValidateBell() 中要求整除，arch35 支持列尾块。
