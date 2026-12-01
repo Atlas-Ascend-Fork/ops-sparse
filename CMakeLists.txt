@@ -93,7 +93,9 @@ set(RUN_MODE "npu" CACHE STRING "run mode: npu")
 if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE "Release" CACHE STRING "Build type Release/Debug" FORCE)
 endif()
-set(CMAKE_INSTALL_PREFIX "${CMAKE_CURRENT_LIST_DIR}/build_out" CACHE STRING "install path" FORCE)
+if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
+  set(CMAKE_INSTALL_PREFIX "${CMAKE_CURRENT_LIST_DIR}/build_out" CACHE PATH "install path" FORCE)
+endif()
 
 # 外部传参
 option(ENABLE_PACKAGE "Enable build package" OFF)
