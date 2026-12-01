@@ -17,14 +17,14 @@ NO_SRC_DIR 注册（源码在 `arch35/`，cmake/test.cmake 回退查找命中 ar
 白盒核对（先例 test/csr_set_strided_batch 的 stride 字段）；实现不校验数据指针
 （延迟绑定语义），测试侧建设备缓冲仅作指针占位、内容不被访问。
 
-测试为 NO_SRC_DIR 纯 GTest，共 20 用例：
+测试为 NO_SRC_DIR 纯 GTest，共 22 用例：
 
 - `arch35/create_sliced_ell_test.csv` 驱动 12 个成功用例：基础 4×4 / tall 32×4 /
   wide 4×64 / 大 shape 1024 / 0 维 (0,0,0,0,0) / nnz=0+null 指针 / 单 slice /
   sliceNnz>nnz（无交叉校验行为锁定）/ I64 索引 / fp16 值类型 / const 变体；
 - 语义 TEST_F 1 条（SE-S01）：nnz>0 且三个数组指针全 null 创建成功（延迟绑定）；
-- 异常 TEST_F 7 条（SE-E01~E07）：OUT 句柄 null（mutable+const）、rows/cols/nnz/
-  sliceNnz/numSlices 负值、非法 sellIdxType，失败后断言 OUT 保持 nullptr。
+- 异常 TEST_F 9 条（SE-E01~E09）：OUT 句柄 null（mutable+const）、rows/cols/nnz/
+  sliceNnz/numSlices 负值、非法 sellIdxType、非法 idxBase / valueType，失败后断言 OUT 保持 nullptr。
 
 注：TEST_P 断言 `aclsparseSpMatGetStridedBatch`（实现在
 `sparse/spmat_get_strided_batch/arch35/`，非公共库），`--ops` 过滤构建时该符号
@@ -52,9 +52,9 @@ source /usr/local/Ascend/cann/set_env.sh
 bash build.sh --ops=create_sliced_ell --soc=ascend950 --run
 ```
 
-预期输出 20 项测试全部通过（12 CSV 参数化 + 1 语义 + 7 异常）：
+预期输出 22 项测试全部通过（12 CSV 参数化 + 1 语义 + 9 异常）：
 
 ```txt
-[==========] 20 tests from 3 test suites ran.
-[  PASSED  ] 20 tests.
+[==========] 22 tests from 3 test suites ran.
+[  PASSED  ] 22 tests.
 ```
