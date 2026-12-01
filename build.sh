@@ -352,7 +352,7 @@ if [ "${RUN_TEST}" == "ON" ]; then
                 # Runtime maps this single visible device to user device ID 0.
                 export ASCEND_RT_VISIBLE_DEVICES="${RUN_DEVICE}"
             fi
-            LD_LIBRARY_PATH="${BUILD_OUT_PATH}/lib64:${LD_LIBRARY_PATH}" "./$(basename "${TEST_BIN}")"
+            LD_LIBRARY_PATH="${BUILD_PATH}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" "./$(basename "${TEST_BIN}")"
         )
         exit_code=$?
         set -e
