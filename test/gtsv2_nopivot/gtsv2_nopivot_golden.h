@@ -69,10 +69,12 @@ inline void Gtsv2NopivotGolden(
             b_prime[i] = (b_i - dl_i * b_prime[i - 1]) / denom;
         }
 
-        // Back substitution
-        B[(m - 1) + j * ldb] = static_cast<float>(b_prime[m - 1]);
+        // Complete back substitution in FP64 before converting the solution to FP32.
         for (int i = m - 2; i >= 0; i--) {
-            B[i + j * ldb] = static_cast<float>(b_prime[i] - c_prime[i] * static_cast<double>(B[(i + 1) + j * ldb]));
+            b_prime[i] -= c_prime[i] * b_prime[i + 1];
+        }
+        for (int i = 0; i < m; i++) {
+            B[i + j * ldb] = static_cast<float>(b_prime[i]);
         }
     }
 }
