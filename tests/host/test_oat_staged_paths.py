@@ -91,6 +91,18 @@ class StagedPathsTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("Files Checked: 1", summary)
 
+    def test_explicit_relative_path_uses_the_caller_directory(self):
+        self.add_file("case.cpp", compliant=True, stage=False)
+        subdir_file = self.add_file("driver/case.cpp", stage=False)
+        result = subprocess.run(
+            [sys.executable, str(HELPER), "case.cpp"],
+            cwd=subdir_file.parent, capture_output=True,
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        summary = (self.repo / "oat_reports/result.txt").read_text(encoding="utf-8")
+        self.assertIn("Files Checked: 1", summary)
+        self.assertIn("License Header Invalid Total Count: 1", summary)
+
     def test_compliant_space_path_is_scanned(self):
         self.add_file("host tests/good case.cpp", compliant=True)
         result, summary = self.scan()

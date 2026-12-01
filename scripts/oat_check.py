@@ -59,7 +59,7 @@ def repository_root(explicit_files):
 
 def collect_files(root, arguments):
     if arguments:
-        names = arguments
+        names = [os.path.abspath(name) for name in arguments]
     else:
         result = subprocess.run(
             [git_executable(), "diff", "--cached", "--name-only", "-z", "--diff-filter=ACM"],
