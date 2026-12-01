@@ -1620,10 +1620,15 @@ aclsparseStatus_t aclsparseCreate(aclsparseHandle_t* handle);
  * @brief 销毁 ops-sparse handle
  *
  * 释放由 aclsparseCreate 创建的 handle 所占有的全部资源。
+ * 若绑定 stream 同步失败，函数仍会释放内部资源并销毁 handle，随后返回
+ * ACL_SPARSE_STATUS_INTERNAL_ERROR；此时原 handle 已失效，调用方应丢弃该句柄，
+ * 不可使用同一指针重试。
  *
  * @param handle 要销毁的 handle
  * @return ACL_SPARSE_STATUS_SUCCESS 成功
  *         ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR handle 为空
+ *         ACL_SPARSE_STATUS_INVALID_VALUE handle 非法
+ *         ACL_SPARSE_STATUS_INTERNAL_ERROR 销毁前同步 stream 失败（handle 已释放失效）
  */
 aclsparseStatus_t aclsparseDestroy(aclsparseHandle_t handle);
 

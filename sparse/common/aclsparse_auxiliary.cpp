@@ -139,8 +139,9 @@ aclsparseStatus_t aclsparseDestroy(aclsparseHandle_t handle)
     }
 
     // 同步 stream，等待设备完成所有操作
+    aclError syncErr = ACL_SUCCESS;
     if (h->stream != nullptr) {
-        aclrtSynchronizeStream(h->stream);
+        syncErr = aclrtSynchronizeStream(h->stream);
     }
 
     // 释放默认 workspace
@@ -156,7 +157,8 @@ aclsparseStatus_t aclsparseDestroy(aclsparseHandle_t handle)
     h->signature = 0;
 
     delete h;
-    return ACL_SPARSE_STATUS_SUCCESS;
+    return (syncErr == ACL_SUCCESS) ? ACL_SPARSE_STATUS_SUCCESS
+                                    : ACL_SPARSE_STATUS_INTERNAL_ERROR;
 }
 
 aclsparseStatus_t aclsparseSetStream(aclsparseHandle_t handle, aclrtStream stream)
