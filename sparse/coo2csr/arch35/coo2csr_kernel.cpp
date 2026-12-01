@@ -560,9 +560,10 @@ Coo2CsrFusedSimtCompute(
     asc_syncthreads();
 
     if (nnz == 0) {
-        int32_t tid = static_cast<int32_t>(threadIdx.x);
-        int32_t totalThreads = static_cast<int32_t>(blockDim.x);
-        for (int32_t j = tid; j <= m; j += totalThreads) {
+        uint32_t tid = static_cast<uint32_t>(threadIdx.x);
+        uint32_t totalThreads = static_cast<uint32_t>(blockDim.x);
+        // m is nonnegative; unsigned indices keep the final stride past INT32_MAX safe.
+        for (uint32_t j = tid; j <= static_cast<uint32_t>(m); j += totalThreads) {
             csrRowPtr[j] = idxBase;
         }
         return;
