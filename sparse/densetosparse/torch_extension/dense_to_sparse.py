@@ -1,11 +1,11 @@
 # ----------------------------------------------------------------------------------------------------------
 # Copyright (c) 2026 Huawei Technologies Co., Ltd.
-# This program is free software: you can redistribute it and/or modify it under the terms of conditions of
+# This program is free software, you can redistribute it and/or modify it under the terms and conditions of
 # CANN Open Software License Agreement Version 2.0 (the "License").
 # Please refer to the License for details. You may not use this file except in compliance with the License.
-# A copy of the License is located at
-# http://www.huawei.com
-# This program is distributed in the hope that it will be useful, but WITHOUT any warranty of any kind.
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+# INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+# See LICENSE in the root of the software repository for the full text of the License.
 # ----------------------------------------------------------------------------------------------------------
 
 """``Tensor.to_sparse*`` 的 NPU 注册（aten::_to_sparse / _to_sparse.sparse_dim /
@@ -195,14 +195,13 @@ def _to_sparse_sparse_dim(self: torch.Tensor, sparse_dim: int,
 
 def _to_sparse_layout(self: torch.Tensor, layout=None, blocksize=None,
                        dense_dim: Optional[int] = None) -> torch.Tensor:
-    if layout is None:
+    if layout is None or layout == torch.sparse_coo:
         if blocksize is not None:
             raise RuntimeError(
                 "aclsparseDenseToSparse(ATen): blocksize requires a BSR "
                 "layout")
-        return _to_coo(self, 2, 0)
-    if layout == torch.sparse_coo:
-        return _to_coo(self, 2, 0)
+        dense_dim = 0 if dense_dim is None else dense_dim
+        return _to_coo(self, self.dim() - dense_dim, dense_dim)
     if layout == torch.sparse_csr:
         return _to_csr(self, dense_dim)
     if layout == torch.sparse_csc:

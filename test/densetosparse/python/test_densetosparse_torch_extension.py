@@ -174,3 +174,31 @@ def test_public_dense_to_sparse_respects_non_default_stream(format_name: str) ->
         actual = _conversion(format_name)(produced)
     stream.synchronize()
     _assert_matches_cpu(actual, _cpu_reference(source * 2.0, format_name), format_name)
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize("layout", (None, torch.sparse_coo))
+@pytest.mark.parametrize("case", ("nonzero", "zeros", "empty_rows", "empty_columns"))
+def test_public_coo_dense_dim_preserves_hybrid_components(dtype, layout, case) -> None:
+    """Exercise the real public NPU dispatch, not the CPU test's boundary doubles."""
+    source = _dense(dtype, case)
+    actual = source.to(DEVICE).to_sparse(layout=layout, dense_dim=1)
+    reference = source.to_sparse(layout=layout, dense_dim=1).coalesce()
+    assert actual.sparse_dim() == reference.sparse_dim() == 1
+    assert actual.dense_dim() == reference.dense_dim() == 1
+    _assert_matches_cpu(actual, reference, "coo")
+
+
+@pytest.mark.parametrize("layout", (None, torch.sparse_coo))
+def test_public_coo_dense_dim_preserves_middle_zero_row(layout) -> None:
+    source = torch.tensor(
+        [[1.0, 0.0, 3.0], [0.0, 0.0, 0.0], [-2.0, 0.0, 4.0]],
+        dtype=torch.float32,
+    )
+    actual = source.to(DEVICE).to_sparse(layout=layout, dense_dim=1)
+    reference = source.to_sparse(layout=layout, dense_dim=1).coalesce()
+    assert actual.sparse_dim() == reference.sparse_dim() == 1
+    assert actual.dense_dim() == reference.dense_dim() == 1
+    assert actual.indices().cpu().tolist() == [[0, 2]]
+    assert actual.values().cpu().tolist() == [[1.0, 0.0, 3.0], [-2.0, 0.0, 4.0]]
+    _assert_matches_cpu(actual, reference, "coo")
