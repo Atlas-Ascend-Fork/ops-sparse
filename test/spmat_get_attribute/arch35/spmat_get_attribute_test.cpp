@@ -35,12 +35,36 @@
 #include <algorithm>
 
 #include "test_common.h"
+#include "../../../sparse/common/aclsparse_descr_internal.h"
 #include "spmat_csv_common.h"      // GetCasesFromCsvChecked：带构成校验的 CSV 装载（描述符测试私有共享）
 
 #include "spmat_get_attribute_param.h"
 #include "spmat_get_attribute_npu_wrapper.h"
 
 using namespace sparse_test;
+
+// A live object with a mismatched signature, without accessing freed storage.
+TEST(SpMatAttributeValidationTest, SignatureMismatchPreservesAttributesAndOutput)
+{
+    aclsparseSpMatDescr descr;
+    descr.signature = 0;
+    descr.fillMode = ACL_SPARSE_FILL_MODE_LOWER;
+    descr.diagType = ACL_SPARSE_DIAG_TYPE_NON_UNIT;
+    aclsparseFillMode_t fill = ACL_SPARSE_FILL_MODE_UPPER;
+    aclsparseDiagType_t diag = ACL_SPARSE_DIAG_TYPE_UNIT;
+    EXPECT_EQ(aclsparseSpMatSetAttribute(&descr, ACL_SPARSE_SPMAT_FILL_MODE, &fill, sizeof(fill)),
+              ACL_SPARSE_STATUS_INVALID_VALUE);
+    EXPECT_EQ(aclsparseSpMatSetAttribute(&descr, ACL_SPARSE_SPMAT_DIAG_TYPE, &diag, sizeof(diag)),
+              ACL_SPARSE_STATUS_INVALID_VALUE);
+    EXPECT_EQ(aclsparseSpMatGetAttribute(&descr, ACL_SPARSE_SPMAT_FILL_MODE, &fill, sizeof(fill)),
+              ACL_SPARSE_STATUS_INVALID_VALUE);
+    EXPECT_EQ(aclsparseSpMatGetAttribute(&descr, ACL_SPARSE_SPMAT_DIAG_TYPE, &diag, sizeof(diag)),
+              ACL_SPARSE_STATUS_INVALID_VALUE);
+    EXPECT_EQ(descr.fillMode, ACL_SPARSE_FILL_MODE_LOWER);
+    EXPECT_EQ(descr.diagType, ACL_SPARSE_DIAG_TYPE_NON_UNIT);
+    EXPECT_EQ(fill, ACL_SPARSE_FILL_MODE_UPPER);
+    EXPECT_EQ(diag, ACL_SPARSE_DIAG_TYPE_UNIT);
+}
 
 // ============================================================================
 // 错误路径 OUT 哨兵（int 承载，按 int 比较）：预置明确非法值 99，与全部合法

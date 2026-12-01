@@ -150,12 +150,15 @@ static bool IsValidElementStride(uint64_t logicalSize, int64_t stride)
 }
 
 static aclsparseStatus_t ValidateAttributeAccess(
-    const void *spMatDescr, const void *data,
+    aclsparseConstSpMatDescr_t spMatDescr, const void *data,
     aclsparseSpMatAttribute_t attribute, size_t dataSize)
 {
     aclsparseStatus_t st = ValidateAttributeParams(spMatDescr, data);
     if (st != ACL_SPARSE_STATUS_SUCCESS) {
         return st;
+    }
+    if (spMatDescr->signature != kSpMatSignature) {
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
     if (attribute == ACL_SPARSE_SPMAT_FILL_MODE) {
         if (dataSize != sizeof(aclsparseFillMode_t) ||
