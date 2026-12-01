@@ -657,6 +657,22 @@ static void PrintBandwidthSummary(std::vector<double> &times, size_t size, size_
 
 }
 
+static bool CreateBwBenchEvents(aclrtEvent& startEv, aclrtEvent& stopEv, void* dSrc, void* dDst) {
+    if (aclrtCreateEvent(&startEv) != ACL_SUCCESS || aclrtCreateEvent(&stopEv) != ACL_SUCCESS) {
+        std::cerr << "bwbench: aclrtCreateEvent failed" << std::endl;
+        if (startEv != nullptr) {
+            aclrtDestroyEvent(startEv);
+        }
+        if (stopEv != nullptr) {
+            aclrtDestroyEvent(stopEv);
+        }
+        aclrtFree(dSrc);
+        aclrtFree(dDst);
+        return false;
+    }
+    return true;
+}
+
 static int RunBwBench(aclrtStream stream, int warmup, int iters) {
     // 1 GiB buffer — large enough to saturate HBM, fits in 123 GiB HBM.
     const size_t sizeMiB = 1024;
@@ -681,9 +697,11 @@ static int RunBwBench(aclrtStream stream, int warmup, int iters) {
     aclrtMemset(dDst, size, 0, size);
     aclrtSynchronizeStream(stream);
 
-    aclrtEvent startEv = nullptr, stopEv = nullptr;
-    aclrtCreateEvent(&startEv);
-    aclrtCreateEvent(&stopEv);
+    aclrtEvent startEv = nullptr;
+    aclrtEvent stopEv = nullptr;
+    if (!CreateBwBenchEvents(startEv, stopEv, dSrc, dDst)) {
+        return 1;
+    }
 
     for (int i = 0; i < warmup; ++i) {
         aclrtMemcpy(dDst, size, dSrc, size, ACL_MEMCPY_DEVICE_TO_DEVICE);
