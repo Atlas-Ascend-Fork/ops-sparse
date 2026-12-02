@@ -493,7 +493,7 @@ def run_inplace_index_mutation(dev: str) -> None:
             oob_value = ROWS + 7
         saved = idx_view[0].clone()
         idx_view[0] = oob_value  # 原地写：指针/规格不变，仅内容变化
-        expect_runtime_error(f"{fmt} in-place OOB index mutation raises", lambda: t.to_dense())
+        expect_runtime_error(f"{fmt} in-place OOB index mutation raises", lambda t=t: t.to_dense())
 
         # 改回合法坐标 → 恢复成功且输出 bit-wise 不变（同一坐标集合）
         idx_view[0] = saved
