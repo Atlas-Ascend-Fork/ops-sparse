@@ -65,13 +65,15 @@ bool SetupBellCase(const CaseCfg &cfg, const Dense64 &d, void **devPattern,
 {
     std::vector<int32_t> pattern = MakeBellPattern(cfg);
     const size_t valCount = static_cast<size_t>(cfg.rows) * cfg.ellCols;
-    aclrtMalloc(devPattern, pattern.size() * 4, ACL_MEM_MALLOC_HUGE_FIRST);
-    aclrtMemcpy(*devPattern, pattern.size() * 4, pattern.data(),
-                pattern.size() * 4, ACL_MEMCPY_HOST_TO_DEVICE);
-    aclrtMalloc(devBellValues, valCount * d.elemBytes,
-                ACL_MEM_MALLOC_HUGE_FIRST);
-    aclrtMemset(*devBellValues, valCount * d.elemBytes, 0xAA,
-                valCount * d.elemBytes);
+    if (aclrtMalloc(devPattern, pattern.size() * 4, ACL_MEM_MALLOC_HUGE_FIRST) != ACL_SUCCESS ||
+        aclrtMemcpy(*devPattern, pattern.size() * 4, pattern.data(),
+                    pattern.size() * 4, ACL_MEMCPY_HOST_TO_DEVICE) != ACL_SUCCESS ||
+        aclrtMalloc(devBellValues, valCount * d.elemBytes,
+                    ACL_MEM_MALLOC_HUGE_FIRST) != ACL_SUCCESS ||
+        aclrtMemset(*devBellValues, valCount * d.elemBytes, 0xAA,
+                    valCount * d.elemBytes) != ACL_SUCCESS) {
+        return false;
+    }
     return aclsparseCreateBlockedEll(matB, cfg.rows, cfg.cols, cfg.bellB,
                                      cfg.ellCols, *devPattern,
                                      *devBellValues, ACL_SPARSE_INDEX_32I,
@@ -84,8 +86,10 @@ bool SetupCompressedCase(const CaseCfg &cfg, const Golden &g,
     void **devOffsets, aclsparseSpMatDescr_t *matB)
 {
     if (cfg.format != ACL_SPARSE_FORMAT_COO) {
-        aclrtMalloc(devOffsets, (g.majorDim + 1) * sizeof(int32_t),
-                    ACL_MEM_MALLOC_HUGE_FIRST);
+        if (aclrtMalloc(devOffsets, (g.majorDim + 1) * sizeof(int32_t),
+                        ACL_MEM_MALLOC_HUGE_FIRST) != ACL_SUCCESS) {
+            return false;
+        }
     }
     const aclsparseStatus_t cs =
         cfg.format == ACL_SPARSE_FORMAT_CSR
@@ -314,11 +318,16 @@ bool SetupCase(const CaseCfg &cfg, const Dense64 &d, const Golden &g,
         return false;
     }
     size_t bufferSize = 0;
-    aclsparseDenseToSparseGetBufferSize(
-        dts_handle, m.matA, m.matB, ACL_SPARSE_DENSETOSPARSE_ALG_DEFAULT,
-        &bufferSize);
-    if (bufferSize > 0) {
-        aclrtMalloc(&m.workspace, bufferSize, ACL_MEM_MALLOC_HUGE_FIRST);
+    if (aclsparseDenseToSparseGetBufferSize(
+            dts_handle, m.matA, m.matB, ACL_SPARSE_DENSETOSPARSE_ALG_DEFAULT,
+            &bufferSize) != ACL_SPARSE_STATUS_SUCCESS) {
+        out.why = "GetBufferSize";
+        return false;
+    }
+    if (bufferSize > 0 &&
+        aclrtMalloc(&m.workspace, bufferSize, ACL_MEM_MALLOC_HUGE_FIRST) != ACL_SUCCESS) {
+        out.why = "workspace allocation";
+        return false;
     }
     if (aclsparseDenseToSparseAnalysis(
             dts_handle, m.matA, m.matB, ACL_SPARSE_DENSETOSPARSE_ALG_DEFAULT,
@@ -328,6 +337,8 @@ bool SetupCase(const CaseCfg &cfg, const Dense64 &d, const Golden &g,
     }
     return true;
 }
+
+void ReleaseCaseMem(CaseMem &m);
 
 // 输入只读校验 + descriptor/buffer teardown.
 void FinishCase(const Dense64 &d, CaseMem &m, RunOutcome &out)
@@ -339,8 +350,13 @@ void FinishCase(const Dense64 &d, CaseMem &m, RunOutcome &out)
         out.ok = false;
         out.why = "dense input mutated";
     }
-    aclsparseDestroySpMat(m.matB);
-    aclsparseDestroyDnMat(m.matA);
+    ReleaseCaseMem(m);
+}
+
+void ReleaseCaseMem(CaseMem &m)
+{
+    if (m.matB) aclsparseDestroySpMat(m.matB);
+    if (m.matA) aclsparseDestroyDnMat(m.matA);
     if (m.workspace) aclrtFree(m.workspace);
     if (m.devBellValues) aclrtFree(m.devBellValues);
     if (m.devPattern) aclrtFree(m.devPattern);
@@ -349,7 +365,8 @@ void FinishCase(const Dense64 &d, CaseMem &m, RunOutcome &out)
     if (m.devCols) aclrtFree(m.devCols);
     if (m.devIndices) aclrtFree(m.devIndices);
     if (m.devOffsets) aclrtFree(m.devOffsets);
-    aclrtFree(m.devDense);
+    if (m.devDense) aclrtFree(m.devDense);
+    m = CaseMem{};
 }
 
 RunOutcome RunConvertCase(const CaseCfg &cfg)
@@ -361,6 +378,11 @@ RunOutcome RunConvertCase(const CaseCfg &cfg)
 
     CaseMem m;
     if (!SetupCase(cfg, d, g, m, out)) {
+        const aclError cleanupStatus = aclrtSynchronizeStream(dts_stream);
+        if (cleanupStatus != ACL_SUCCESS) {
+            out.why += "; cleanup synchronization failed: " + std::to_string(cleanupStatus);
+        }
+        ReleaseCaseMem(m);
         return out;
     }
     if (cfg.format == ACL_SPARSE_FORMAT_BLOCKED_ELL) {
