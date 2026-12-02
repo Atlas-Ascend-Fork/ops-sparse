@@ -118,6 +118,21 @@ class StagedPathsTest(unittest.TestCase):
         self.assertEqual(summary, "")
         self.assertFalse((self.repo / "oat_reports").exists())
 
+    def test_renamed_file_is_scanned_independently_of_git_configuration(self):
+        self.add_file("old.cpp")
+        self.git("-c", "user.name=OAT Test", "-c", "user.email=oat@example.invalid",
+                 "commit", "-qm", "Add source")
+        self.git("mv", "old.cpp", "renamed source.cpp")
+        for detect_renames in ("true", "false"):
+            with self.subTest(diff_renames=detect_renames):
+                self.git("config", "diff.renames", detect_renames)
+                renamed = self.git("diff", "--cached", "--find-renames", "--name-status").stdout
+                self.assertTrue(renamed.startswith(b"R100\t"), renamed)
+                result, summary = self.scan()
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("Files Checked: 1", summary)
+                self.assertIn("License Header Invalid Total Count: 1", summary)
+
     def test_explicit_source_archive(self):
         self.add_file("archive.cpp", stage=False)
         shutil.rmtree(self.repo / ".git")
@@ -156,6 +171,30 @@ class StagedPathsTest(unittest.TestCase):
             "Copyright Header Invalid Total Count: 1\nName: excluded.cpp\n")
         self.assertEqual(sum(counts.values()), 3)
         self.assertNotIn("Name: excluded.cpp", sections[helper.BLOCKING_HEADERS[1]])
+
+
+class RenamedPathsTest(unittest.TestCase):
+    def test_collects_rename_destination_with_either_git_configuration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def git(*args):
+                return subprocess.run([helper.git_executable(), *args], cwd=root,
+                                      capture_output=True, check=True)
+
+            git("init", "-q")
+            (root / "original.cpp").write_text("int value = 1;\n", encoding="utf-8")
+            git("add", "original.cpp")
+            git("-c", "user.name=OAT Test", "-c", "user.email=oat@example.invalid",
+                "commit", "-qm", "Add source")
+            git("mv", "original.cpp", "renamed source.cpp")
+            for setting in ("true", "false"):
+                with self.subTest(diff_renames=setting):
+                    git("config", "diff.renames", setting)
+                    status = git("diff", "--cached", "--find-renames", "--name-status").stdout
+                    self.assertTrue(status.startswith(b"R100\t"), status)
+                    self.assertEqual(helper.collect_files(root, []),
+                                     [str(root / "renamed source.cpp")])
 
 
 class GitFailureTest(unittest.TestCase):

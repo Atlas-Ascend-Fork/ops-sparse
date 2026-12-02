@@ -62,7 +62,7 @@ def collect_files(root, arguments):
         names = [os.path.abspath(name) for name in arguments]
     else:
         result = subprocess.run(
-            [git_executable(), "diff", "--cached", "--name-only", "-z", "--diff-filter=ACM"],
+            [git_executable(), "diff", "--cached", "--no-renames", "--name-only", "-z", "--diff-filter=ACM"],
             cwd=str(root), stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
         names = [os.fsdecode(name) for name in result.stdout.split(b"\0") if name]
     files = []
