@@ -132,6 +132,7 @@ aclsparseStatus_t aclsparseXcscsort(
 - `indexBase`仅影响`cscColPtr`偏移换算，不影响排序逻辑（排序基于实际行索引值）。
 - 当`nnz == 0`时，接口直接返回成功，不下发kernel。
 - 本接口异步执行；读取`cscRowInd`和`P`前，调用方须同步handle绑定的stream。
+- UB 容量不足返回 `ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES`；AIV 核数或 UB 查询失败返回 `ACL_SPARSE_STATUS_INTERNAL_ERROR`；arch35 上 kernel 下发失败返回 `ACL_SPARSE_STATUS_EXECUTION_FAILED`。
 
 #### 支持的稀疏格式
 
