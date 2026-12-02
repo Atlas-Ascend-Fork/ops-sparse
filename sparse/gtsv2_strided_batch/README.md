@@ -148,7 +148,7 @@ aclsparseStatus_t aclsparseSgtsv2StridedBatch(
 - 3 ≤ m ≤ 2^30，否则返回 `ACL_SPARSE_STATUS_INVALID_VALUE`（m < 3）或 `ACL_SPARSE_STATUS_NOT_SUPPORTED`（m > 2^30）
 - dl / d / du / x 不可为 nullptr，否则返回 `ACL_SPARSE_STATUS_INVALID_VALUE`
 - batchCount ≥ 0，否则返回 `ACL_SPARSE_STATUS_INVALID_VALUE`
-- batchCount = 0 时直接返回 `ACL_SPARSE_STATUS_SUCCESS`，不启动 kernel
+- batchCount = 0 时直接返回 `ACL_SPARSE_STATUS_SUCCESS`，不启动 kernel；平台资源查询失败返回 `ACL_SPARSE_STATUS_INTERNAL_ERROR`，kernel 下发失败返回 `ACL_SPARSE_STATUS_EXECUTION_FAILED`
 - batchStride ≥ ceil(m_pad/8)×8（m_pad = 2^⌈log₂(m)⌉，DataCopy 32B 对齐约束。原因：Kernel 使用 DataCopy 搬运 alignedM = ceil(m_pad/8)×8 个元素，若 batchStride < alignedM 会跨越 batch 边界读取相邻 batch 数据）且 batchStride mod 8 = 0（kAlignFactor 对齐约束，防止第二个 batch GM 地址不 32B 对齐），否则返回 `ACL_SPARSE_STATUS_INVALID_VALUE`
 - pBuffer 约束：
   - m ≤ 2048（纯 UB 路径）：pBuffer 可为 nullptr（Kernel 不使用 workspace）
