@@ -121,7 +121,7 @@ sparse/<operator_name>/
 - **kernel.h 共用头文件**：host.cpp 通过 `#include "{op}_kernel.h"` 引入 `kernel_do` 签名，**禁止**在 host.cpp 中写 extern 前向声明
 - **异步 kernel 启动**：调用 `kernel_do(...)` 后立即返回，**禁止**在 host 侧调用 `aclrtSynchronizeStream`
 - **Tiling 传递**：host 侧以 **`const` 引用** 传入 `kernel_do`；kernel 侧以 **by value** 接收；**禁止**使用 `aclrtMalloc` + `aclrtMemcpy(H2D)` 传递 tiling
-- **host include 精简**：host.cpp **禁止**引入冗余 include（`acl/acl.h`、`cann_ops_sparse_common.h`、`tiling/platform/platform_ascendc.h` 均为冗余，由公共头文件间接引入）；仅保留必需头文件：`log/log.h`、`cann_ops_sparse.h`、`{op}_kernel.h`、`aclsparse_handle_internal.h`、`aclsparse_descr_internal.h`
+- **host include 精简**：host.cpp **禁止**引入冗余 include（`acl/acl.h`、`tiling/platform/platform_ascendc.h` 均为冗余，由公共头文件间接引入）；仅保留必需头文件：`log/log.h`、`cann_ops_sparse.h`、`{op}_kernel.h`、`aclsparse_handle_internal.h`、`aclsparse_descr_internal.h`
 
 ---
 
@@ -178,7 +178,7 @@ void {op_name}_kernel_do(
 
 ```cpp
 // {op_name}_host.cpp
-// 禁止冗余 include：acl/acl.h、cann_ops_sparse_common.h、tiling/platform/platform_ascendc.h 均为冗余
+// 禁止冗余 include：acl/acl.h、tiling/platform/platform_ascendc.h 均为冗余
 #include <cstdint>
 #include <new>
 #include "log/log.h"
@@ -187,7 +187,7 @@ void {op_name}_kernel_do(
 #include "{op_name}_kernel.h"
 #include "aclsparse_handle_internal.h"
 #include "aclsparse_descr_internal.h"
-#include "host_utils.h"
+#include "aclsparse_host_utils.h"
 
 namespace {
     static aclsparseStatus_t Validate{Op}Params(

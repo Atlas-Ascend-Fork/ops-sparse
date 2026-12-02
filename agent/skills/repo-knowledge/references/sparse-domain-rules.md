@@ -59,11 +59,11 @@ if (matInner->rows == 0 || matInner->cols == 0) {
 |------|------|------|
 | `aclsparse_handle_internal.h` | `sparse/common/` | Handle 内部结构体 + `ToInternalHandle` 转换函数 |
 | `aclsparse_descr_internal.h` | `sparse/common/` | 描述符内部结构体 + `ToMatInner`/`ToVecInner`/`ToDnMatInner` 转换函数 |
-| `host_utils.h` | `sparse/common/` | `GetAivCoreCount` 等公共 Host 工具函数 |
+| `aclsparse_host_utils.h` | `sparse/common/` | `GetAivCoreCount` 等公共 Host 工具函数 |
 
 ### 强制规则
 
-- **禁止**在算子 host 文件中重复定义 `GetAivCoreCount` — 由 `host_utils.h` 提供
+- **禁止**在算子 host 文件中重复定义 `GetAivCoreCount` — 由 `aclsparse_host_utils.h` 提供
 - **禁止**在算子代码中重复定义 `GM_ADDR`、`CHECK_RET` 等公共宏 — 已由公共头文件提供
 - **禁止**在算子代码中重复定义描述符转换函数 — 由 `aclsparse_descr_internal.h` 提供
 - 若新增通用功能，必须先补充到 `sparse/common/` 对应头文件，再在算子代码中调用

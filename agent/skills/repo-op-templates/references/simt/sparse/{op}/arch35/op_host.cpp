@@ -26,9 +26,9 @@
 #include "{{op}}_kernel.h"
 #include "aclsparse_handle_internal.h"
 #include "aclsparse_descr_internal.h"
-#include "host_utils.h"
+#include "aclsparse_host_utils.h"
 
-// GetAivCoreCount：由 host_utils.h 提供的公共版本
+// GetAivCoreCount：由 aclsparse_host_utils.h 提供的公共版本
 // **禁止**在算子 host 文件中重复定义此函数
 
 // SIMT 常量（来自 kernel_constant.h）

@@ -21,7 +21,7 @@
 #include "{{op}}_kernel.h"
 #include "aclsparse_handle_internal.h"
 #include "aclsparse_descr_internal.h"
-#include "host_utils.h"
+#include "aclsparse_host_utils.h"
 
 // TEMPLATE: Validate{Op}Params — 参数校验
 static aclsparseStatus_t Validate{{Op}}Params(

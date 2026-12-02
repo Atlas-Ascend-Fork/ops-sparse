@@ -74,9 +74,8 @@ host.cpp **禁止**引入冗余 include，仅保留必需头文件：
 | `{op}_kernel.h` | 是 | kernel_do 签名 |
 | `aclsparse_handle_internal.h` | 是 | Handle 内部结构体 |
 | `aclsparse_descr_internal.h` | 是 | 描述符内部结构体 |
-| `host_utils.h` | 是 | `GetAivCoreCount` 等工具函数 |
+| `aclsparse_host_utils.h` | 是 | `GetAivCoreCount` 等工具函数 |
 | ~~`acl/acl.h`~~ | **否** | 由公共头文件间接引入 |
-| ~~`cann_ops_sparse_common.h`~~ | **否** | 由公共头文件间接引入 |
 | ~~`tiling/platform/platform_ascendc.h`~~ | **否** | 由公共头文件间接引入 |
 
 ---
