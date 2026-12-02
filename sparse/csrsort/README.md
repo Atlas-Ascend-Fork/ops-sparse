@@ -127,6 +127,7 @@ aclsparseStatus_t aclsparseXcsrsort(
 - `pBuffer`无需128字节对齐，但不得与`csrRowPtr`、`csrColInd`或`P`的存储区域重叠。
 - 当`nnz == 0`时，接口直接返回成功，不下发kernel。
 - 本接口异步执行；读取`csrColInd`和`P`前，调用方须同步handle绑定的stream。
+- 维度/指针等参数非法返回 `ACL_SPARSE_STATUS_INVALID_VALUE`；AIV 核数或 UB 容量获取失败返回 `ACL_SPARSE_STATUS_INTERNAL_ERROR`；UB 容量不足以容纳最小排序分段时返回 `ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES`；kernel 下发失败返回 `ACL_SPARSE_STATUS_EXECUTION_FAILED`。
 
 #### 支持的稀疏格式
 
