@@ -150,7 +150,7 @@ aclsparseStatus_t aclsparseSgtsv2_bufferSizeExt(
 | `ACL_SPARSE_STATUS_INTERNAL_ERROR` | 求解接口获取 AIV 核数失败或结果为 0（Atlas A2/A3、Ascend 950） |
 | `ACL_SPARSE_STATUS_EXECUTION_FAILED` | Ascend 950 求解接口检测到 kernel 入队失败 |
 
-接口异步返回，调用方通过流同步检查设备异步执行结果。
+工作区大小查询接口同步写回查询结果。求解接口异步返回，调用方通过流同步检查设备异步执行结果。
 
 ## 支持的稀疏格式
 

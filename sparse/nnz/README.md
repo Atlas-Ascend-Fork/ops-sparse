@@ -59,7 +59,7 @@ aclsparseStatus_t aclsparseSnnz(aclsparseHandle_t handle, aclsparseDirection_t d
 - 当 m > 0 且 n > 0 时，A 不可为 nullptr
 - 当 totalUnits > 0 时（totalUnits = m 或 n，取决于 dirA），nnzPerRowColumn 不可为 nullptr
 - nnzTotalDevHostPtr 不可为 nullptr
-- 当 m = 0 或 n = 0 时，函数直接返回成功，nnzTotal 置 0，nnzPerRowColumn 不写入
+- 当 m = 0 或 n = 0 时，不启动计数 kernel，nnzTotal 置 0，nnzPerRowColumn 不写入。DEVICE 指针模式下，计数清零操作入队失败会返回 `ACL_SPARSE_STATUS_EXECUTION_FAILED`
 
 #### 返回值 / 错误码
 

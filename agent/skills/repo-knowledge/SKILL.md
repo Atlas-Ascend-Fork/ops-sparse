@@ -197,7 +197,7 @@ bufferSize 作为独立函数返回，也可嵌入主函数参数。
 
 **模式 B：无 buffer（一次性计算）**
 ```c
-aclsparseStatus_t aclsparseXcoo2csr(
+aclsparseStatus_t status = aclsparseXcoo2csr(
     handle, cooRowInd, nnz, m, csrRowPtr, idxBase);
 ```
 格式转换类常见。
