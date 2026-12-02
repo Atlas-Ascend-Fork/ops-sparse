@@ -1102,21 +1102,39 @@ static CscsortPerfResult RunPerfCase(CscsortTest *t, const std::string &name, in
     aclsparseSetMatIndexBase(descr, ACL_SPARSE_INDEX_BASE_ZERO);
 
     auto runOnce = [&]() {
-        aclrtMemcpy(dRowInd.raw(), static_cast<size_t>(nnz) * sizeof(int32_t), rowIndHost.data(),
-                    static_cast<size_t>(nnz) * sizeof(int32_t), ACL_MEMCPY_HOST_TO_DEVICE);
-        aclrtMemcpy(dP.raw(), static_cast<size_t>(nnz) * sizeof(int32_t), pHost.data(),
-                    static_cast<size_t>(nnz) * sizeof(int32_t), ACL_MEMCPY_HOST_TO_DEVICE);
+        if (aclrtMemcpy(dRowInd.raw(), static_cast<size_t>(nnz) * sizeof(int32_t), rowIndHost.data(),
+                       static_cast<size_t>(nnz) * sizeof(int32_t), ACL_MEMCPY_HOST_TO_DEVICE) != ACL_SUCCESS) {
+            ADD_FAILURE() << "aclrtMemcpy row indices failed";
+            return false;
+        }
+        if (aclrtMemcpy(dP.raw(), static_cast<size_t>(nnz) * sizeof(int32_t), pHost.data(),
+                       static_cast<size_t>(nnz) * sizeof(int32_t), ACL_MEMCPY_HOST_TO_DEVICE) != ACL_SUCCESS) {
+            ADD_FAILURE() << "aclrtMemcpy permutation failed";
+            return false;
+        }
         aclsparseXcscsort(t->handle(), m, n, nnz, descr,
             reinterpret_cast<const int *>(dColPtr.raw()),
             reinterpret_cast<int *>(dRowInd.get()),
             reinterpret_cast<int *>(dP.get()), dBuf.get());
+        return true;
     };
 
     // warmup
+    bool warmupOk = true;
     for (int i = 0; i < warmup; i++) {
-        runOnce();
+        if (!runOnce()) {
+            warmupOk = false;
+            break;
+        }
     }
-    aclrtSynchronizeStream(t->stream());
+    const aclError warmupSyncStatus = aclrtSynchronizeStream(t->stream());
+    if (warmupSyncStatus != ACL_SUCCESS) {
+        ADD_FAILURE() << "aclrtSynchronizeStream after warmup failed";
+    }
+    if (!warmupOk || warmupSyncStatus != ACL_SUCCESS) {
+        aclsparseDestroyMatDescr(descr);
+        return r;
+    }
 
     // measured iterations
     std::vector<double> times;
@@ -1127,7 +1145,15 @@ static CscsortPerfResult RunPerfCase(CscsortTest *t, const std::string &name, in
         aclrtCreateEvent(&start);
         aclrtCreateEvent(&stop);
         aclrtRecordEvent(start, t->stream());
-        runOnce();
+        if (!runOnce()) {
+            if (aclrtSynchronizeStream(t->stream()) != ACL_SUCCESS) {
+                ADD_FAILURE() << "aclrtSynchronizeStream after failed measured iteration failed";
+            }
+            aclrtDestroyEvent(start);
+            aclrtDestroyEvent(stop);
+            aclsparseDestroyMatDescr(descr);
+            return r;
+        }
         aclrtRecordEvent(stop, t->stream());
         aclrtSynchronizeStream(t->stream());
         float ms = 0.0f;
