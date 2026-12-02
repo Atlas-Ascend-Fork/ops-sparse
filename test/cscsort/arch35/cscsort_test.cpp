@@ -34,6 +34,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <numeric>
 #include <random>
@@ -969,6 +970,56 @@ static uint64_t EstimateGmBytes(int nnz, uint32_t runSize,
            static_cast<uint64_t>(2U + 2U * mergeRounds + 2U * copyback);
 }
 
+// Drain submitted work before events, descriptors, and device buffers are released.
+struct CscsortPerfResources {
+    aclrtStream stream;
+    aclsparseMatDescr_t descr = nullptr;
+    aclrtEvent start = nullptr;
+    aclrtEvent stop = nullptr;
+    ~CscsortPerfResources()
+    {
+        EXPECT_EQ(aclrtSynchronizeStream(stream), ACL_SUCCESS);
+        if (start) aclrtDestroyEvent(start);
+        if (stop) aclrtDestroyEvent(stop);
+        if (descr) aclsparseDestroyMatDescr(descr);
+    }
+};
+
+template <typename RunOnce>
+static bool MeasureCscsortPerf(CscsortPerfResources &resources, RunOnce &runOnce,
+    int warmup, int iters, std::vector<double> &times)
+{
+    for (int i = 0; i < warmup; i++) {
+        if (!runOnce()) {
+            ADD_FAILURE() << "cscsort performance warmup failed";
+            return false;
+        }
+    }
+    if (aclrtSynchronizeStream(resources.stream) != ACL_SUCCESS) {
+        ADD_FAILURE() << "cscsort performance warmup synchronization failed";
+        return false;
+    }
+
+    times.reserve(static_cast<size_t>(iters));
+    for (int i = 0; i < iters; i++) {
+        if (aclrtRecordEvent(resources.start, resources.stream) != ACL_SUCCESS ||
+            !runOnce() ||
+            aclrtRecordEvent(resources.stop, resources.stream) != ACL_SUCCESS ||
+            aclrtSynchronizeStream(resources.stream) != ACL_SUCCESS) {
+            ADD_FAILURE() << "cscsort performance measured iteration failed";
+            return false;
+        }
+        float ms = 0.0f;
+        if (aclrtEventElapsedTime(&ms, resources.start, resources.stop) != ACL_SUCCESS ||
+            !std::isfinite(ms) || ms <= 0.0f) {
+            ADD_FAILURE() << "cscsort performance timing is invalid";
+            return false;
+        }
+        times.push_back(static_cast<double>(ms));
+    }
+    return true;
+}
+
 // Run a single perf case: warmup + measured iterations with ACL event timing.
 static CscsortPerfResult RunPerfCase(CscsortTest *t, const std::string &name, int m, int n,
     const std::vector<int32_t> &colPtrHost, const std::vector<int32_t> &rowIndHost,
@@ -981,6 +1032,14 @@ static CscsortPerfResult RunPerfCase(CscsortTest *t, const std::string &name, in
     r.n = n;
     r.nnz = nnz;
 
+    if (m < 0 || n <= 0 || warmup < 0 || iters <= 0) {
+        ADD_FAILURE() << "invalid cscsort performance dimensions or iteration counts";
+        return r;
+    }
+    if (nnz == 0) {
+        return r;
+    }
+
     uint64_t ubSize = GetDeviceUbSize();
     uint32_t runSize = 0U;
     uint32_t sortTmp = 0U;
@@ -988,6 +1047,10 @@ static CscsortPerfResult RunPerfCase(CscsortTest *t, const std::string &name, in
     uint32_t aivTotal = GetDeviceAivCoreCount();
     uint32_t taskUpper = std::min(static_cast<uint32_t>(n), static_cast<uint32_t>(nnz));
     uint32_t coreNum = std::min(aivTotal, taskUpper);
+    if (coreNum == 0 || runSize == 0) {
+        ADD_FAILURE() << "cscsort performance device tiling is unavailable";
+        return r;
+    }
     uint32_t elemsPerCore = (static_cast<uint32_t>(nnz) + coreNum - 1U) / coreNum;
     uint32_t aligned = (elemsPerCore + kCscsortSimtWarpSize - 1U) / kCscsortSimtWarpSize * kCscsortSimtWarpSize;
     uint32_t simtThreads = std::min(std::max(aligned, kCscsortSimtWarpSize), kCscsortSimtMaxThreads);
@@ -998,13 +1061,14 @@ static CscsortPerfResult RunPerfCase(CscsortTest *t, const std::string &name, in
 
     auto dColPtr = DeviceBuffer::copyFrom(colPtrHost.data(), static_cast<size_t>(n + 1) * sizeof(int32_t));
     size_t bufSize = 0;
-    aclsparseXcscsort_bufferSizeExt(t->handle(), m, n, nnz,
-        reinterpret_cast<const int *>(dColPtr.raw()),
-        reinterpret_cast<const int *>(dColPtr.raw()),  // dummy, only size is needed
-        &bufSize);
-    if (nnz == 0 || bufSize == 0) {
-        r.bytesMoved = 0;
-        r.bandwidthGbps = 0.0;
+    if (aclsparseXcscsort_bufferSizeExt(t->handle(), m, n, nnz,
+            reinterpret_cast<const int *>(dColPtr.raw()),
+            reinterpret_cast<const int *>(dColPtr.raw()), &bufSize) != ACL_SPARSE_STATUS_SUCCESS) {
+        ADD_FAILURE() << "cscsort performance workspace query failed";
+        return r;
+    }
+    if (bufSize == 0) {
+        ADD_FAILURE() << "cscsort performance workspace is empty";
         return r;
     }
 
@@ -1014,47 +1078,30 @@ static CscsortPerfResult RunPerfCase(CscsortTest *t, const std::string &name, in
     std::vector<int32_t> pHost(nnz);
     std::iota(pHost.begin(), pHost.end(), 0);
 
-    aclsparseMatDescr_t descr = nullptr;
-    aclsparseCreateMatDescr(&descr);
-    aclsparseSetMatIndexBase(descr, ACL_SPARSE_INDEX_BASE_ZERO);
+    CscsortPerfResources resources{t->stream()};
+    if (aclsparseCreateMatDescr(&resources.descr) != ACL_SPARSE_STATUS_SUCCESS ||
+        aclrtCreateEvent(&resources.start) != ACL_SUCCESS ||
+        aclrtCreateEvent(&resources.stop) != ACL_SUCCESS) {
+        ADD_FAILURE() << "cscsort performance resource setup failed";
+        return r;
+    }
+    aclsparseSetMatIndexBase(resources.descr, ACL_SPARSE_INDEX_BASE_ZERO);
 
     auto runOnce = [&]() {
-        aclrtMemcpy(dRowInd.raw(), static_cast<size_t>(nnz) * sizeof(int32_t), rowIndHost.data(),
-                    static_cast<size_t>(nnz) * sizeof(int32_t), ACL_MEMCPY_HOST_TO_DEVICE);
-        aclrtMemcpy(dP.raw(), static_cast<size_t>(nnz) * sizeof(int32_t), pHost.data(),
-                    static_cast<size_t>(nnz) * sizeof(int32_t), ACL_MEMCPY_HOST_TO_DEVICE);
-        aclsparseXcscsort(t->handle(), m, n, nnz, descr,
-            reinterpret_cast<const int *>(dColPtr.raw()),
-            reinterpret_cast<int *>(dRowInd.get()),
-            reinterpret_cast<int *>(dP.get()), dBuf.get());
+        return aclrtMemcpy(dRowInd.raw(), static_cast<size_t>(nnz) * sizeof(int32_t), rowIndHost.data(),
+                    static_cast<size_t>(nnz) * sizeof(int32_t), ACL_MEMCPY_HOST_TO_DEVICE) == ACL_SUCCESS &&
+            aclrtMemcpy(dP.raw(), static_cast<size_t>(nnz) * sizeof(int32_t), pHost.data(),
+                    static_cast<size_t>(nnz) * sizeof(int32_t), ACL_MEMCPY_HOST_TO_DEVICE) == ACL_SUCCESS &&
+            aclsparseXcscsort(t->handle(), m, n, nnz, resources.descr,
+                reinterpret_cast<const int *>(dColPtr.raw()),
+                reinterpret_cast<int *>(dRowInd.get()),
+                reinterpret_cast<int *>(dP.get()), dBuf.get()) == ACL_SPARSE_STATUS_SUCCESS;
     };
 
-    // warmup
-    for (int i = 0; i < warmup; i++) {
-        runOnce();
-    }
-    aclrtSynchronizeStream(t->stream());
-
-    // measured iterations
     std::vector<double> times;
-    times.reserve(static_cast<size_t>(iters));
-    for (int i = 0; i < iters; i++) {
-        aclrtEvent start = nullptr;
-        aclrtEvent stop = nullptr;
-        aclrtCreateEvent(&start);
-        aclrtCreateEvent(&stop);
-        aclrtRecordEvent(start, t->stream());
-        runOnce();
-        aclrtRecordEvent(stop, t->stream());
-        aclrtSynchronizeStream(t->stream());
-        float ms = 0.0f;
-        aclrtEventElapsedTime(&ms, start, stop);
-        times.push_back(static_cast<double>(ms));
-        aclrtDestroyEvent(start);
-        aclrtDestroyEvent(stop);
+    if (!MeasureCscsortPerf(resources, runOnce, warmup, iters, times)) {
+        return r;
     }
-    aclsparseDestroyMatDescr(descr);
-
     r.minMs = *std::min_element(times.begin(), times.end());
     r.maxMs = *std::max_element(times.begin(), times.end());
     r.medianMs = MedianDouble(times);
