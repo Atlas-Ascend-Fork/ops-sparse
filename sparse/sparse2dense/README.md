@@ -148,6 +148,8 @@ arch22 实现支持以下 value 类型（无 int32，含 complex64），`matA` �
 | `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR` | handle 为 NULL |
 | `ACL_SPARSE_STATUS_INVALID_VALUE` | matA/matB 为 NULL；bufferSize 为 NULL；stream 未设置；维度不匹配；**execute** 时 matB.values 为 NULL；nnz>0 但 idxs/values 为 NULL |
 | `ACL_SPARSE_STATUS_NOT_SUPPORTED` | 格式非 CSR/CSC/COO；索引类型非 I32；值类型不在支持列表；matA/matB 值类型不一致；alg 非 DEFAULT；m/n 超过 INT32_MAX |
+| `ACL_SPARSE_STATUS_INTERNAL_ERROR` | execute 时获取 AIV 核数失败或结果为 0（Atlas A2/A3、Ascend 950）；Ascend 950 的空矩阵或 nnz=0 路径中，输出清零 `aclrtMemsetAsync` 失败 |
+| `ACL_SPARSE_STATUS_EXECUTION_FAILED` | Ascend 950 execute 时检测到 kernel 入队失败 |
 
 ## 调用示例
 
