@@ -38,7 +38,7 @@
 | P / 内存 | 90+290 | `performance_cases.json` | §3.3 / §3.4 |
 | PTA/ATen UT | pytest | `tests/test_sparsetodense_npu.py` | hook + `to_dense` CSR/CSC/COO + 异常 |
 
-生成 / 执行 500：
+生成 / 执行 500（以下脚本随自测交付包提供，不在本仓 `scripts/ci/`；请在交付包根目录执行）：
 
 ```bash
 python3 scripts/ci/generate_selftest_500.py
@@ -74,7 +74,7 @@ python3 scripts/ci/run_sparsetodense_selftest_500.py
 
 - `aclsparseSparseToDense_bufferSize` **恒返回 0** → 满足「workspace ≤ L2」
 - IO>500MB 的 12 个 P 场景：NPU peak ≤ GPU peak（`extra_ratio=0`）→ 同时满足「额外 ≤50%」
-- 采集/对比：`collect_sparse_ops_*_memory.py` + `scripts/ci/compare_sparsetodense_memory_taskbook.py`
+- 采集/对比：交付包中的 `collect_sparse_ops_*_memory.py` 与 `scripts/ci/compare_sparsetodense_memory_taskbook.py`
 
 ## 6. 实现要点
 
