@@ -186,6 +186,30 @@ kernel_directory_path() {
   readlink -m -- "$1"
 }
 
+kernel_directory_is_empty() {
+  local entry
+  [ -d "$1" ] && [ -r "$1" ] && [ -x "$1" ] || return 1
+  entry=$(find "$1" -mindepth 1 -maxdepth 1 -print -quit) || return 1
+  [ -z "${entry}" ]
+}
+
+handle_invalid_kernel_manifest() {
+  local manifest="$1" destination="$2" reason="$3"
+  local parent="${destination%/*}"
+  while [ ! -e "${parent}" ] && [ ! -L "${parent}" ] && [ "${parent}" != / ]; do
+    parent="${parent%/*}"
+    [ -n "${parent}" ] || parent=/
+  done
+  if [ -d "${parent}" ] && [ -x "${parent}" ] && [ ! -L "${destination}" ] &&
+      { [ ! -e "${destination}" ] || kernel_directory_is_empty "${destination}"; }; then
+    # Keep existing empty directories and reject hidden or inaccessible contents.
+    rm -f -- "${manifest}"
+    return $?
+  fi
+  logandprint "[ERROR]: ${reason}: ${manifest}"
+  return 1
+}
+
 validate_kernel_manifest() {
   local manifest="$1" destination="$2"
   local name recorded_directory current_directory
@@ -194,19 +218,30 @@ validate_kernel_manifest() {
     return 1
   fi
   if [ -f "${manifest}" ]; then
+    if [ -L "${destination}" ] || { [ -e "${destination}" ] && [ ! -d "${destination}" ]; }; then
+      logandprint "[ERROR]: Kernel directory must be a real directory."
+      return 1
+    fi
     current_directory=$(kernel_directory_path "${destination}") || return 1
     {
-      IFS= read -r recorded_directory
+      if ! IFS= read -r recorded_directory || [[ ! "${recorded_directory}" == directory=/* ]]; then
+        handle_invalid_kernel_manifest "${manifest}" "${destination}" "Invalid kernel ownership header"
+        return $?
+      fi
       if [ "${recorded_directory}" != "directory=${current_directory}" ]; then
         logandprint "[ERROR]: Installed kernel directory changed since installation."
         return 1
       fi
-      while IFS= read -r name || [ -n "${name}" ]; do
+      while IFS= read -r name; do
         if [[ ! "${name}" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*\.o$ ]]; then
-          logandprint "[ERROR]: Invalid kernel filename in ${manifest}"
-          return 1
+          handle_invalid_kernel_manifest "${manifest}" "${destination}" "Invalid kernel filename"
+          return $?
         fi
       done
+      if [ -n "${name}" ]; then
+        handle_invalid_kernel_manifest "${manifest}" "${destination}" "Truncated kernel filename"
+        return $?
+      fi
     } < "${manifest}"
   fi
 }
@@ -242,6 +277,15 @@ prepare_kernel_install() {
   done
 }
 
+create_kernel_manifest() (
+  local manifest="$1" directory="$2" temporary_manifest
+  temporary_manifest=$(mktemp "${manifest}.XXXXXX") || return 1
+  trap 'rm -f -- "${temporary_manifest}"' EXIT
+  printf 'directory=%s\n' "${directory}" > "${temporary_manifest}" || return 1
+  chmod -- =rw "${temporary_manifest}" || return 1
+  mv -fT -- "${temporary_manifest}" "${manifest}"
+)
+
 install_kernel_objects() {
   local source="$1" destination="$2" manifest="$3"
   local file name current_directory
@@ -257,7 +301,7 @@ install_kernel_objects() {
     fi
     # Record ownership before copying so a failed install can still be uninstalled.
     if [ ! -f "${manifest}" ]; then
-      printf 'directory=%s\n' "${current_directory}" > "${manifest}"
+      create_kernel_manifest "${manifest}" "${current_directory}" || return 1
     fi
     if ! grep -Fxq -- "${name}" "${manifest}" 2>/dev/null; then
       printf '%s\n' "${name}" >> "${manifest}"

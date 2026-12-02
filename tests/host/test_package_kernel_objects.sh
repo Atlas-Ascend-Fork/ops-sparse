@@ -107,6 +107,148 @@ install_package
 cmp "${PKG}/lib64/cube_spmm_1d_kernels/shared.o" "${TARGET}/cann/lib64/cube_spmm_1d_kernels/shared.o"
 uninstall_package
 
+# A malformed ownership record is recoverable only when its objects are absent.
+for recovery_kind in absent empty-directory; do
+  for manifest_kind in empty header filename unterminated; do
+    TARGET="${TEST_DIR}/malformed-${recovery_kind}-${manifest_kind}"
+    KERNELS="${TARGET}/cann/lib64/cube_spmm_1d_kernels"
+    MANIFEST="${TARGET}/cann/share/info/ops_sparse/cube_spmm_1d_kernels.list"
+    for operation in uninstall reinstall; do
+      install_package
+      case "${manifest_kind}" in
+        empty) : > "${MANIFEST}" ;;
+        header) printf 'directory=/incomplete' > "${MANIFEST}" ;;
+        filename) printf 'directory=%s\nshared' "$(cd "${KERNELS}" && pwd -P)" > "${MANIFEST}" ;;
+        unterminated) printf 'directory=%s\nshared.o' "$(cd "${KERNELS}" && pwd -P)" > "${MANIFEST}" ;;
+      esac
+      cp "${MANIFEST}" "${TEST_DIR}/malformed-manifest"
+      # Existing objects must remain protected even if their ownership is corrupt.
+      printf 'foreign\n' > "${KERNELS}/foreign.o"
+      if install_package || uninstall_package; then
+        echo 'Malformed ownership was accepted with existing kernel objects' >&2
+        exit 1
+      fi
+      cmp "${TEST_DIR}/malformed-manifest" "${MANIFEST}"
+      grep -Fxq 'foreign' "${KERNELS}/foreign.o"
+      grep -Fxq 'different' "${KERNELS}/shared.o"
+      rm -- "${KERNELS}/shared.o" "${KERNELS}/foreign.o"
+      # Hidden entries must prevent recovery just like ordinary objects.
+      printf 'hidden\n' > "${KERNELS}/.keep"
+      if install_package || uninstall_package; then
+        echo 'Malformed ownership was accepted with hidden kernel-directory content' >&2
+        exit 1
+      fi
+      cmp "${TEST_DIR}/malformed-manifest" "${MANIFEST}"
+      grep -Fxq 'hidden' "${KERNELS}/.keep"
+      rm -- "${KERNELS}/.keep"
+      if [ "${recovery_kind}" = absent ]; then
+        rmdir -- "${KERNELS}"
+      else
+        empty_inode=$(stat -c '%i' "${KERNELS}")
+      fi
+      if [ "${operation}" = reinstall ]; then
+        install_package
+        grep -Fxq 'shared.o' "${MANIFEST}"
+        cmp "${PKG}/lib64/cube_spmm_1d_kernels/shared.o" "${KERNELS}/shared.o"
+        if [ "${recovery_kind}" = empty-directory ]; then
+          [ "$(stat -c '%i' "${KERNELS}")" = "${empty_inode}" ]
+        fi
+      fi
+      uninstall_package
+      if [ "${recovery_kind}" = empty-directory ] && [ "${operation}" = uninstall ]; then
+        [ -d "${KERNELS}" ]
+        [ "$(stat -c '%i' "${KERNELS}")" = "${empty_inode}" ]
+      fi
+      [ ! -e "${TARGET}/cann/share/info/ops_sparse" ]
+    done
+  done
+done
+
+# Failed header publication leaves neither a partial manifest nor temporary files.
+TARGET="${TEST_DIR}/failed-manifest-publication"
+MANIFEST="${TARGET}/cann/share/info/ops_sparse/cube_spmm_1d_kernels.list"
+mkdir -p "${TEST_DIR}/fail-bin"
+printf '#!/bin/bash\nexit 1\n' > "${TEST_DIR}/fail-bin/mv"
+chmod +x "${TEST_DIR}/fail-bin/mv"
+if PATH="${TEST_DIR}/fail-bin:${PATH}" install_package; then
+  echo 'Failed kernel manifest publication was accepted' >&2
+  exit 1
+fi
+[ ! -e "${MANIFEST}" ]
+[ -z "$(find "$(dirname "${MANIFEST}")" -name 'cube_spmm_1d_kernels.list.*' -print -quit)" ]
+(umask 022; install_package)
+[ "$(stat -c '%a' "${MANIFEST}")" = 644 ]
+uninstall_package
+
+# A directory appearing during publication must never receive the temporary file.
+TARGET="${TEST_DIR}/manifest-directory-during-publication"
+MANIFEST="${TARGET}/cann/share/info/ops_sparse/cube_spmm_1d_kernels.list"
+mkdir -p "${TEST_DIR}/directory-bin"
+cat > "${TEST_DIR}/directory-bin/mv" <<'EOF'
+#!/bin/bash
+destination="${@: -1}"
+mkdir -- "${destination}"
+printf 'sentinel\n' > "${destination}/keep"
+exec "${TEST_REAL_MV}" "$@"
+EOF
+chmod +x "${TEST_DIR}/directory-bin/mv"
+if TEST_REAL_MV="$(command -v mv)" PATH="${TEST_DIR}/directory-bin:${PATH}" install_package; then
+  echo 'Kernel manifest directory was accepted during publication' >&2
+  exit 1
+fi
+[ -d "${MANIFEST}" ]
+grep -Fxq 'sentinel' "${MANIFEST}/keep"
+[ "$(find "${MANIFEST}" -mindepth 1 -maxdepth 1 | wc -l)" -eq 1 ]
+[ -z "$(find "$(dirname "${MANIFEST}")" -name 'cube_spmm_1d_kernels.list.*' -print -quit)" ]
+
+# Failure to search an ancestor must not be mistaken for absent objects.
+TARGET="${TEST_DIR}/inaccessible-directory"
+KERNELS="${TARGET}/cann/lib64/cube_spmm_1d_kernels"
+MANIFEST="${TARGET}/cann/share/info/ops_sparse/cube_spmm_1d_kernels.list"
+install_package
+cp "${MANIFEST}" "${TEST_DIR}/accessible-manifest"
+: > "${MANIFEST}"
+chmod u-x "${TARGET}/cann/lib64"
+if [ ! -x "${TARGET}/cann/lib64" ]; then
+  accepted=no
+  for operation in install uninstall; do
+    if "${operation}_package"; then
+      accepted=yes
+    fi
+  done
+  chmod u+x "${TARGET}/cann/lib64"
+  [ "${accepted}" = no ]
+  [ -f "${MANIFEST}" ]
+  [ ! -s "${MANIFEST}" ]
+  cmp "${PKG}/lib64/cube_spmm_1d_kernels/shared.o" "${KERNELS}/shared.o"
+else
+  chmod u+x "${TARGET}/cann/lib64"
+  echo 'Skipped inaccessible ancestor check because search permissions are not enforced'
+fi
+cp "${TEST_DIR}/accessible-manifest" "${MANIFEST}"
+uninstall_package
+
+# An absent destination does not permit ownership to follow a different binding.
+TARGET="${TEST_DIR}/missing-mismatched-directory"
+KERNELS="${TARGET}/cann/lib64/cube_spmm_1d_kernels"
+MANIFEST="${TARGET}/cann/share/info/ops_sparse/cube_spmm_1d_kernels.list"
+install_package
+rm -- "${KERNELS}/shared.o"
+rmdir -- "${KERNELS}"
+printf 'directory=%s\nshared.o\n' "${TEST_DIR}/original-directory" > "${MANIFEST}"
+cp "${MANIFEST}" "${TEST_DIR}/mismatched-manifest"
+if install_package || uninstall_package; then
+  echo 'Mismatched ownership binding was accepted with an absent destination' >&2
+  exit 1
+fi
+cmp "${TEST_DIR}/mismatched-manifest" "${MANIFEST}"
+mkdir -- "${KERNELS}"
+if install_package || uninstall_package; then
+  echo 'Mismatched ownership binding was accepted with an empty destination' >&2
+  exit 1
+fi
+cmp "${TEST_DIR}/mismatched-manifest" "${MANIFEST}"
+
 # Where supported, reject a kernel-directory symlink for both operations.
 TARGET="${TEST_DIR}/symlink-target"
 mkdir -p "${TARGET}/cann/lib64" "${TEST_DIR}/external"
@@ -123,6 +265,10 @@ if [ -L "${TARGET}/cann/lib64/cube_spmm_1d_kernels" ]; then
     echo 'Kernel-directory symlink was accepted for uninstall' >&2
     exit 1
   fi
+  grep -Fxq 'external' "${TEST_DIR}/external/shared.o"
+  rm -- "${TARGET}/cann/share/info/ops_sparse/cube_spmm_1d_kernels.list"
+  uninstall_package
+  [ -L "${TARGET}/cann/lib64/cube_spmm_1d_kernels" ]
   grep -Fxq 'external' "${TEST_DIR}/external/shared.o"
 else
   echo 'Skipped symlink checks because this filesystem creates link copies'
