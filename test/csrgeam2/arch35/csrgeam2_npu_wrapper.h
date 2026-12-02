@@ -330,7 +330,10 @@ inline aclsparseStatus_t RunGeam2NnzStep(
         return ret;
     }
 
-    aclrtSynchronizeStream(stream);
+    if (aclrtSynchronizeStream(stream) != ACL_SUCCESS) {
+        std::cerr << "[NPU] aclrtSynchronizeStream failed after Xcsrgeam2Nnz" << std::endl;
+        return ACL_SPARSE_STATUS_EXECUTION_FAILED;
+    }
     nnzCHost = nnzC_host;
     nnzCOut = useHostPointerMode ? nnzC_host : 0;
     if (!useHostPointerMode) {
@@ -379,7 +382,11 @@ inline aclsparseStatus_t ComputeAndGatherGeam2Results(
         return result.computeRet;
     }
 
-    aclrtSynchronizeStream(stream);
+    if (aclrtSynchronizeStream(stream) != ACL_SUCCESS) {
+        std::cerr << "[NPU] aclrtSynchronizeStream failed after Scsrgeam2" << std::endl;
+        result.computeRet = ACL_SPARSE_STATUS_EXECUTION_FAILED;
+        return result.computeRet;
+    }
     result.rowPtrC.resize(m + 1);
     ws.dRowPtrC.copyToHost(result.rowPtrC.data(), (m + 1) * sizeof(int32_t));
     result.colIndC.resize(nnzC);
