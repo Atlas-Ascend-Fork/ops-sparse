@@ -59,6 +59,8 @@
 ├── scripts                                            # 辅助脚本（打包安装说明、版本信息生成等）
 │   ├── package
 │   └── util
+├── tests                                              # Host 侧脚本自测（区别于 test/ 的算子级测试）
+├── agent                                              # Agent 工作流配置（技能定义与初始化脚本）
 ├── test                                               # 算子级测试（BUILD_TEST=ON 且配置 OP_LIST 时参与构建）
 │   ├── CMakeLists.txt                                 # 按 OP_LIST 批量 add_subdirectory
 │   └── ${operator}                                    # 算子目录（如 spmv、spmm）
