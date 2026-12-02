@@ -136,7 +136,7 @@ aclsparseStatus_t aclsparseXcoosortByRow(
 - 排序为**稳定**排序：完全相等的 `(row, col)` 保持原输入相对顺序
 - 支持 int32 有符号负数索引
 - 不校验 row/col 值域，不校验 pBuffer 对齐
-- 异步 launch，调用后需 `aclrtSynchronizeStream` 等待完成
+- 异步 launch，调用后需 `aclrtSynchronizeStream` 等待完成；UB 容量不足返回 `ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES`，AIV 核数或 UB 查询失败返回 `ACL_SPARSE_STATUS_INTERNAL_ERROR`，kernel 下发失败返回 `ACL_SPARSE_STATUS_EXECUTION_FAILED`
 
 ---
 
@@ -188,7 +188,7 @@ aclsparseStatus_t aclsparseXcoosortByColumn(
 - 排序为**稳定**排序：完全相等的 `(col, row)` 保持原输入相对顺序
 - 支持 int32 有符号负数索引
 - 不校验 row/col 值域，不校验 pBuffer 对齐
-- 异步 launch，调用后需 `aclrtSynchronizeStream` 等待完成
+- 异步 launch，调用后需 `aclrtSynchronizeStream` 等待完成；UB 容量不足返回 `ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES`，AIV 核数或 UB 查询失败返回 `ACL_SPARSE_STATUS_INTERNAL_ERROR`，kernel 下发失败返回 `ACL_SPARSE_STATUS_EXECUTION_FAILED`
 
 ## 支持的稀疏格式
 
