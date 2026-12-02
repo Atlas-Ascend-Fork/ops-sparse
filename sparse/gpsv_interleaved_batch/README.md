@@ -127,6 +127,19 @@ aclsparseStatus_t aclsparseSgpsvInterleavedBatch_bufferSizeExt(
 - pBufferSizeInBytes 不可为 nullptr
 - m=1 时返回 0（无需工作区）；m>1 时需要 `5 * ceil(m * batchCount / 32) * 32 * sizeof(float)` 字节的工作区（用于存储 R 因子的 5 条上行对角线）
 
+## 返回值 / 错误码
+
+| 返回值 | 适用接口与场景 |
+|--------|----------------|
+| `ACL_SPARSE_STATUS_SUCCESS` | 查询或求解成功 |
+| `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR` | `aclsparseSgpsvInterleavedBatch_bufferSizeExt` 或 `aclsparseSgpsvInterleavedBatch` 的 handle 为 nullptr |
+| `ACL_SPARSE_STATUS_INVALID_VALUE` | 参数不满足对应接口的约束；m > 1 时查询或求解接口计算工作区大小溢出；m > 1 时求解接口的 pBuffer 为空或未按 128 字节对齐 |
+| `ACL_SPARSE_STATUS_NOT_SUPPORTED` | algo 为 1 或 2 |
+| `ACL_SPARSE_STATUS_INTERNAL_ERROR` | 求解接口获取 AIV 核数失败或结果为 0 |
+| `ACL_SPARSE_STATUS_EXECUTION_FAILED` | 求解接口检测到 kernel 入队失败 |
+
+接口异步返回，调用方通过流同步检查设备异步执行结果。
+
 ## 支持的稀疏格式
 
 | 格式 | 支持 | 说明 |
