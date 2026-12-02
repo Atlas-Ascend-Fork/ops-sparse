@@ -131,8 +131,8 @@ def builder_linker_flags(directory):
     # Observe flags at the public load boundary; keep source/path discovery
     # and the production builder's flag construction active.
     with fake_builder_environment(types.SimpleNamespace()) as (builder, jit_load), \
-            patch.dict(os.environ, {"OPS_SPARSE_LIB_DIR": str(directory),
-                                    "ASCEND_HOME_PATH": "/fake/cann"}):
+            patch.object(builder, "_get_ops_sparse_lib_dir", return_value=directory), \
+            patch.dict(os.environ, {"ASCEND_HOME_PATH": "/fake/cann"}):
         builder("link-path-probe").load()
         return jit_load.call_args.kwargs["extra_ldflags"]
 
@@ -156,16 +156,16 @@ class OpBuilderLinkerPathTest(unittest.TestCase):
             with self.subTest(directory=directory):
                 flags = builder_linker_flags(directory)
                 decoded = shlex.split(" ".join(flags).replace("$$", "$"))
-                self.assertEqual(decoded[:2], [f"-L{directory}", f"-Wl,-rpath,{directory}"])
+                self.assertEqual(decoded[:5], [f"-L{directory}", "-Xlinker", "-rpath", "-Xlinker", f"{directory}"])
                 self.assertEqual(decoded[-3:], ["-lops_sparse", "-ltorch_npu", "-lc_sec"])
 
     def test_plain_flags_preserve_link_order(self):
         arch_root = f"/fake/cann/{platform.machine()}-linux"
         self.assertEqual(builder_linker_flags("/first"), [
-            "-L/first", "-Wl,-rpath,/first",
-            "-L/fake/torch_npu/lib", "-Wl,-rpath,/fake/torch_npu/lib",
-            "-L/fake/cann/lib64", "-Wl,-rpath,/fake/cann/lib64",
-            f"-L{arch_root}/lib64", f"-Wl,-rpath,{arch_root}/lib64",
+            "-L/first", "-Xlinker", "-rpath", "-Xlinker", "/first",
+            "-L/fake/torch_npu/lib", "-Xlinker", "-rpath", "-Xlinker", "/fake/torch_npu/lib",
+            "-L/fake/cann/lib64", "-Xlinker", "-rpath", "-Xlinker", "/fake/cann/lib64",
+            f"-L{arch_root}/lib64", "-Xlinker", "-rpath", "-Xlinker", f"{arch_root}/lib64",
             "-lops_sparse", "-ltorch_npu", "-lc_sec",
         ])
 
@@ -184,7 +184,7 @@ class OpBuilderLinkerPathTest(unittest.TestCase):
 
     def test_posix_flags_unchanged_by_platform_split(self):
         flags = builder_linker_flags_for_platform("/plain/lib", "posix")
-        self.assertEqual(flags[:2], ["-L/plain/lib", "-Wl,-rpath,/plain/lib"])
+        self.assertEqual(flags[:5], ["-L/plain/lib", "-Xlinker", "-rpath", "-Xlinker", "/plain/lib"])
         self.assertEqual(flags[-3:], ["-lops_sparse", "-ltorch_npu", "-lc_sec"])
 
     def test_get_linker_flags_follows_os_name(self):
@@ -199,7 +199,7 @@ class OpBuilderLinkerPathTest(unittest.TestCase):
         if not all(tools):
             self.skipTest("Host integration test requires c++, ar and ninja")
         cxx, ar, ninja = tools
-        for name in ("plain", "lib with spaces", "single'quote", "cash$directory"):
+        for name in ("plain", "lib,stable", "lib with spaces", "single'quote", "cash$directory"):
             with self.subTest(directory=name), tempfile.TemporaryDirectory() as temporary:
                 self.link_fixture(Path(temporary), name, cxx, ar, ninja)
 
@@ -224,7 +224,7 @@ class OpBuilderLinkerPathTest(unittest.TestCase):
         if not all(tools):
             self.skipTest("Host integration test requires c++, ar and ninja")
         cxx, ar, _ = tools
-        for name in ("plain", "lib with spaces", "single'quote", "cash$directory"):
+        for name in ("plain", "lib,stable", "lib with spaces", "single'quote", "cash$directory"):
             with self.subTest(directory=name), tempfile.TemporaryDirectory() as temporary:
                 self.torch_link_fixture(Path(temporary), name, cxx, ar)
 

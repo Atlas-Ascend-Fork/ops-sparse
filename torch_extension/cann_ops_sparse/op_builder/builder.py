@@ -62,7 +62,7 @@ class OpBuilder(ABC):
     def _linker_flags_for(platform_name: str, library_dirs) -> List[str]:
         """Build linker flags for ``posix`` or ``nt`` from the library directories.
 
-        POSIX emits ``-L`` plus ``-Wl,-rpath,`` so the ELF loader finds the
+        POSIX emits ``-L`` plus a separate linker rpath argument so the ELF loader finds the
         shared objects. Windows has no rpath: ``link.exe`` receives
         ``/LIBPATH:`` and ``<name>.lib``, and the loader resolves
         ``ops_sparse.dll`` and the CANN DLLs through ``PATH`` (or beside the
@@ -74,7 +74,7 @@ class OpBuilder(ABC):
             if platform_name == "nt":
                 flags.append(OpBuilder._quote_ldflag("/LIBPATH:{}".format(directory), platform_name))
             else:
-                for flag in ("-L{}".format(directory), "-Wl,-rpath,{}".format(directory)):
+                for flag in ("-L{}".format(directory), "-Xlinker", "-rpath", "-Xlinker", str(directory)):
                     flags.append(OpBuilder._quote_ldflag(flag, platform_name))
         # Wrappers call securec functions directly (for example memcpy_s in
         # SpGEMM).  Declare the dependency instead of relying on another loaded
