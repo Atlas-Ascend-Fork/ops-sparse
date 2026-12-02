@@ -138,6 +138,20 @@ aclsparseStatus_t aclsparseSgtsv2_bufferSizeExt(
 - B 可为 nullptr（查询接口不使用 B 的值）
 - 返回的工作区大小已包含 128 字节对齐
 
+## 返回值 / 错误码
+
+下表区分 `aclsparseSgtsv2_bufferSizeExt` 查询接口和 `aclsparseSgtsv2` 求解接口。
+
+| 返回值 | 适用接口与场景 |
+|--------|----------------|
+| `ACL_SPARSE_STATUS_SUCCESS` | 查询或求解成功 |
+| `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR` | 两个接口的 handle 为 nullptr |
+| `ACL_SPARSE_STATUS_INVALID_VALUE` | 参数不满足对应接口的约束，包括求解接口在 n > 0 时 pBuffer 为空或未按 128 字节对齐 |
+| `ACL_SPARSE_STATUS_INTERNAL_ERROR` | 求解接口获取 AIV 核数失败或结果为 0（Atlas A2/A3、Ascend 950） |
+| `ACL_SPARSE_STATUS_EXECUTION_FAILED` | Ascend 950 求解接口检测到 kernel 入队失败 |
+
+接口异步返回，调用方通过流同步检查设备异步执行结果。
+
 ## 支持的稀疏格式
 
 | 格式 | 支持 | 说明 |
