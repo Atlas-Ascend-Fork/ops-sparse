@@ -149,12 +149,16 @@ bool CheckBellResult(const CaseCfg &cfg, const Dense64 &d, void *devPattern,
     const int slots = cfg.ellCols / cfg.bellB;
     const int colBlocks = cfg.cols / cfg.bellB;
     std::vector<int32_t> pattern(static_cast<size_t>(blockRows) * slots);
-    aclrtMemcpy(pattern.data(), pattern.size() * 4, devPattern,
-                pattern.size() * 4, ACL_MEMCPY_DEVICE_TO_HOST);
+    if (aclrtMemcpy(pattern.data(), pattern.size() * 4, devPattern,
+                    pattern.size() * 4, ACL_MEMCPY_DEVICE_TO_HOST) != ACL_SUCCESS) {
+        return false;
+    }
     const size_t valCount = static_cast<size_t>(cfg.rows) * cfg.ellCols;
     std::vector<uint8_t> hostVals(valCount * d.elemBytes);
-    aclrtMemcpy(hostVals.data(), hostVals.size(), devBellValues,
-                hostVals.size(), ACL_MEMCPY_DEVICE_TO_HOST);
+    if (aclrtMemcpy(hostVals.data(), hostVals.size(), devBellValues,
+                    hostVals.size(), ACL_MEMCPY_DEVICE_TO_HOST) != ACL_SUCCESS) {
+        return false;
+    }
     for (int br = 0; br < blockRows; ++br) {
         for (int s = 0; s < slots; ++s) {
             if (!BellBlockMatches(cfg, d, hostVals, pattern, slots,
@@ -173,18 +177,28 @@ bool RunCompressedConvert(const CaseCfg &cfg, const Dense64 &d, int64_t nnz,
     void **devValues)
 {
     if (nnz > 0) {
-        aclrtMalloc(devIndices, nnz * 4, ACL_MEM_MALLOC_HUGE_FIRST);
-        aclrtMalloc(devValues, nnz * d.elemBytes,
-                    ACL_MEM_MALLOC_HUGE_FIRST);
+        if (aclrtMalloc(devValues, nnz * d.elemBytes, ACL_MEM_MALLOC_HUGE_FIRST) != ACL_SUCCESS) {
+            return false;
+        }
+        if (cfg.format == ACL_SPARSE_FORMAT_COO) {
+            if (aclrtMalloc(devRows, nnz * 4, ACL_MEM_MALLOC_HUGE_FIRST) != ACL_SUCCESS ||
+                aclrtMalloc(devCols, nnz * 4, ACL_MEM_MALLOC_HUGE_FIRST) != ACL_SUCCESS) {
+                return false;
+            }
+        } else if (aclrtMalloc(devIndices, nnz * 4, ACL_MEM_MALLOC_HUGE_FIRST) != ACL_SUCCESS) {
+            return false;
+        }
     }
+    aclsparseStatus_t status;
     if (cfg.format == ACL_SPARSE_FORMAT_CSR) {
-        aclsparseCsrSetPointers(matB, devOffsets, *devIndices, *devValues);
+        status = aclsparseCsrSetPointers(matB, devOffsets, *devIndices, *devValues);
     } else if (cfg.format == ACL_SPARSE_FORMAT_CSC) {
-        aclsparseCscSetPointers(matB, devOffsets, *devIndices, *devValues);
+        status = aclsparseCscSetPointers(matB, devOffsets, *devIndices, *devValues);
     } else {
-        aclrtMalloc(devRows, nnz * 4, ACL_MEM_MALLOC_HUGE_FIRST);
-        aclrtMalloc(devCols, nnz * 4, ACL_MEM_MALLOC_HUGE_FIRST);
-        aclsparseCooSetPointers(matB, *devRows, *devCols, *devValues);
+        status = aclsparseCooSetPointers(matB, *devRows, *devCols, *devValues);
+    }
+    if (status != ACL_SPARSE_STATUS_SUCCESS) {
+        return false;
     }
     return aclsparseDenseToSparseConvert(
                dts_handle, matA, matB, ACL_SPARSE_DENSETOSPARSE_ALG_DEFAULT,
@@ -200,8 +214,10 @@ bool CheckCompressedResult(const CaseCfg &cfg, const Dense64 &d,
 {
     if (cfg.format != ACL_SPARSE_FORMAT_COO) {
         std::vector<int32_t> hostOff(g.majorDim + 1);
-        aclrtMemcpy(hostOff.data(), hostOff.size() * 4, devOffsets,
-                    hostOff.size() * 4, ACL_MEMCPY_DEVICE_TO_HOST);
+        if (aclrtMemcpy(hostOff.data(), hostOff.size() * 4, devOffsets,
+                        hostOff.size() * 4, ACL_MEMCPY_DEVICE_TO_HOST) != ACL_SUCCESS) {
+            return false;
+        }
         if (hostOff != g.offsets) {
             return false;
         }
@@ -210,22 +226,28 @@ bool CheckCompressedResult(const CaseCfg &cfg, const Dense64 &d,
         return true;
     }
     std::vector<uint8_t> hostVal(nnz * d.elemBytes);
-    aclrtMemcpy(hostVal.data(), hostVal.size(), devValues, hostVal.size(),
-                ACL_MEMCPY_DEVICE_TO_HOST);
+    if (aclrtMemcpy(hostVal.data(), hostVal.size(), devValues, hostVal.size(),
+                    ACL_MEMCPY_DEVICE_TO_HOST) != ACL_SUCCESS) {
+        return false;
+    }
     if (std::memcmp(hostVal.data(), g.values.data(), hostVal.size()) != 0) {
         return false;
     }
     if (cfg.format == ACL_SPARSE_FORMAT_COO) {
         std::vector<int32_t> hostR(nnz), hostC(nnz);
-        aclrtMemcpy(hostR.data(), nnz * 4, devRows, nnz * 4,
-                    ACL_MEMCPY_DEVICE_TO_HOST);
-        aclrtMemcpy(hostC.data(), nnz * 4, devCols, nnz * 4,
-                    ACL_MEMCPY_DEVICE_TO_HOST);
+        if (aclrtMemcpy(hostR.data(), nnz * 4, devRows, nnz * 4,
+                        ACL_MEMCPY_DEVICE_TO_HOST) != ACL_SUCCESS ||
+            aclrtMemcpy(hostC.data(), nnz * 4, devCols, nnz * 4,
+                        ACL_MEMCPY_DEVICE_TO_HOST) != ACL_SUCCESS) {
+            return false;
+        }
         return hostR == g.rows && hostC == g.cols;
     }
     std::vector<int32_t> hostI(nnz);
-    aclrtMemcpy(hostI.data(), nnz * 4, devIndices, nnz * 4,
-                ACL_MEMCPY_DEVICE_TO_HOST);
+    if (aclrtMemcpy(hostI.data(), nnz * 4, devIndices, nnz * 4,
+                    ACL_MEMCPY_DEVICE_TO_HOST) != ACL_SUCCESS) {
+        return false;
+    }
     return hostI == (cfg.format == ACL_SPARSE_FORMAT_CSC ? g.cols : g.rows);
 }
 
@@ -249,16 +271,20 @@ void RunBellVerify(const CaseCfg &cfg, const Dense64 &d,
 // CSR/CSC/COO branch: read nnz, rebind the payload, Convert, verify.
 void RunCompressedVerify(const CaseCfg &cfg, const Dense64 &d,
     const Golden &g, aclsparseDnMatDescr_t matA, aclsparseSpMatDescr_t matB,
-    void *workspace, void *devOffsets, void *devIndices, void *devRows,
-    void *devCols, void *devValues, RunOutcome &out)
+    void *workspace, void *devOffsets, void *&devIndices, void *&devRows,
+    void *&devCols, void *&devValues, RunOutcome &out)
 {
+    out.ok = false;
     int64_t nnz = 0;
-    aclsparseSpMatGetSize(matB, nullptr, nullptr, &nnz);
+    if (aclsparseSpMatGetSize(matB, nullptr, nullptr, &nnz) != ACL_SPARSE_STATUS_SUCCESS) {
+        out.why = "SpMatGetSize";
+        return;
+    }
     out.nnz = nnz;
-    out.ok = nnz == g.nnz;
-    if (!out.ok) {
+    if (nnz != g.nnz) {
         out.why = "nnz " + std::to_string(nnz) + " != " +
                   std::to_string(g.nnz);
+        return;
     }
     if (!RunCompressedConvert(cfg, d, nnz, matA, matB, workspace,
                               devOffsets, &devIndices, &devRows, &devCols,
@@ -266,12 +292,9 @@ void RunCompressedVerify(const CaseCfg &cfg, const Dense64 &d,
         out.why = "Convert";
         return;
     }
-    if (out.ok && !CheckCompressedResult(cfg, d, g, nnz, devOffsets,
-                                         devIndices, devRows, devCols,
-                                         devValues)) {
-        out.ok = false;
-        out.why = "result mismatch";
-    }
+    out.ok = CheckCompressedResult(cfg, d, g, nnz, devOffsets,
+                                   devIndices, devRows, devCols, devValues);
+    out.why = out.ok ? "" : "result verification failed";
 }
 
 // Device buffers and descriptors of one protocol case.
@@ -343,12 +366,20 @@ void ReleaseCaseMem(CaseMem &m);
 // 输入只读校验 + descriptor/buffer teardown.
 void FinishCase(const Dense64 &d, CaseMem &m, RunOutcome &out)
 {
-    std::vector<uint8_t> back(d.bytes.size());
-    aclrtMemcpy(back.data(), back.size(), m.devDense, back.size(),
-                ACL_MEMCPY_DEVICE_TO_HOST);
-    if (back != d.bytes) {
+    if (aclrtSynchronizeStream(dts_stream) != ACL_SUCCESS) {
         out.ok = false;
-        out.why = "dense input mutated";
+        out.why += (out.why.empty() ? "" : "; ") + std::string("cleanup synchronization failed");
+        ReleaseCaseMem(m);
+        return;
+    }
+    std::vector<uint8_t> back(d.bytes.size());
+    if (aclrtMemcpy(back.data(), back.size(), m.devDense, back.size(),
+                    ACL_MEMCPY_DEVICE_TO_HOST) != ACL_SUCCESS) {
+        out.ok = false;
+        out.why += (out.why.empty() ? "" : "; ") + std::string("dense input download");
+    } else if (back != d.bytes) {
+        out.ok = false;
+        out.why += (out.why.empty() ? "" : "; ") + std::string("dense input mutated");
     }
     ReleaseCaseMem(m);
 }

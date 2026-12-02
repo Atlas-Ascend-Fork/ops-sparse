@@ -28,6 +28,7 @@
 #include "csr2gebsr_param.h"
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
@@ -1030,11 +1031,41 @@ protected:
     }
 };
 
+static bool ParsePerfCount(const char* value, int fallback, int minimum, int& count)
+{
+    if (value == nullptr) {
+        count = fallback;
+        return true;
+    }
+    const std::string text(value);
+    const auto result = std::from_chars(text.data(), text.data() + text.size(), count);
+    return result.ec == std::errc{} && result.ptr == text.data() + text.size() && count >= minimum;
+}
+
+TEST(Csr2GebsrPerfArguments, RejectsInvalidCounts)
+{
+    int count = 0;
+    for (const char* value : {"", "text", "1x", "-1", "2147483648", "999999999999999999999"}) {
+        EXPECT_FALSE(ParsePerfCount(value, 10, 1, count)) << value;
+    }
+    EXPECT_FALSE(ParsePerfCount("0", 10, 1, count));
+    EXPECT_TRUE(ParsePerfCount(nullptr, 10, 1, count));
+    EXPECT_EQ(count, 10);
+    EXPECT_TRUE(ParsePerfCount("0", 3, 0, count));
+    EXPECT_EQ(count, 0);
+    EXPECT_TRUE(ParsePerfCount("12", 10, 1, count));
+    EXPECT_EQ(count, 12);
+}
+
 TEST_F(Csr2GebsrPerfTest, PerfSweep) {
     const char* warmupEnv = std::getenv("CSR2GEBSR_PERF_WARMUP");
     const char* measureEnv = std::getenv("CSR2GEBSR_PERF_MEASURE");
-    const int kWarmup = warmupEnv ? std::atoi(warmupEnv) : 3;
-    const int kMeasure = measureEnv ? std::atoi(measureEnv) : 10;
+    int kWarmup = 0;
+    int kMeasure = 0;
+    ASSERT_TRUE(ParsePerfCount(warmupEnv, 3, 0, kWarmup))
+        << "CSR2GEBSR_PERF_WARMUP must be a nonnegative integer";
+    ASSERT_TRUE(ParsePerfCount(measureEnv, 10, 1, kMeasure))
+        << "CSR2GEBSR_PERF_MEASURE must be a positive integer";
     const char* filterEnv = std::getenv("CSR2GEBSR_PERF_CASE");
     std::string filter = (filterEnv && filterEnv[0] != '\0') ? filterEnv : "";
 

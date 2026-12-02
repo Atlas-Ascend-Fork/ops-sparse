@@ -916,9 +916,8 @@ static void SetupValueUpdateDeviceBuffers(
 
 // Helper 2b: Set up device buffers, descriptors, plan for ALG1 value-update test.
 // Returns ACL_SPARSE_STATUS_SUCCESS on success, or the failing status code.
-// Caller is responsible for wrapping descr/plan in RAII guards after a
-// successful return (descr/plan are raw out-params so the caller can decide
-// lifetime management).
+// Caller wraps any created descr/plan in RAII guards before checking the
+// return status, since plan creation can fail after descr creation succeeds.
 template <typename T>
 static aclsparseStatus_t SetupValueUpdateNpuResources(
     HandleManager& handle, aclrtStream stream,
@@ -1052,9 +1051,9 @@ static void RunValueUpdateTest(
     auto setupSt = SetupValueUpdateNpuResources<T>(
         handle, stream, m, k, n, nnz, dtype, csr, Bf64, CinitF64,
         dRowOff, dColInd, dVals, dB, dC, matA, matB, matC, descr, plan, workBuf);
-    ASSERT_EQ(setupSt, ACL_SPARSE_STATUS_SUCCESS) << "NPU setup failed";
     SpmmOpDescrGuard descrGuard(descr);
     SpmmOpPlanGuard planGuard(plan);
+    ASSERT_EQ(setupSt, ACL_SPARSE_STATUS_SUCCESS) << "NPU setup failed";
 
     size_t cElemCount = static_cast<size_t>(m) * static_cast<size_t>(n);
 
