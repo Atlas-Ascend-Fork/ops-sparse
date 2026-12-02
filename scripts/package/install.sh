@@ -182,6 +182,110 @@ restore_permissions() {
 
 trap 'restore_permissions' EXIT
 
+kernel_directory_path() {
+  readlink -m -- "$1"
+}
+
+validate_kernel_manifest() {
+  local manifest="$1" destination="$2"
+  local name recorded_directory current_directory
+  if [ -L "${manifest}" ] || { [ -e "${manifest}" ] && [ ! -f "${manifest}" ]; }; then
+    logandprint "[ERROR]: Invalid kernel ownership manifest: ${manifest}"
+    return 1
+  fi
+  if [ -f "${manifest}" ]; then
+    current_directory=$(kernel_directory_path "${destination}") || return 1
+    {
+      IFS= read -r recorded_directory
+      if [ "${recorded_directory}" != "directory=${current_directory}" ]; then
+        logandprint "[ERROR]: Installed kernel directory changed since installation."
+        return 1
+      fi
+      while IFS= read -r name || [ -n "${name}" ]; do
+        if [[ ! "${name}" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*\.o$ ]]; then
+          logandprint "[ERROR]: Invalid kernel filename in ${manifest}"
+          return 1
+        fi
+      done
+    } < "${manifest}"
+  fi
+}
+
+prepare_kernel_install() {
+  local source="$1" destination="$2" manifest="$3"
+  local file name
+  validate_kernel_manifest "${manifest}" "${destination}"
+  if [ ! -d "${source}" ]; then
+    return 0
+  fi
+  if [ -L "${source}" ] || [ -L "${destination}" ] || { [ -e "${destination}" ] && [ ! -d "${destination}" ]; }; then
+    logandprint "[ERROR]: Kernel directory must be a real directory."
+    return 1
+  fi
+  for file in "${source}"/*.o; do
+    [ -e "${file}" ] || [ -L "${file}" ] || continue
+    name="${file##*/}"
+    if [ ! -f "${file}" ] || [ -L "${file}" ] || [[ ! "${name}" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*\.o$ ]]; then
+      logandprint "[ERROR]: Invalid packaged kernel object: ${name}"
+      return 1
+    fi
+    if [ -L "${destination}/${name}" ] || { [ -e "${destination}/${name}" ] && [ ! -f "${destination}/${name}" ]; }; then
+      logandprint "[ERROR]: Invalid kernel destination: ${name}"
+      return 1
+    fi
+    if [ -f "${destination}/${name}" ] && ! grep -Fxq -- "${name}" "${manifest}" 2>/dev/null; then
+      if ! cmp -s -- "${file}" "${destination}/${name}"; then
+        logandprint "[ERROR]: Refusing to overwrite an unowned kernel object: ${name}"
+        return 1
+      fi
+    fi
+  done
+}
+
+install_kernel_objects() {
+  local source="$1" destination="$2" manifest="$3"
+  local file name current_directory
+  [ -d "${source}" ] || return 0
+  mkdir -p "${destination}"
+  grant_write_if_needed "${destination}"
+  current_directory=$(kernel_directory_path "${destination}") || return 1
+  for file in "${source}"/*.o; do
+    [ -f "${file}" ] || continue
+    name="${file##*/}"
+    if [ -f "${destination}/${name}" ] && ! grep -Fxq -- "${name}" "${manifest}" 2>/dev/null; then
+      continue
+    fi
+    # Record ownership before copying so a failed install can still be uninstalled.
+    if [ ! -f "${manifest}" ]; then
+      printf 'directory=%s\n' "${current_directory}" > "${manifest}"
+    fi
+    if ! grep -Fxq -- "${name}" "${manifest}" 2>/dev/null; then
+      printf '%s\n' "${name}" >> "${manifest}"
+    fi
+    cp -f -- "${file}" "${destination}/${name}"
+  done
+}
+
+uninstall_kernel_objects() {
+  local destination="$1" manifest="$2"
+  local name
+  validate_kernel_manifest "${manifest}" "${destination}"
+  [ -f "${manifest}" ] || return 0
+  if [ -L "${destination}" ] || { [ -e "${destination}" ] && [ ! -d "${destination}" ]; }; then
+    logandprint "[ERROR]: Kernel directory must be a real directory."
+    return 1
+  fi
+  grant_write_if_needed "${destination}"
+  {
+    IFS= read -r name
+    while IFS= read -r name || [ -n "${name}" ]; do
+      rm -f -- "${destination}/${name}"
+    done
+  } < "${manifest}"
+  rm -f -- "${manifest}"
+  rmdir -- "${destination}" 2>/dev/null || true
+}
+
 do_install() {
   local target_dir
   target_dir=$(get_target_version_dir)
@@ -231,6 +335,10 @@ do_install() {
 
   mkdir -p "${target_lib64}" "${target_include}" "${target_info}"
 
+  # Validate device objects before updating any of the installed libraries.
+  prepare_kernel_install "${src_lib64}/cube_spmm_1d_kernels" \
+    "${real_lib64}/cube_spmm_1d_kernels" "${target_info}/cube_spmm_1d_kernels.list"
+
   # 复制 .so 文件，若未找到则报错
   so_count=0
   for f in "${src_lib64}"/*.so; do
@@ -254,6 +362,9 @@ do_install() {
   if [ -d "${src_info}" ]; then
     cp -rf "${src_info}"/* "${target_info}/" 2>/dev/null || true
   fi
+
+  install_kernel_objects "${src_lib64}/cube_spmm_1d_kernels" \
+    "${real_lib64}/cube_spmm_1d_kernels" "${target_info}/cube_spmm_1d_kernels.list"
 
   # 恢复被临时修改的目录权限
   restore_permissions
@@ -298,6 +409,9 @@ do_uninstall() {
   grant_write_if_needed "${real_include}"
   grant_write_if_needed "${target_dir}/share/info"
   grant_write_if_needed "${target_info}"
+
+  uninstall_kernel_objects "${real_lib64}/cube_spmm_1d_kernels" \
+    "${target_info}/cube_spmm_1d_kernels.list"
 
   if [ -d "${real_lib64}" ]; then
     rm -f "${real_lib64}"/libops_sparse*.so 2>/dev/null || true
