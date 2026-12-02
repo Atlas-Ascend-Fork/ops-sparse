@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
+#include <stdexcept>
 #include <vector>
 
 #include "acl/acl.h"
@@ -109,7 +110,9 @@ inline Gebsr2GebscDeviceBuffers AllocGebsr2GebscDeviceBuffers(
 
     if (copyValues == ACL_SPARSE_ACTION_SYMBOLIC && nnzb > 0) {
         std::vector<uint8_t> magic(valOutBytes, 0xDE);
-        aclrtMemcpy(buf.dBscVal.get(), valOutBytes, magic.data(), valOutBytes, ACL_MEMCPY_HOST_TO_DEVICE);
+        if (aclrtMemcpy(buf.dBscVal.get(), valOutBytes, magic.data(), valOutBytes, ACL_MEMCPY_HOST_TO_DEVICE) != ACL_SUCCESS) {
+            throw std::runtime_error("[NPU] aclrtMemcpy failed for symbolic magic fill");
+        }
     }
     return buf;
 }
