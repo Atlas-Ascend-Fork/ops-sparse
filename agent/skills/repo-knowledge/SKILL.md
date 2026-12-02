@@ -101,34 +101,31 @@ aclsparseStatus_t aclsparseXxx(
 aclsparse{Type}{Operation}
 ```
 
-按 cuSPARSE Legacy 命名，**{Type}** 表示精度前缀：
+Legacy 接口中的 **{Type}** 表示精度前缀。下表列出本仓公共头文件中的类型化接口示例：
 
 | 精度前缀 | 数据类型 | 示例 |
 |---------|---------|------|
 | S | FP32 (float) | aclsparseSgtsv2 |
-| D | FP64 (double) | aclsparseDgtsv2 |
 | C | complex FP32 | aclsparseCgtsv2 |
-| Z | complex FP64 | aclsparseZgtsv2 |
-| H | FP16 | aclsparseSgtsv2_half（扩展） |
 
 **特殊前缀**（操作特定而与类型无关）：
 
 | 前缀 | 用途 | 示例 |
 |------|------|------|
 | X | 与类型无关的辅助函数 | aclsparseXcsrsort |
-| cusparse | 部分管理函数沿用 cuSPARSE 名称 | aclsparseSetMatType |
+| 无精度前缀 | 矩阵描述符管理函数 | aclsparseSetMatType |
 
 ### 2.2 Legacy 函数分类
 
 | 分类 | 说明 | 示例 |
 |------|------|------|
-| Level 2 | 稀疏矩阵-向量运算 | aclsparseSbsrmv（已 DEPRECATED，由 SpMV 替代） |
-| Level 3 | 稀疏矩阵-矩阵运算 | aclsparseSbsrmm（已 DEPRECATED，由 SpMM 替代） |
-| Preconditioners | 预条件子（IC/ILU） | csric02/csrilu02（已 DEPRECATED） |
+| Level 2 | cuSPARSE 稀疏矩阵-向量运算 | cusparseSbsrmv（cuSPARSE 已 DEPRECATED，本仓使用 aclsparseSpMV） |
+| Level 3 | cuSPARSE 稀疏矩阵-矩阵运算 | cusparseSbsrmm（cuSPARSE 已 DEPRECATED，本仓使用 aclsparseSpMM） |
+| Preconditioners | cuSPARSE 预条件子（IC/ILU） | cusparseScsric02/cusparseScsrilu02（cuSPARSE 已 DEPRECATED） |
 | Tridiagonal Solve | 三对角求解 | aclsparseSgtsv2 / aclsparseSgtsv2StridedBatch |
 | Pentadiagonal Solve | 五对角求解 | aclsparseSgpsvInterleavedBatch |
-| Format Conversion | 格式转换 | aclsparseSgebsr2gebsc / aclsparseSnnz / aclsparse{t}coo2csr / aclsparse{t}csr2coo |
-| Reorderings / Sort | 排序 | aclsparseXcsrsort / aclsparseXcoosort |
+| Format Conversion | 格式转换 | aclsparseGebsr2gebsc / aclsparseSnnz / aclsparseXcoo2csr / aclsparseXcsr2coo |
+| Reorderings / Sort | 排序 | aclsparseXcsrsort / aclsparseXcoosortByRow / aclsparseXcoosortByColumn |
 | Extra | 扩展（如 csrgeam2） | aclsparseScsrgeam2 |
 
 ### 2.3 Legacy MatDescr 矩阵描述符
@@ -200,7 +197,7 @@ bufferSize 作为独立函数返回，也可嵌入主函数参数。
 
 **模式 B：无 buffer（一次性计算）**
 ```c
-aclsparseStatus_t aclsparseS{t}coo2csr(
+aclsparseStatus_t aclsparseXcoo2csr(
     handle, cooRowInd, nnz, m, csrRowPtr, idxBase);
 ```
 格式转换类常见。
