@@ -24,6 +24,7 @@
 //   - MatmulPruneInputA (prune helper)
 // =============================================================================
 
+#include <algorithm>
 #include "ltmatmul_golden_types.h"  // shared types, conversions, prune helpers
 
 namespace sparse_test {
@@ -370,90 +371,60 @@ inline void LtMatmulDenseGoldenRunInt8ToInt8Vec(
     SaturateCastToInt8(D_int32, D_int8);
 }
 
-// =============================================================================
-// Epilogue golden helpers for INT8→INT32 path.
-//
-// Per requirement doc §2.1.1 INT8→INT32 path:
-//   Step 5: ApplyBiasInt32 — bias is FP32, rounds to INT32 (±0.5 rounding error,
-//           tolerated by atol=1 per requirement doc §2.6)
-//   Step 6: ApplyActivationInt32 — ReLU is integer comparison (no rounding);
-//           GeLU computes in FP32 then rounds back to INT32
-//   Step 7: INT32 output (no truncation) or SaturateCastToInt8 for INT8 output
-// =============================================================================
-
-// Step 5 (INT32 domain): per-row bias broadcast.
-// D_int32[i][j] += round(biasVec[i]).
-// bias is FP32; round-to-nearest introduces ±0.5 error, covered by atol=1.
-inline void ApplyBiasInt32(std::vector<int32_t>& D_int32,
-                            const std::vector<float>& biasVec,
-                            int32_t m, int32_t n)
+inline void ApplyInt8GoldenActivation(std::vector<float>& Df, int32_t actType, float reluUb, float reluThr,
+                                      float geluScale, int32_t m, int32_t n)
 {
-    if (biasVec.empty()) { return; }
+    if (actType == EPILOGUE_ACT_RELU) {
+        // Preserve this INT8 golden's existing clamp-to-threshold definition.
+        for (auto& value : Df) {
+            value = std::min(reluUb, std::max(reluThr, value));
+        }
+    } else {
+        ApplyActivationFp32(Df, actType, reluUb, reluThr, geluScale, m, n);
+    }
+}
+
+// =============================================================================
+// Epilogue golden helper for INT8→INT32 path.
+// Keep alpha/beta, bias and activation in FP32; round only the final result.
+// The no-epilogue scalar integral-alpha path retains exact INT32 arithmetic.
+// =============================================================================
+inline void ScaleAndApplyEpilogueInt32(std::vector<int32_t>& D_int32, const std::vector<int8_t>& C, int32_t m,
+                                       int32_t n, float alpha, float beta, const std::vector<float>& biasVec,
+                                       int32_t actType, float reluUb, float reluThr, float geluScale,
+                                       const std::vector<float>& alphaVec = {}, const std::vector<float>& betaVec = {})
+{
+    const bool noEpilogue = biasVec.empty() && actType == EPILOGUE_ACT_NONE;
+    if (noEpilogue && alphaVec.empty() && betaVec.empty() && beta == 0.0f && SpltAlphaIsIntegralInt32Host(alpha)) {
+        for (auto& value : D_int32) {
+            value = static_cast<int32_t>(static_cast<int64_t>(alpha) * value);
+        }
+        return;
+    }
+
+    std::vector<float> Df(D_int32.size());
     for (int32_t i = 0; i < m; ++i) {
-        int32_t b = static_cast<int32_t>(std::round(biasVec[static_cast<size_t>(i)]));
-        int32_t* dRow = D_int32.data() + static_cast<int64_t>(i) * n;
-        for (int32_t j = 0; j < n; ++j) { dRow[j] += b; }
-    }
-}
-
-// Step 6 (INT32 domain): activation post-processing.
-//   ReLU: D = min(ub, max(thr, D)) — integer comparison, thresholds rounded to int.
-//   GeLU: convert to FP32, compute sigmoid polynomial, round back to INT32.
-// actType==0 is a no-op.
-//
-// When reluUb exceeds INT32 range (e.g. FLT_MAX meaning "no upper bound"),
-// the float→int32 cast is undefined behavior. We detect this and skip the
-// upper clamp, matching the NPU's FP32-domain behavior where FLT_MAX is a
-// no-op clamp. Same safeguard applies to reluThr below INT32 range.
-inline void ApplyActivationInt32(std::vector<int32_t>& D_int32,
-                                   int32_t actType,
-                                   float reluUb, float reluThr,
-                                   float geluScale,
-                                   int32_t m, int32_t n)
-{
-    if (actType == 0) { return; }
-    const size_t mn = static_cast<size_t>(m) * static_cast<size_t>(n);
-    if (actType == 1) {
-        // ReLU: integer thresholds (round ub/thr to int for exact comparison).
-        // Guard against UB when reluUb/reluThr exceed INT32 range.
-        // 2147483520.0f is the largest float ≤ INT32_MAX (2³¹−128).
-        constexpr float kInt32MaxF = 2147483520.0f;
-        constexpr float kInt32MinF = -2147483648.0f;
-        const bool hasUpperBound = (reluUb <= kInt32MaxF);
-        const bool hasLowerBound = (reluThr >= kInt32MinF);
-        int32_t thrInt = hasLowerBound ? static_cast<int32_t>(std::round(reluThr))
-                                      : INT32_MIN;
-        int32_t ubInt  = hasUpperBound ? static_cast<int32_t>(std::round(reluUb))
-                                      : INT32_MAX;
-        for (size_t i = 0; i < mn; ++i) {
-            int32_t v = D_int32[i];
-            if (hasLowerBound && v < thrInt) { v = thrInt; }
-            if (hasUpperBound && v > ubInt) { v = ubInt; }
-            D_int32[i] = v;
-        }
-    } else if (actType == 2) {
-        // GeLU: FP32 computation then round back to INT32
-        constexpr float kSqrt8OverPi = 1.5957691216057308f;
-        for (size_t i = 0; i < mn; ++i) {
-            float x = static_cast<float>(D_int32[i]);
-            float x3 = x * x * x;
-            float t = kSqrt8OverPi * (x + 0.044715f * x3);
-            float sigmoid = 1.0f / (1.0f + std::exp(-t));
-            float result = geluScale * x * sigmoid;
-            D_int32[i] = static_cast<int32_t>(std::round(result));
+        const float a = alphaVec.empty() ? alpha : alphaVec[static_cast<size_t>(i)];
+        const float b = betaVec.empty() ? beta : betaVec[static_cast<size_t>(i)];
+        for (int32_t j = 0; j < n; ++j) {
+            const size_t index = static_cast<size_t>(i) * n + j;
+            Df[index] = a * static_cast<float>(D_int32[index]) + b * static_cast<float>(C[index]);
         }
     }
-}
-
-// Convenience: apply bias + activation in sequence (INT32 domain).
-inline void ApplyEpilogueInt32(std::vector<int32_t>& D_int32,
-                                const std::vector<float>& biasVec,
-                                int32_t actType,
-                                float reluUb, float reluThr, float geluScale,
-                                int32_t m, int32_t n)
-{
-    ApplyBiasInt32(D_int32, biasVec, m, n);
-    ApplyActivationInt32(D_int32, actType, reluUb, reluThr, geluScale, m, n);
+    ApplyBiasFp32(Df, biasVec, m, n);
+    ApplyInt8GoldenActivation(Df, actType, reluUb, reluThr, geluScale, m, n);
+    for (int32_t i = 0; i < m; ++i) {
+        const float a = alphaVec.empty() ? alpha : alphaVec[static_cast<size_t>(i)];
+        const float b = betaVec.empty() ? beta : betaVec[static_cast<size_t>(i)];
+        // Preserve the existing identity-scaling shortcut for vector inputs too.
+        if (noEpilogue && a == 1.0f && b == 0.0f) {
+            continue;
+        }
+        for (int32_t j = 0; j < n; ++j) {
+            const size_t index = static_cast<size_t>(i) * n + j;
+            D_int32[index] = static_cast<int32_t>(std::round(Df[index]));
+        }
+    }
 }
 
 // =============================================================================
@@ -475,8 +446,8 @@ inline void LtMatmulGoldenRunInt8WithEpilogue(
     const std::vector<float>& biasVec,
     int32_t actType, float reluUb, float reluThr, float geluScale)
 {
-    PruneInt8AndMatmul(A, B, C, D_int32, m, k, n, alpha, beta, isColOrder, pruneB, pruneAlg);
-    ApplyEpilogueInt32(D_int32, biasVec, actType, reluUb, reluThr, geluScale, m, n);
+    PruneInt8AndMatmul(A, B, C, D_int32, m, k, n, 1.0f, 0.0f, isColOrder, pruneB, pruneAlg);
+    ScaleAndApplyEpilogueInt32(D_int32, C, m, n, alpha, beta, biasVec, actType, reluUb, reluThr, geluScale);
 }
 
 // sparse×dense INT8→INT32 with epilogue (vector alpha/beta)
@@ -491,9 +462,9 @@ inline void LtMatmulGoldenRunInt8WithEpilogueVec(
     const std::vector<float>& biasVec,
     int32_t actType, float reluUb, float reluThr, float geluScale)
 {
-    PruneInt8AndMatmulVec(A, B, C, D_int32, m, k, n, alphaVec, betaVec,
-                           isColOrder, pruneB, pruneAlg);
-    ApplyEpilogueInt32(D_int32, biasVec, actType, reluUb, reluThr, geluScale, m, n);
+    PruneInt8AndMatmul(A, B, C, D_int32, m, k, n, 1.0f, 0.0f, isColOrder, pruneB, pruneAlg);
+    ScaleAndApplyEpilogueInt32(D_int32, C, m, n, 1.0f, 0.0f, biasVec, actType, reluUb, reluThr, geluScale, alphaVec,
+                               betaVec);
 }
 
 // sparse×dense INT8→INT8 with epilogue (scalar alpha/beta)
@@ -534,6 +505,26 @@ inline void LtMatmulGoldenRunInt8ToInt8WithEpilogueVec(
     SaturateCastToInt8(D_int32, D_int8);
 }
 
+inline void AccumulateInt8WithPrunedInput(const std::vector<int8_t>& A, const std::vector<int8_t>& B,
+                                          const std::vector<int8_t>& npuPrunedA, bool isSparseA, int32_t m, int32_t k,
+                                          int32_t n, std::vector<int32_t>& D_int32)
+{
+    if (isSparseA && !npuPrunedA.empty()) {
+        MatmulInt32Accumulate(npuPrunedA, B, D_int32, m, k, n);
+    } else if (!isSparseA && !npuPrunedA.empty()) {
+        // B-sparse: use NPU's pruned B (already in k×n layout)
+        MatmulInt32Accumulate(A, npuPrunedA, D_int32, m, k, n);
+    } else if (!isSparseA) {
+        std::vector<int8_t> B_pruned;
+        PruneInt8Matrix(B, B_pruned, k, n, false);
+        MatmulInt32Accumulate(A, B_pruned, D_int32, m, k, n);
+    } else {
+        std::vector<int8_t> A_pruned;
+        PruneInt8Matrix(A, A_pruned, m, k, false);
+        MatmulInt32Accumulate(A_pruned, B, D_int32, m, k, n);
+    }
+}
+
 // INT8→INT8 with NPU-pruned A + epilogue (scalar/vector alpha/beta)
 inline void LtMatmulGoldenRunInt8WithNpuPruneEpilogue(
     const std::vector<int8_t>& A, const std::vector<int8_t>& B,
@@ -547,21 +538,8 @@ inline void LtMatmulGoldenRunInt8WithNpuPruneEpilogue(
     int32_t actType, float reluUb, float reluThr, float geluScale)
 {
     std::vector<int32_t> D_int32;
-    if (isSparseA && !npuPrunedA.empty()) {
-        MatmulAlphaBetaInt32(npuPrunedA, B, C, D_int32, m, k, n, alpha, beta);
-    } else if (!isSparseA && !npuPrunedA.empty()) {
-        // B-sparse: use NPU's pruned B (already in k×n layout)
-        MatmulAlphaBetaInt32(A, npuPrunedA, C, D_int32, m, k, n, alpha, beta);
-    } else if (!isSparseA) {
-        std::vector<int8_t> B_pruned;
-        PruneInt8Matrix(B, B_pruned, k, n, false);
-        MatmulAlphaBetaInt32(A, B_pruned, C, D_int32, m, k, n, alpha, beta);
-    } else {
-        std::vector<int8_t> A_pruned;
-        PruneInt8Matrix(A, A_pruned, m, k, false);
-        MatmulAlphaBetaInt32(A_pruned, B, C, D_int32, m, k, n, alpha, beta);
-    }
-    ApplyEpilogueInt32(D_int32, biasVec, actType, reluUb, reluThr, geluScale, m, n);
+    AccumulateInt8WithPrunedInput(A, B, npuPrunedA, isSparseA, m, k, n, D_int32);
+    ScaleAndApplyEpilogueInt32(D_int32, C, m, n, alpha, beta, biasVec, actType, reluUb, reluThr, geluScale);
     SaturateCastToInt8(D_int32, D_int8);
 }
 
@@ -577,21 +555,9 @@ inline void LtMatmulGoldenRunInt8VecWithNpuPruneEpilogue(
     int32_t actType, float reluUb, float reluThr, float geluScale)
 {
     std::vector<int32_t> D_int32;
-    if (isSparseA && !npuPrunedA.empty()) {
-        MatmulAlphaBetaInt32Vec(npuPrunedA, B, C, D_int32, m, k, n, alphaVec, betaVec);
-    } else if (!isSparseA && !npuPrunedA.empty()) {
-        // B-sparse: use NPU's pruned B (already in k×n layout)
-        MatmulAlphaBetaInt32Vec(A, npuPrunedA, C, D_int32, m, k, n, alphaVec, betaVec);
-    } else if (!isSparseA) {
-        std::vector<int8_t> B_pruned;
-        PruneInt8Matrix(B, B_pruned, k, n, false);
-        MatmulAlphaBetaInt32Vec(A, B_pruned, C, D_int32, m, k, n, alphaVec, betaVec);
-    } else {
-        std::vector<int8_t> A_pruned;
-        PruneInt8Matrix(A, A_pruned, m, k, false);
-        MatmulAlphaBetaInt32Vec(A_pruned, B, C, D_int32, m, k, n, alphaVec, betaVec);
-    }
-    ApplyEpilogueInt32(D_int32, biasVec, actType, reluUb, reluThr, geluScale, m, n);
+    AccumulateInt8WithPrunedInput(A, B, npuPrunedA, isSparseA, m, k, n, D_int32);
+    ScaleAndApplyEpilogueInt32(D_int32, C, m, n, 1.0f, 0.0f, biasVec, actType, reluUb, reluThr, geluScale, alphaVec,
+                               betaVec);
     SaturateCastToInt8(D_int32, D_int8);
 }
 

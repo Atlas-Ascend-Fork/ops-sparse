@@ -145,7 +145,7 @@ inline void ComputeSearchGoldenFloat(const MatmulSearchParam& p,
 }
 
 // INT8→INT32（A-sparse / B-sparse，含 batch per-slice 与 epilogue：α/β 缩放、
-// bias+GeLU 在 INT32 累加域后经 ApplyEpilogueInt32 处理，判定按两级分派口径见
+// bias+GeLU 在 INT32 累加域后经 ScaleAndApplyEpilogueInt32 处理，判定按两级分派口径见
 // VerifyInt8Int32SearchOutput）。B-sparse 分支 npuPrunedA 为 B_pruned
 // （(k,n) 布局，batch-strided）。
 inline void ComputeSearchGoldenInt8Int32(const MatmulSearchParam& p,
@@ -162,22 +162,19 @@ inline void ComputeSearchGoldenInt8Int32(const MatmulSearchParam& p,
     for (int32_t b = 0; b < p.numBatches; ++b) {
         const size_t off = static_cast<size_t>(b) * static_cast<size_t>(bs);
         std::vector<int32_t> Db;
+        const std::vector<int8_t> Cb(hC.begin() + off, hC.begin() + off + mn);
         if (p.isSparseA()) {
             // A-sparse：npuPrunedA 为 A_pruned（(m,k) 布局）
             std::vector<int8_t> prunedA(npu.npuPrunedA.begin() + off,
                                          npu.npuPrunedA.begin() + off + mk);
             std::vector<int8_t> Bb(hB.begin() + off, hB.begin() + off + kn);
-            std::vector<int8_t> Cb(hC.begin() + off, hC.begin() + off + mn);
-            MatmulAlphaBetaInt32(prunedA, Bb, Cb, Db, p.m, p.k, p.n,
-                                 GoldenAlphaOf(p), GoldenBetaOf(p));
+            MatmulInt32Accumulate(prunedA, Bb, Db, p.m, p.k, p.n);
         } else {
             // B-sparse：npuPrunedA 为 B_pruned（(k,n) 布局，剪枝已转置完成）
             std::vector<int8_t> Ab(hA.begin() + off, hA.begin() + off + mk);
             std::vector<int8_t> prunedB(npu.npuPrunedA.begin() + off,
                                          npu.npuPrunedA.begin() + off + kn);
-            std::vector<int8_t> Cb(hC.begin() + off, hC.begin() + off + mn);
-            MatmulAlphaBetaInt32(Ab, prunedB, Cb, Db, p.m, p.k, p.n,
-                                 GoldenAlphaOf(p), GoldenBetaOf(p));
+            MatmulInt32Accumulate(Ab, prunedB, Db, p.m, p.k, p.n);
         }
         // epilogue（INT32 域：bias FP32 加法 + GeLU/ReLU；biasStride>0 时
         // 逐 batch 独立偏移切片，否则共享）
@@ -185,8 +182,8 @@ inline void ComputeSearchGoldenInt8Int32(const MatmulSearchParam& p,
             ? std::vector<float>(vecs.biasVec.begin() + static_cast<size_t>(b) * p.biasStride,
                                  vecs.biasVec.begin() + static_cast<size_t>(b) * p.biasStride + p.m)
             : vecs.biasVec;
-        ApplyEpilogueInt32(Db, biasB, actType,
-                           p.reluUpperBound, p.reluThreshold, p.geluScaling, p.m, p.n);
+        ScaleAndApplyEpilogueInt32(Db, Cb, p.m, p.n, GoldenAlphaOf(p), GoldenBetaOf(p), biasB, actType,
+                                   p.reluUpperBound, p.reluThreshold, p.geluScaling);
         std::copy(Db.begin(), Db.end(), hGoldenD.begin() + static_cast<size_t>(b) * mn);
     }
 }

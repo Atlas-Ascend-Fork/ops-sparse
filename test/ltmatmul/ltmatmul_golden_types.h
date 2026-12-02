@@ -407,7 +407,7 @@ inline std::vector<float> GenScalingVector(int32_t m, uint32_t seed)
 //   - ReLU: D[i][j] = min(upperBound, max(threshold, D[i][j]))
 //   - GeLU: D[i][j] = gelu_scaling · x · sigmoid(√(8/π) · (x + 0.044715·x³))
 // All epilogue math runs in FP32 (even for FP16/BF16/INT8 outputs), per the
-// cuSPARSELt math definition. INT8 path rounds bias to INT32 first.
+// cuSPARSELt math definition. INT8 output conversion follows the complete epilogue.
 // =============================================================================
 
 // Activation type enum (mirrors the aclsparseLt epilogue encoding).

@@ -744,16 +744,11 @@ inline void ComputeInt8GoldenWithNpuPruneA(const MatmulParam& p, const MatmulNpu
     const std::vector<int8_t>& hB, const std::vector<int8_t>& hC,
     const AlphaBetaVecs& vecs, std::vector<int32_t>& hGoldenD)
 {
-    std::vector<int32_t> D_int32;
-    if (p.alpha_vector_scaling || p.beta_vector_scaling) {
-        MatmulAlphaBetaInt32Vec(npu.npuPrunedA, hB, hC, D_int32, p.m, p.k, p.n, vecs.alphaVec, vecs.betaVec);
-    } else {
-        MatmulAlphaBetaInt32(npu.npuPrunedA, hB, hC, D_int32, p.m, p.k, p.n, p.alpha, p.beta);
-    }
-    // Epilogue (Step 5 + 6): bias + activation in INT32 domain.
-    ApplyEpilogueInt32(D_int32, vecs.biasVec, GoldenActType(p.activationType),
-                        p.reluUpperBound, p.reluThreshold, p.geluScaling, p.m, p.n);
-    hGoldenD = D_int32;
+    MatmulInt32Accumulate(npu.npuPrunedA, hB, hGoldenD, p.m, p.k, p.n);
+    const bool useVec = p.alpha_vector_scaling || p.beta_vector_scaling;
+    ScaleAndApplyEpilogueInt32(hGoldenD, hC, p.m, p.n, p.alpha, p.beta, vecs.biasVec,
+        GoldenActType(p.activationType), p.reluUpperBound, p.reluThreshold, p.geluScaling,
+        useVec ? vecs.alphaVec : std::vector<float>{}, useVec ? vecs.betaVec : std::vector<float>{});
 }
 
 // NPU-pruned B-sparse path: use NPU pruned B directly.
@@ -761,16 +756,11 @@ inline void ComputeInt8GoldenWithNpuPruneB(const MatmulParam& p, const MatmulNpu
     const std::vector<int8_t>& hA, const std::vector<int8_t>& hB, const std::vector<int8_t>& hC,
     const AlphaBetaVecs& vecs, std::vector<int32_t>& hGoldenD)
 {
-    std::vector<int8_t> B_pruned(npu.npuPrunedA.begin(), npu.npuPrunedA.end());
-    std::vector<int32_t> D_int32;
-    if (p.alpha_vector_scaling || p.beta_vector_scaling) {
-        MatmulAlphaBetaInt32Vec(hA, B_pruned, hC, D_int32, p.m, p.k, p.n, vecs.alphaVec, vecs.betaVec);
-    } else {
-        MatmulAlphaBetaInt32(hA, B_pruned, hC, D_int32, p.m, p.k, p.n, p.alpha, p.beta);
-    }
-    ApplyEpilogueInt32(D_int32, vecs.biasVec, GoldenActType(p.activationType),
-                        p.reluUpperBound, p.reluThreshold, p.geluScaling, p.m, p.n);
-    hGoldenD = D_int32;
+    MatmulInt32Accumulate(hA, npu.npuPrunedA, hGoldenD, p.m, p.k, p.n);
+    const bool useVec = p.alpha_vector_scaling || p.beta_vector_scaling;
+    ScaleAndApplyEpilogueInt32(hGoldenD, hC, p.m, p.n, p.alpha, p.beta, vecs.biasVec,
+        GoldenActType(p.activationType), p.reluUpperBound, p.reluThreshold, p.geluScaling,
+        useVec ? vecs.alphaVec : std::vector<float>{}, useVec ? vecs.betaVec : std::vector<float>{});
 }
 
 // Standard golden path (no NPU pruned data): dispatch by vec-scaling + path.
@@ -787,8 +777,9 @@ inline void ComputeInt8GoldenStandard(const MatmulParam& p,
     if (p.alpha_vector_scaling || p.beta_vector_scaling) {
         if (p.isDensePath()) {
             // dense INT8 vec + epilogue: accumulate then apply epilogue
-            LtMatmulDenseGoldenRunInt8Vec(hA, hB, hC, hGoldenD, p.m, p.k, p.n, vecs.alphaVec, vecs.betaVec);
-            ApplyEpilogueInt32(hGoldenD, vecs.biasVec, actType, reluUb, reluThr, geluScale, p.m, p.n);
+            MatmulInt32Accumulate(hA, hB, hGoldenD, p.m, p.k, p.n);
+            ScaleAndApplyEpilogueInt32(hGoldenD, hC, p.m, p.n, 1.0f, 0.0f,
+                vecs.biasVec, actType, reluUb, reluThr, geluScale, vecs.alphaVec, vecs.betaVec);
         } else if (p.isSparseA()) {
             LtMatmulGoldenRunInt8WithEpilogueVec(hA, hB, hC, hGoldenD, p.m, p.k, p.n,
                 vecs.alphaVec, vecs.betaVec, goldenColOrder, false, p.prune_alg,
@@ -800,8 +791,9 @@ inline void ComputeInt8GoldenStandard(const MatmulParam& p,
         }
     } else {
         if (p.isDensePath()) {
-            LtMatmulDenseGoldenRunInt8(hA, hB, hC, hGoldenD, p.m, p.k, p.n, p.alpha, p.beta);
-            ApplyEpilogueInt32(hGoldenD, vecs.biasVec, actType, reluUb, reluThr, geluScale, p.m, p.n);
+            MatmulInt32Accumulate(hA, hB, hGoldenD, p.m, p.k, p.n);
+            ScaleAndApplyEpilogueInt32(hGoldenD, hC, p.m, p.n, p.alpha, p.beta,
+                vecs.biasVec, actType, reluUb, reluThr, geluScale);
         } else if (p.isSparseA()) {
             LtMatmulGoldenRunInt8WithEpilogue(hA, hB, hC, hGoldenD, p.m, p.k, p.n,
                 p.alpha, p.beta, goldenColOrder, false, p.prune_alg,
@@ -982,12 +974,10 @@ inline void ComputeInt8DenseWithEpilogue(const std::vector<int8_t>& Ab,
     int32_t actType, float reluUb, float reluThr, float geluScale)
 {
     std::vector<int32_t> D_int32;
-    if (useVec) {
-        LtMatmulDenseGoldenRunInt8Vec(Ab, Bb, Cb, D_int32, p.m, p.k, p.n, batchVecs.alphaVec, batchVecs.betaVec);
-    } else {
-        LtMatmulDenseGoldenRunInt8(Ab, Bb, Cb, D_int32, p.m, p.k, p.n, p.alpha, p.beta);
-    }
-    ApplyEpilogueInt32(D_int32, batchVecs.biasVec, actType, reluUb, reluThr, geluScale, p.m, p.n);
+    MatmulInt32Accumulate(Ab, Bb, D_int32, p.m, p.k, p.n);
+    ScaleAndApplyEpilogueInt32(D_int32, Cb, p.m, p.n, p.alpha, p.beta, batchVecs.biasVec,
+        actType, reluUb, reluThr, geluScale,
+        useVec ? batchVecs.alphaVec : std::vector<float>{}, useVec ? batchVecs.betaVec : std::vector<float>{});
     SaturateCastToInt8(D_int32, Db);
 }
 
