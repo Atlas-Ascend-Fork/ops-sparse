@@ -46,7 +46,7 @@ aclsparseStatus_t aclsparseSpvv(aclsparseHandle_t handle, aclsparseOperation_t o
 - op 仅支持 `ACL_SPARSE_OP_NON_TRANSPOSE`（其余返回 `ACL_SPARSE_STATUS_NOT_SUPPORTED`）
 - computeType 仅支持 `ACL_FLOAT`；x/y 元素类型可为 `ACL_FLOAT` 或 `ACL_FLOAT16`，两者必须一致（不一致返回 `ACL_SPARSE_STATUS_INVALID_VALUE`）
 - x 索引类型仅支持 `ACL_SPARSE_INDEX_32I`，基址仅支持 `ACL_SPARSE_INDEX_BASE_ZERO`，索引须升序唯一（由调用方保证）
-- 非空向量须绑定 values/indices 指针；`x`/`y`/`result` 不可为 nullptr
+- 非空向量须绑定 values/indices 指针；`x`/`y`/`result` 不可为 nullptr（空 `handle` 返回 `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR`，其余空指针或非法描述符返回 `ACL_SPARSE_STATUS_INVALID_VALUE`，平台或内部校验异常返回 `ACL_SPARSE_STATUS_INTERNAL_ERROR`）
 - result 所指元素在 stream 上异步写出，读取前须同步
 
 #### 调用顺序
