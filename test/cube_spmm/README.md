@@ -238,6 +238,25 @@ Mismatch count: 0/524288
 ./build/test/cube_spmm/cube_spmm_test <mtx_file> [num_cores] [device_id] [N]
 ```
 
+### Matrix Market 格式及 Host 回归
+
+外部文件支持 `matrix coordinate` 的 `real`、`integer`、`pattern` 字段，以及
+`general`、`symmetric` 对称类型。`pattern` 的值为 1；`symmetric` 的非对角条目补齐镜像，
+对角条目只保留一次，传入后续测试的 `nnz` 为展开后的条目数。
+类型名按大小写无关解析。无类型头的旧坐标输入沿用 general 语义。
+其他格式（例如 `array`、`complex`、`skew-symmetric`）明确报错并停止读取。
+
+仅验证 Host 文件读取时，在仓库根目录运行：
+
+```bash
+g++ -std=c++17 -O2 -I. -Isparse/common test/cube_spmm/host/test_mtx_reader.cpp -o /tmp/cube_spmm_mtx_test
+mtx_test_dir=$(mktemp -d)
+/tmp/cube_spmm_mtx_test "$mtx_test_dir"
+rm -r "$mtx_test_dir"
+```
+
+15 项小矩阵检查直接调用原测试共享的读取实现，验证展开后的 COO 索引、值、条目数和不支持格式的拒绝结果；不运行 NPU。
+
 ## 接口说明
 
 Cube SpMM 采用调用流程：

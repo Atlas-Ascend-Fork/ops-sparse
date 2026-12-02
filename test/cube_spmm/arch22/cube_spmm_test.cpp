@@ -14,13 +14,11 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
-#include <fstream>
 #include <iostream>
 #include <limits>
 #include <map>
 #include <random>
 #include <set>
-#include <sstream>
 #include <string>
 #include <vector>
 
@@ -29,6 +27,7 @@
 #include "cann_ops_sparse.h"
 #include "aclsparse_descr_internal.h"
 #include "../../frame/presmoke.h"
+#include "../mtx_reader.h"
 
 namespace {
 
@@ -45,48 +44,7 @@ constexpr double kFp16MareThreshold = 10.0 / 1024.0;       // ~9.766e-03
 using aclsparse::Float16BitsToFloat32;
 using aclsparse::Float32ToFloat16Bits;
 
-struct CooElem {
-    int32_t row;
-    int32_t col;
-    uint16_t val;
-};
-
-std::vector<CooElem> ReadMtx(const std::string &path, int64_t &M, int64_t &K, int64_t &nnz)
-{
-    std::ifstream file(path);
-    if (!file.is_open()) {
-        std::cerr << "Failed to open " << path << std::endl;
-        return {};
-    }
-
-    std::string line;
-    while (std::getline(file, line)) {
-        if (line.empty() || line[0] == '%') {
-            continue;
-        }
-        std::istringstream iss(line);
-        iss >> M >> K >> nnz;
-        break;
-    }
-
-    std::vector<CooElem> elems;
-    elems.reserve(static_cast<size_t>(nnz));
-    for (int64_t i = 0; i < nnz; ++i) {
-        if (!std::getline(file, line)) {
-            std::cerr << "Unexpected end of file at line " << i << std::endl;
-            return {};
-        }
-        std::istringstream iss(line);
-        int32_t r, c;
-        float v = 1.0f;
-        iss >> r >> c;
-        if (!(iss >> v)) {
-            v = 1.0f;
-        }
-        elems.push_back({r - 1, c - 1, Float32ToFloat16Bits(v)});
-    }
-    return elems;
-}
+using sparse_test::ReadMtx;
 
 struct SparseMatrix {
     int64_t M = 0;
@@ -782,7 +740,7 @@ static bool PrepareTestInputs(
     }
 
     auto elems = ReadMtx(mtxPath, M, K, nnz);
-    if (elems.empty() && nnz > 0) {
+    if (nnz < 0 || (elems.empty() && nnz > 0)) {
         std::cerr << "Failed to read MTX or empty matrix." << std::endl;
         return false;
     }
