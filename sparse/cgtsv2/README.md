@@ -77,7 +77,7 @@ aclsparseStatus_t aclsparseCgtsv2(aclsparseHandle_t handle, int m, int n,
 - 并发调用须使用独立可写 workspace。输入、B 和 workspace 不得在 stream 完成前释放。
 - 成功返回只表示校验和异步派发成功；设备错误还需在调用方同步 stream 时检查。
 - 空 handle 返回 `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR`；非法尺寸、指针、对齐或地址跨度返回
-  `ACL_SPARSE_STATUS_INVALID_VALUE`。平台发现失败返回已有内部错误码，并记录错误日志。
+  `ACL_SPARSE_STATUS_INVALID_VALUE`。平台发现失败返回 `ACL_SPARSE_STATUS_INTERNAL_ERROR` 并记录错误日志；未编译对应架构后端时返回 `ACL_SPARSE_STATUS_NOT_SUPPORTED`。
 - 奇异和非有限输入采用有界执行及单独诊断语义，不作为普通有限值精度通过的证据。
 
 #### 调用示例
