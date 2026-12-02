@@ -215,7 +215,7 @@
 | [aclsparseSnnz](../../sparse/nnz/README.md#aclsparsesnnz) | 统计稠密矩阵每行/列及总非零元素个数（FP32） |
 | [aclsparseGatherRaw](../../sparse/gather/README.md) | Gather 原始形式：按索引与基址收集元素（无描述符） |
 | [aclsparseScatter](../../sparse/scatter/README.md#aclsparsescatter) | 按稀疏索引将向量散射写入稠密向量 |
-| [aclsparseSpvv](../../sparse/spvv/) | 稀疏向量点积（SpVV） |
+| [aclsparseSpvv](../../sparse/spvv/README.md#aclsparsespvv) | 稀疏向量点积（SpVV） |
 
 ## 接口详情
 
