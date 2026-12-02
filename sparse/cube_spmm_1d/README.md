@@ -218,6 +218,7 @@ aclsparseStatus_t aclsparseCubeSpmm1dDestroyPlan(aclsparseCubeSpmm1dPlan_t plan)
 | `ACL_SPARSE_STATUS_ALLOC_FAILED` | Host/设备 A 分配或上传失败 |
 | `ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES` | 补齐/大小超限、配置或 workspace 预算不满足、执行容量不足等 |
 | `ACL_SPARSE_STATUS_EXECUTION_FAILED` | 设备能力查询、输出清零、任务提交或设备 A 释放等运行时操作失败 |
+| `ACL_SPARSE_STATUS_ARCH_MISMATCH` | 当前 SoC 不支持该 1D Cube SpMM 路径 |
 | `ACL_SPARSE_STATUS_INTERNAL_ERROR` | 非预期 Host 异常或内部状态错误 |
 
 以上为常见状态，调用者应检查每个 API 和 ACL 返回值。参数中的实际地址可用性、
