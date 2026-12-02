@@ -516,7 +516,7 @@ static bool MeasureExecute(aclrtStream stream, ExecFn &exec, int iteration,
             "Event elapsed-time query", result)) {
         return false;
     }
-    if (!std::isfinite(ms) || ms < 0.0F) {
+    if (!std::isfinite(ms) || ms <= 0.0F) {
         result.error = "Event elapsed-time query returned an invalid value";
         return false;
     }
@@ -531,7 +531,12 @@ static TimedExecution TimeExecute(aclrtStream stream, ExecFn exec, int warmup, i
 {
     TimedExecution result;
     result.times.reserve(static_cast<size_t>(iters));
+    struct StreamDrain {
+        aclrtStream stream;
+        ~StreamDrain() { aclrtSynchronizeStream(stream); }
+    };
     PerfEventPair events;
+    StreamDrain drain{stream};
     if (!events.Create(result) || !WarmupExecute(stream, exec, warmup, result)) {
         return result;
     }
@@ -657,73 +662,90 @@ static void PrintBandwidthSummary(std::vector<double> &times, size_t size, size_
 
 }
 
-static bool CreateBwBenchEvents(aclrtEvent& startEv, aclrtEvent& stopEv, void* dSrc, void* dDst) {
-    if (aclrtCreateEvent(&startEv) != ACL_SUCCESS || aclrtCreateEvent(&stopEv) != ACL_SUCCESS) {
-        std::cerr << "bwbench: aclrtCreateEvent failed" << std::endl;
-        if (startEv != nullptr) {
-            aclrtDestroyEvent(startEv);
+// This guard drains queued work before releasing events and memory on every return.
+struct BwBenchResources {
+    aclrtStream stream;
+    void* src = nullptr;
+    void* dst = nullptr;
+    aclrtEvent start = nullptr;
+    aclrtEvent stop = nullptr;
+    ~BwBenchResources() {
+        if (aclrtSynchronizeStream(stream) != ACL_SUCCESS) {
+            std::cerr << "bwbench: cleanup synchronization failed" << std::endl;
         }
-        if (stopEv != nullptr) {
-            aclrtDestroyEvent(stopEv);
-        }
-        aclrtFree(dSrc);
-        aclrtFree(dDst);
+        if (start) aclrtDestroyEvent(start);
+        if (stop) aclrtDestroyEvent(stop);
+        if (src) aclrtFree(src);
+        if (dst) aclrtFree(dst);
+    }
+};
+
+static bool InitializeBwBench(BwBenchResources &resources, size_t size)
+{
+    if (aclrtMalloc(&resources.src, size, ACL_MEM_MALLOC_HUGE_FIRST) != ACL_SUCCESS ||
+        aclrtMalloc(&resources.dst, size, ACL_MEM_MALLOC_HUGE_FIRST) != ACL_SUCCESS ||
+        aclrtMemset(resources.src, size, 0, size) != ACL_SUCCESS ||
+        aclrtMemset(resources.dst, size, 0, size) != ACL_SUCCESS ||
+        aclrtSynchronizeStream(resources.stream) != ACL_SUCCESS ||
+        aclrtCreateEvent(&resources.start) != ACL_SUCCESS ||
+        aclrtCreateEvent(&resources.stop) != ACL_SUCCESS) {
+        std::cerr << "bwbench: initialization failed" << std::endl;
         return false;
     }
     return true;
 }
 
+static bool MeasureBwBench(BwBenchResources &resources, size_t size,
+    int warmup, int iters, std::vector<double> &times)
+{
+    for (int i = 0; i < warmup; ++i) {
+        if (aclrtMemcpy(resources.dst, size, resources.src, size,
+                        ACL_MEMCPY_DEVICE_TO_DEVICE) != ACL_SUCCESS) {
+            std::cerr << "bwbench: warmup copy failed" << std::endl;
+            return false;
+        }
+    }
+    if (aclrtSynchronizeStream(resources.stream) != ACL_SUCCESS) {
+        std::cerr << "bwbench: warmup synchronization failed" << std::endl;
+        return false;
+    }
+
+    for (int i = 0; i < iters; ++i) {
+        if (aclrtRecordEvent(resources.start, resources.stream) != ACL_SUCCESS ||
+            aclrtMemcpy(resources.dst, size, resources.src, size,
+                        ACL_MEMCPY_DEVICE_TO_DEVICE) != ACL_SUCCESS ||
+            aclrtRecordEvent(resources.stop, resources.stream) != ACL_SUCCESS ||
+            aclrtSynchronizeStream(resources.stream) != ACL_SUCCESS) {
+            std::cerr << "bwbench: measured iteration failed" << std::endl;
+            return false;
+        }
+        float ms = 0.0f;
+        if (aclrtEventElapsedTime(&ms, resources.start, resources.stop) != ACL_SUCCESS ||
+            !std::isfinite(ms) || ms <= 0.0F) {
+            std::cerr << "bwbench: invalid elapsed time" << std::endl;
+            return false;
+        }
+        times.push_back(static_cast<double>(ms));
+    }
+    return true;
+}
+
 static int RunBwBench(aclrtStream stream, int warmup, int iters) {
-    // 1 GiB buffer — large enough to saturate HBM, fits in 123 GiB HBM.
+    if (warmup < 0 || iters <= 0) {
+        std::cerr << "bwbench: invalid iteration counts" << std::endl;
+        return 1;
+    }
     const size_t sizeMiB = 1024;
     const size_t size = sizeMiB * 1024ULL * 1024ULL;
-
-    void* dSrc = nullptr;
-    void* dDst = nullptr;
-    auto r1 = aclrtMalloc(&dSrc, size, ACL_MEM_MALLOC_HUGE_FIRST);
-    auto r2 = aclrtMalloc(&dDst, size, ACL_MEM_MALLOC_HUGE_FIRST);
-    if (r1 != ACL_SUCCESS || r2 != ACL_SUCCESS) {
-        std::cerr << "bwbench: aclrtMalloc failed r1=" << r1 << " r2=" << r2 << std::endl;
-        if (dSrc != nullptr) {
-            aclrtFree(dSrc);
-        }
-        if (dDst != nullptr) {
-            aclrtFree(dDst);
-        }
+    BwBenchResources resources{stream};
+    if (!InitializeBwBench(resources, size)) {
         return 1;
     }
-    // touch pages (avoid first-touch overhead in measured iters)
-    aclrtMemset(dSrc, size, 0, size);
-    aclrtMemset(dDst, size, 0, size);
-    aclrtSynchronizeStream(stream);
-
-    aclrtEvent startEv = nullptr;
-    aclrtEvent stopEv = nullptr;
-    if (!CreateBwBenchEvents(startEv, stopEv, dSrc, dDst)) {
-        return 1;
-    }
-
-    for (int i = 0; i < warmup; ++i) {
-        aclrtMemcpy(dDst, size, dSrc, size, ACL_MEMCPY_DEVICE_TO_DEVICE);
-    }
-    aclrtSynchronizeStream(stream);
-
     std::vector<double> times;
-    for (int i = 0; i < iters; ++i) {
-        aclrtRecordEvent(startEv, stream);
-        aclrtMemcpy(dDst, size, dSrc, size, ACL_MEMCPY_DEVICE_TO_DEVICE);
-        aclrtRecordEvent(stopEv, stream);
-        aclrtSynchronizeStream(stream);
-        float ms = 0.0f;
-        aclrtEventElapsedTime(&ms, startEv, stopEv);
-        times.push_back(static_cast<double>(ms));  // ms
+    if (!MeasureBwBench(resources, size, warmup, iters, times)) {
+        return 1;
     }
     PrintBandwidthSummary(times, size, sizeMiB);
-
-    aclrtDestroyEvent(startEv);
-    aclrtDestroyEvent(stopEv);
-    aclrtFree(dSrc);
-    aclrtFree(dDst);
     return 0;
 }
 
