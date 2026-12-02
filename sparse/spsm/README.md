@@ -121,7 +121,7 @@ aclsparseStatus_t aclsparseSpSMDestroyDescr(aclsparseSpSMDescr_t spsmDescr);
 
 - spsmDescr 为 nullptr 时，Atlas A2系列产品、Atlas A3系列产品返回 `ACL_SPARSE_STATUS_INVALID_VALUE`；Ascend 950PR&950DT系列产品返回 `ACL_SPARSE_STATUS_SUCCESS`。
 - 销毁不隐式等待异步 Solve；调用方须先保证相关 stream 工作完成。
-- 销毁后不应再使用该句柄，重复销毁返回 `ACL_SPARSE_STATUS_INVALID_VALUE`。
+- 成功销毁后不应再使用该句柄；在所有支持平台上，成功销毁后，在未重新创建描述符的情况下直接再次调用 DestroyDescr 返回 `ACL_SPARSE_STATUS_INVALID_VALUE`。
 
 ### aclsparseSpSMBufferSize
 
@@ -268,14 +268,14 @@ aclsparseStatus_t aclsparseSpMatGetAttribute(aclsparseConstSpMatDescr_t spMatDes
 | 返回码 | 说明 |
 |--------|------|
 | `ACL_SPARSE_STATUS_SUCCESS` | 操作成功；Solve 仅表示工作已提交 |
-| `ACL_SPARSE_STATUS_INVALID_VALUE` | 空描述符/alpha、非法枚举或索引、维度/ld/阶段不匹配、错误设备、地址无效或 workspace 重叠；Ascend 950PR&950DT系列产品在未完成 Analysis 或计划失效后调用 Solve/Update、重复 DestroyDescr 的第二次调用，也返回该码 |
+| `ACL_SPARSE_STATUS_INVALID_VALUE` | 空描述符/alpha、非法枚举或索引、维度/ld/阶段不匹配、错误设备、地址无效或 workspace 重叠；成功销毁后，在未重新创建描述符的情况下直接再次调用 DestroyDescr 在所有支持平台上均返回该码；Ascend 950PR&950DT系列产品在未完成 Analysis 或计划失效后调用 Solve/Update，也返回该码 |
 | `ACL_SPARSE_STATUS_NOT_SUPPORTED` | 不支持的计算类型或索引宽度；Ascend 950PR&950DT系列产品还用于不支持的算法、规模及 NON_UNIT 缺失/合计为零的对角线 |
 | `ACL_SPARSE_STATUS_MATRIX_TYPE_NOT_SUPPORTED` | matA 不是 CSR、CSC 或 COO |
 | `ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES` | Ascend 950PR&950DT系列产品的 workspace 计算溢出或 handle workspace 容量不足；Atlas A2系列产品、Atlas A3系列产品的 workspace 布局或参数无效返回 `INVALID_VALUE` |
 | `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR` | handle 为 nullptr |
 | `ACL_SPARSE_STATUS_EXECUTION_FAILED` | Ascend 950PR&950DT系列产品的 stream 同步或摘要回读失败 |
 | `ACL_SPARSE_STATUS_INTERNAL_ERROR` | Atlas A2系列产品、Atlas A3系列产品的 Analysis/Update 状态回读、结构/调度处理或 HOST alpha 复制失败 |
-| `ACL_SPARSE_STATUS_NOT_INITIALIZED` | 当前设备或 handle 上下文不可用；Atlas A2系列产品、Atlas A3系列产品还用于未完成 Analysis 或计划失效后调用 Solve/Update（Ascend 950PR&950DT系列产品的阶段不匹配返回 `ACL_SPARSE_STATUS_INVALID_VALUE`） |
+| `ACL_SPARSE_STATUS_NOT_INITIALIZED` | 当前设备或 handle 上下文不可用；Atlas A2系列产品、Atlas A3系列产品还用于未完成 Analysis 或计划被标记为未分析（`analyzed == false`）后调用 Solve/Update（Ascend 950PR&950DT系列产品的阶段不匹配返回 `ACL_SPARSE_STATUS_INVALID_VALUE`） |
 | `ACL_SPARSE_STATUS_ALLOC_FAILED` | 描述符内存分配失败 |
 
 #### 失败分类（Ascend 950PR&950DT系列产品）
@@ -285,10 +285,12 @@ aclsparseStatus_t aclsparseSpMatGetAttribute(aclsparseConstSpMatDescr_t spMatDes
 | 参数非法 | 零维输入（m = 0）、leading dimension 过小、非法枚举或索引 | `ACL_SPARSE_STATUS_INVALID_VALUE` |
 | 阶段不匹配 | 未完成 Analysis 或计划失效后调用 Solve/Update | `ACL_SPARSE_STATUS_INVALID_VALUE` |
 | 布局非法 | 稠密矩阵 order/ld 不满足约束，或字节跨度超出 INT64_MAX 可表示范围（`DenseValid` 返回 false） | `ACL_SPARSE_STATUS_INVALID_VALUE` |
-| 规模超限 | m 不小于 INT32_MAX、nrhs 大于 INT32_MAX、nnz + base 超过 INT32_MAX | `ACL_SPARSE_STATUS_NOT_SUPPORTED` |
+| 规模超限 | 使用合法公共矩阵描述符且其他参数有效时，m 等于 INT32_MAX 或 nnz + base 超过 INT32_MAX | `ACL_SPARSE_STATUS_NOT_SUPPORTED` |
 | 算法或对角线不满足 | 不支持的算法、NON_UNIT 对角线缺失或合计为零 | `ACL_SPARSE_STATUS_NOT_SUPPORTED` |
 
-Atlas A2系列产品、Atlas A3系列产品上，布局非法与规模超限都返回 `ACL_SPARSE_STATUS_INVALID_VALUE`，阶段不匹配返回 `ACL_SPARSE_STATUS_NOT_INITIALIZED`。
+公共 `aclsparseCreateDnMat` 在创建期拒绝 rows 或 cols 大于 INT32_MAX 的输入，返回 `ACL_SPARSE_STATUS_INVALID_VALUE`；因此 `m > INT32_MAX` 或 `nrhs > INT32_MAX` 无法通过公共接口创建 SpSM 所需的合法 B/C 描述符，不属于上表的运行期规模超限。
+
+Atlas A2系列产品、Atlas A3系列产品上，布局非法与规模超限都返回 `ACL_SPARSE_STATUS_INVALID_VALUE`；未完成 Analysis 或计划被标记为未分析（`analyzed == false`）后调用 Solve/Update 返回 `ACL_SPARSE_STATUS_NOT_INITIALIZED`。成功销毁后，在未重新创建描述符的情况下直接再次调用 DestroyDescr 在两代平台上均返回 `ACL_SPARSE_STATUS_INVALID_VALUE`。
 
 
 ## 支持规格
@@ -316,7 +318,7 @@ Atlas A2系列产品、Atlas A3系列产品上，布局非法与规模超限都�
 - **零维输入**：Atlas A2系列产品、Atlas A3系列产品接受 m（matA.rows）或 nrhs（matC.cols）为 0，仍须完成有效描述符、alpha、workspace 与阶段校验；m=0 时 nnz 须为 0，Solve 不提交数值计算。Ascend 950PR&950DT系列产品拒绝零维输入。
 - **leading dimension 约束**：matB/matC 的 leading dimension（ldb/ldc）须满足布局约束——行主序（`ACL_SPARSE_ORDER_ROW`）`ld >= cols`，列主序（`ACL_SPARSE_ORDER_COL`）`ld >= rows`，否则返回 `ACL_SPARSE_STATUS_INVALID_VALUE`。
 - **奇异矩阵检测**：diagType=NON_UNIT 时检查缺失或合计为零的对角线，Atlas A2系列产品、Atlas A3系列产品返回 `ACL_SPARSE_STATUS_INVALID_VALUE`，Ascend 950PR&950DT系列产品返回 `ACL_SPARSE_STATUS_NOT_SUPPORTED`。UNIT 使用隐式对角线 1。
-- **矩阵规模与布局上限**：见支持规格。布局非法（ld 不满足约束或字节跨度超出 INT64_MAX 可表示范围）在所有平台返回 `ACL_SPARSE_STATUS_INVALID_VALUE`。在其他参数有效时，Ascend 950PR&950DT系列产品对 `m ≥ INT32_MAX`、`nrhs > INT32_MAX` 或 `nnz + base > INT32_MAX` 返回 `ACL_SPARSE_STATUS_NOT_SUPPORTED`；Atlas A2系列产品、Atlas A3系列产品对尺寸超限返回 `ACL_SPARSE_STATUS_INVALID_VALUE`。
+- **矩阵规模与布局上限**：见支持规格。布局非法（ld 不满足约束或字节跨度超出 INT64_MAX 可表示范围）在所有平台返回 `ACL_SPARSE_STATUS_INVALID_VALUE`。公共 `aclsparseCreateDnMat` 在创建期对 rows 或 cols 大于 INT32_MAX 的输入返回 `ACL_SPARSE_STATUS_INVALID_VALUE`，因此无法创建 `m > INT32_MAX` 或 `nrhs > INT32_MAX` 所需的合法 B/C 描述符。使用合法公共矩阵描述符且其他参数有效时，Ascend 950PR&950DT系列产品对 `m == INT32_MAX` 或 `nnz + base > INT32_MAX` 返回 `ACL_SPARSE_STATUS_NOT_SUPPORTED`；Atlas A2系列产品、Atlas A3系列产品对 `nnz + base > INT32_MAX` 返回 `ACL_SPARSE_STATUS_INVALID_VALUE`。
 - **阶段一致性**：同一计划绑定 handle、device、stream、pointer mode、三个矩阵描述符身份、A 的数组地址和结构属性；Ascend 950PR&950DT系列产品还绑定 alpha 地址。修改绑定项后须重新查询 workspace 并 Analysis；Atlas A2系列产品、Atlas A3系列产品的 BufferSize 仅查询大小，Analysis 绑定计划。
 - **空 values**：公共 CreateDnMat 要求非空 values。BufferSize/Analysis 不读取 B/C 数值；可在描述符创建后通过公共 setter 暂时置空，并在首次非零维 Solve 前恢复有效地址。Atlas A2系列产品、Atlas A3系列产品已绑定的非空 B/C 地址不可替换，须重新 Analysis。
 - **buffer 生命周期**：Atlas A2系列产品、Atlas A3系列产品要求显式传入非空 external buffer；Ascend 950PR&950DT系列产品在参数为空时使用 handle 当前 workspace。workspace 须为当前设备上 64 字节对齐的内存，容量不少于 BufferSize 返回值，并与 A/B/C、Device alpha、Update 输入互不重叠，直到 stream 完成为止。
