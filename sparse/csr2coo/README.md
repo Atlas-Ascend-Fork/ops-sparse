@@ -79,7 +79,7 @@ aclsparseStatus_t aclsparseXcsr2coo(
 - 当 m == 0 时，nnz 必须为 0，否则返回 `ACL_SPARSE_STATUS_INVALID_VALUE`。
 - 当 nnz == 0 时，不启动 Kernel，直接返回 `ACL_SPARSE_STATUS_SUCCESS`。此时 cooRowInd 可为 nullptr。
 - UB 资源不足时返回 `ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES`。
-- 内部错误（如 `GetUbSize` 返回 0、`GetAivCoreCount` 失败）时返回 `ACL_SPARSE_STATUS_INTERNAL_ERROR`。
+- 内部错误（如 `GetUbSize` 返回 0、`GetAivCoreCount` 失败）时返回 `ACL_SPARSE_STATUS_INTERNAL_ERROR`；kernel 下发失败时返回 `ACL_SPARSE_STATUS_EXECUTION_FAILED`。
 - Kernel launch 为异步操作，用户需在读取 cooRowInd 输出前调用 `aclrtSynchronizeStream` 同步。
 - 本算子完全在芯片片内缓存（UB）完成计算，无需 GM workspace，无 GetBufferSize 接口。
 - Legacy API 扁平参数，索引基址通过 `idxBase` 参数直接传入，不使用 `aclsparseMatDescr_t`。
