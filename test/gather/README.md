@@ -16,6 +16,11 @@ test/gather/
 ├── README.md
 ├── gather_golden.h
 ├── gather_param.h
+├── gather_stride_test.h
+├── arch22/
+│   ├── gather_npu_wrapper.h
+│   ├── gather_test.cpp
+│   └── gather_test.csv
 ├── arch35/
 │   ├── gather_npu_wrapper.h
 │   ├── gather_test.cpp
@@ -32,6 +37,8 @@ test/gather/
 source /usr/local/Ascend/cann/set_env.sh
 CMAKE_BUILD_TYPE=Release bash build.sh --ops=gather --soc=ascend950 --run
 ```
+
+Atlas A2/A3（arch22）测试使用同一入口，按实际平台将 `--soc` 取为 `ascend910b` 或 `ascend910_93`。
 
 参数化用例覆盖FP16、BF16、FP32、Complex64和既有FP64兼容路径，同时覆盖I32/I64及
 base 0/1。新增契约测试专项验证任务要求的四种dtype逐位一致、INF/NAN payload、输入只读、
