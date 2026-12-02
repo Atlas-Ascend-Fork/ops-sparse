@@ -939,18 +939,24 @@ protected:
         int nnz = static_cast<int>(csr0.nnz);
 
         // Force stream idle before timing window.
-        aclrtSynchronizeStream(stream_);
+        if (aclrtSynchronizeStream(stream_) != ACL_SUCCESS) {
+            return -1.0;
+        }
         auto t0 = std::chrono::high_resolution_clock::now();
         auto res = Csr2GebsrNpu(handle, stream_,
             csr0.rowOffsets, csr0.colIndices, csr0.values,
             pc.m, pc.n, nnz, pc.rbd, pc.cbd,
             ACL_SPARSE_DIRECTION_ROW, 0, 0, pc.dtype, false);
-        aclrtSynchronizeStream(stream_);
+        if (aclrtSynchronizeStream(stream_) != ACL_SUCCESS) {
+            return -1.0;
+        }
         auto t1 = std::chrono::high_resolution_clock::now();
 
         nnzOut = nnz;
         nnzbOut = res.nnzb;
-        if (res.convertRet != ACL_SPARSE_STATUS_SUCCESS) {
+        if (res.bufferSizeRet != ACL_SPARSE_STATUS_SUCCESS ||
+            res.nnzRet != ACL_SPARSE_STATUS_SUCCESS ||
+            res.convertRet != ACL_SPARSE_STATUS_SUCCESS) {
             return -1.0;
         }
         return std::chrono::duration<double, std::micro>(t1 - t0).count();
@@ -972,7 +978,14 @@ protected:
 
     void MeasureAndEmit(const PerfCase& pc, int kWarmup, int kMeasure,
                         std::ostringstream& json, size_t& emitted) {
-        for (int i = 0; i < kWarmup; i++) { int a, b; RunOnce(pc, a, b); }
+        for (int i = 0; i < kWarmup; i++) {
+            int nnz = 0;
+            int nnzb = 0;
+            if (RunOnce(pc, nnz, nnzb) < 0.0) {
+                ADD_FAILURE() << "perf warmup failed: " << pc.label;
+                return;
+            }
+        }
         int nnz = 0, nnzb = 0;
         std::vector<double> samples;
         double sum = 0.0, mn = 1e18, mx = 0.0;
