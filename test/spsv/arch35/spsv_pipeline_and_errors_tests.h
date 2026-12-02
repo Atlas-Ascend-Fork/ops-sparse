@@ -301,7 +301,7 @@ TEST_F(SpSVExceptionTest, L2_singular_matrix) {
         vecX.cget(), vecY.get(), ACL_FLOAT,
         ACL_SPARSE_SPSV_ALG_DEFAULT, spsvDescr.get());
     EXPECT_EQ(ret, ACL_SPARSE_STATUS_SUCCESS);
-    aclrtSynchronizeStream(env_->stream());
+    ASSERT_EQ(aclrtSynchronizeStream(env_->stream()), ACL_SUCCESS);
     std::vector<float> yOut(m);
     dY.copyToHost(yOut.data(), m * sizeof(float));
     bool hasInfNan = false;
