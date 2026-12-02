@@ -61,6 +61,19 @@ aclsparseStatus_t aclsparseSnnz(aclsparseHandle_t handle, aclsparseDirection_t d
 - nnzTotalDevHostPtr 不可为 nullptr
 - 当 m = 0 或 n = 0 时，函数直接返回成功，nnzTotal 置 0，nnzPerRowColumn 不写入
 
+#### 返回值 / 错误码
+
+| 返回值 | 场景 |
+|--------|------|
+| `ACL_SPARSE_STATUS_SUCCESS` | 成功 |
+| `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR` | handle 为 nullptr |
+| `ACL_SPARSE_STATUS_INVALID_VALUE` | 参数不满足上述约束 |
+| `ACL_SPARSE_STATUS_MATRIX_TYPE_NOT_SUPPORTED` | descrA 的矩阵类型不是 GENERAL |
+| `ACL_SPARSE_STATUS_INTERNAL_ERROR` | 获取 AIV 核数失败或结果为 0 |
+| `ACL_SPARSE_STATUS_EXECUTION_FAILED` | HOST 指针模式下有效工作区不足 sizeof(int32_t)；计数清零 `aclrtMemsetAsync` 失败；kernel 入队失败；总非零元数 D2H `aclrtMemcpyAsync` 入队失败 |
+
+接口异步返回，调用方通过流同步检查设备异步执行结果。
+
 #### 调用示例
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../docs/zh/develop/compile_and_run_example.md)。
