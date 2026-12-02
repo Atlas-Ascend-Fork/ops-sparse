@@ -152,7 +152,11 @@ inline Csr2CscNpuResult Csr2CscNpu(
     // nnz == 0 时 cscVal 不会被读取（CopyCsr2CscResultToHost 跳过），无需 fill。
     if (copyValues == ACL_SPARSE_ACTION_SYMBOLIC && nnz > 0) {
         std::vector<uint8_t> magic(valBytes, 0xDE);
-        aclrtMemcpy(dCscVal.get(), valBytes, magic.data(), valBytes, ACL_MEMCPY_HOST_TO_DEVICE);
+        if (aclrtMemcpy(dCscVal.get(), valBytes, magic.data(), valBytes, ACL_MEMCPY_HOST_TO_DEVICE) != ACL_SUCCESS) {
+            std::cerr << "[NPU] aclrtMemcpy failed for symbolic magic fill" << std::endl;
+            result.computeRet = ACL_SPARSE_STATUS_EXECUTION_FAILED;
+            return result;
+        }
     }
 
     auto st = RunCsr2CscOnDevice(handle, m, n, nnz,
