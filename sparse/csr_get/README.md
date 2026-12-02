@@ -145,6 +145,7 @@ aclsparseStatus_t aclsparseCsrGet(aclsparseSpMatDescr_t spMatDescr, int64_t *row
 - 对非 CSR 格式的描述符（COO / CSC / BELL / SLICED_ELL 等）返回 `ACL_SPARSE_STATUS_MATRIX_TYPE_NOT_SUPPORTED`
 - 任一 OUT 指针可为 nullptr，此时仅返回请求的字段（对应字段不回写），与 `aclsparseSpMatGetSize` / `aclsparseSpVecGet` / `aclsparseCooGet` 措辞一致
 - csrRowOffsetsType 与 csrColIndType 为两个独立输出，分别读回 Create 时传入的 csrRowOffsetsType 与 csrColIndType（四种 32I/64I 组合均可正确读回）
+- 失败路径不修改任何输出参数：空句柄或签名不匹配返回 `ACL_SPARSE_STATUS_INVALID_VALUE`，非 CSR 格式返回 `ACL_SPARSE_STATUS_MATRIX_TYPE_NOT_SUPPORTED`，两者都在任何字段回写之前返回；调用方失败后可安全复用输出缓冲区。`aclsparseConstCsrGet` 与 `aclsparseCscGet` 共用同一读取实现，契约相同。
 - aclsparseCsrGet 为纯 host 操作，不启动 NPU kernel，不涉及 stream 同步
 
 ---

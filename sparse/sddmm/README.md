@@ -136,7 +136,7 @@ aclsparseStatus_t aclsparseSDDMMBufferSize(
 | matY | 输入 | aclsparseConstDnMatDescr_t | 稠密矩阵 Y 的描述符：`opY=NON_TRANSPOSE` 时为 k×n，`opY=TRANSPOSE` 时为 n×k，Host 内存 |
 | beta | 输入 | const void* | 标量 beta 指针，类型须与 computeType 匹配。内存位置由 `aclsparseSetPointerMode` 控制，Host/Device 内存 |
 | matC | 输入/输出 | aclsparseSpMatDescr_t | 稀疏矩阵 C 的 mutable CSR/BSR 描述符，pattern 只读、values 原地更新，Host 内存 |
-| computeType | 输入 | aclDataType | 累加及 alpha/beta 类型；arch35 支持 `ACL_FLOAT` 或 `ACL_COMPLEX64`，Host 内存 |
+| computeType | 输入 | aclDataType | 累加及 alpha/beta 类型；arch35 仅支持 `ACL_FLOAT` 或 `ACL_COMPLEX64`，传 `ACL_FLOAT16` 等其他类型返回 `ACL_SPARSE_STATUS_NOT_SUPPORTED`（matC values 可为 FP16/BF16，组合见下表），Host 内存 |
 | alg | 输入 | aclsparseSDDMMAlg_t | 算法类型，仅支持 `ACL_SPARSE_SDDMM_ALG_DEFAULT`，Host 内存 |
 | size | 输出 | size_t* | 输出所需 workspace 大小（字节），Host 内存 |
 
@@ -149,9 +149,9 @@ aclsparseStatus_t aclsparseSDDMMBufferSize(
 - arch35 CSR 的 row offsets、column indices、values 元素 stride 均须为 1；非连续 CSR 返回 `ACL_SPARSE_STATUS_NOT_SUPPORTED`
 - index base 支持 `ACL_SPARSE_INDEX_BASE_ZERO` 和 `ACL_SPARSE_INDEX_BASE_ONE`
 - BSR 块高与块宽必须相等，支持 2/4/8/16/32/64/128；块内布局支持 ROW/COL
-- opX 支持 `ACL_SPARSE_OP_NON_TRANSPOSE` 或 `ACL_SPARSE_OP_TRANSPOSE`，不支持共轭转置
-- opY 支持 `ACL_SPARSE_OP_NON_TRANSPOSE` 或 `ACL_SPARSE_OP_TRANSPOSE`，不支持共轭转置
-- arch35 数据类型组合见下表；X 与 Y 的类型必须相同
+- opX 支持 `ACL_SPARSE_OP_NON_TRANSPOSE` 或 `ACL_SPARSE_OP_TRANSPOSE`，不支持共轭转置；传入共轭转置返回 `ACL_SPARSE_STATUS_NOT_SUPPORTED`
+- opY 支持 `ACL_SPARSE_OP_NON_TRANSPOSE` 或 `ACL_SPARSE_OP_TRANSPOSE`，不支持共轭转置；传入共轭转置返回 `ACL_SPARSE_STATUS_NOT_SUPPORTED`
+- arch35 数据类型组合见下表；X 与 Y 的类型必须相同，不在表中的组合返回 `ACL_SPARSE_STATUS_NOT_SUPPORTED`
 
 | matC 格式 | X/Y | C values | computeType |
 |-----------|-----|----------|-------------|
@@ -166,7 +166,16 @@ aclsparseStatus_t aclsparseSDDMMBufferSize(
 - 维度须满足 `op(X).shape=[m,k]`、`op(Y).shape=[k,n]`、`C.shape=[m,n]`。
   因此，`opX=NON_TRANSPOSE` 时 X 为 m×k，`opX=TRANSPOSE` 时 X 为 k×m；
   `opY=NON_TRANSPOSE` 时 Y 为 k×n，`opY=TRANSPOSE` 时 Y 为 n×k。
-- m、n、k 以及 CSR nnz/BSR blockNnz 的 I32 编码结果不得超过 `INT32_MAX`
+- 规模上限及返回码按描述符类型、平台与校验阶段区分：
+  - 描述符创建阶段：`aclsparseCreateDnMat` 对 `rows/cols > INT32_MAX` 返回 `ACL_SPARSE_STATUS_INVALID_VALUE`；`aclsparseCreateBsr` 对 `blockRows > INT32_MAX - 1`、`blockCols > INT32_MAX` 或 `blockNnz > INT32_MAX - indexBase` 返回该码。`aclsparseCreateCsr` 创建阶段不校验这些 I32 上限。
+  - SDDMM 三阶段（BufferSize / Preprocess / Execute）共用的 Host 入参校验按下表处理 CSR 超限；表中每项均假定其他参数有效。
+
+| 平台 | CSR 上限 | 超限返回码 |
+|------|----------|------------|
+| Atlas A2系列产品、Atlas A3系列产品（arch22） | `rows ≤ INT32_MAX - 1`、`cols ≤ INT32_MAX`、`nnz ≤ INT32_MAX - 1` | `ACL_SPARSE_STATUS_INVALID_VALUE` |
+| Ascend 950PR&950DT系列产品（arch35） | `rows/cols ≤ INT32_MAX`、`nnz ≤ INT32_MAX - indexBase` | `ACL_SPARSE_STATUS_NOT_SUPPORTED` |
+
+- X/Y 的维度（含 k）、leading dimension 和字节跨度还须通过各平台的稠密描述符校验。通过公开创建接口传入超出 I32 范围的 X/Y 维度时，首先在描述符创建阶段返回 `ACL_SPARSE_STATUS_INVALID_VALUE`。
 - arch35 支持动态 shape、空行和零 nnz；m 或 n 为 0 时 pattern 必须为空，三阶段均成功返回；k 为 0 时输出为 beta * C（beta 为 0 时不读取旧 values）。arch22 对 X/Y/C 任一维度为 0 的输入返回 `ACL_SPARSE_STATUS_INVALID_VALUE`
 - workspace 要求 64 字节对齐。m 或 n 为 0 时为 0 字节；m、n 均大于 0（包括 k 为 0）时，常规路径为 64 字节 pattern 校验区。满足连续 ROW/ROW、opX/opY=N、CSR FP32/FP16 或单 batch BSR b8/K128 等复用条件时，BufferSize 还会返回转置打包 Y 所需的动态 scratch。packed-Y 预留大小包含前缀与对齐后不超过 64 MiB；CSR packed-Y 与 CSR Cube scratch 的执行分支互斥，共享同一个私有 offset。仅当 CSR Cube 需要比 generic 路径更多空间时，BufferSize 才在 handle stream 上检查实际 Device pattern 和首列对齐：命中时预留二者最大值，回退时只返回 generic 容量。该检查使用运行时获取的 AIV 核数并行判定，每个活跃核独占 64 字节临时结果槽，总大小为 `64 × min(AIV 核数, m)` 字节；一次同步读回后合并结果，不占用其他算子的 workspace，也不替代后续 Preprocess 的完整 pattern 校验。实数 BSR Cube 与 complex64 split-real Cube 使用各自的有界私有布局。所有区域按 64 字节向上对齐；实数 BSR Cube 与 CSR Cube 私有区上限仍为 64 MiB，complex64 BSR 路径的私有区上限为 128 MiB 减 64 字节，并额外约束包含校验前缀与对齐的公共 workspace 总量不超过 128 MiB
 - complex64 BSR Cube 在 Host 查询平台 L0A/L0B 字节容量，并核对当前 tile（包括 B16/K128 分组路径）的空间需求。容量不足或无法取得有效容量时使用通用路径；该检查在 BufferSize、Preprocess、Execute 的共享规划中执行，首次查询回退时不预留 Cube 私有区。
@@ -196,8 +205,8 @@ aclsparseStatus_t aclsparseSDDMMBufferSize(
 |------|------|------|
 | CSR | ✅ | I32 index，base 0/1 |
 | BSR | ✅ | 方块 BSR，ROW/COL 块内布局及 strided batch；Atlas A2系列产品、Atlas A3系列产品约束见 arch22 说明 |
-| COO | ❌ | 不支持 |
-| CSC | ❌ | 不支持 |
+| COO | ❌ | 不支持；arch35 返回 `ACL_SPARSE_STATUS_MATRIX_TYPE_NOT_SUPPORTED`，Atlas A2/A3 返回 `ACL_SPARSE_STATUS_NOT_SUPPORTED` |
+| CSC | ❌ | 不支持；arch35 返回 `ACL_SPARSE_STATUS_MATRIX_TYPE_NOT_SUPPORTED`，Atlas A2/A3 返回 `ACL_SPARSE_STATUS_NOT_SUPPORTED` |
 
 ---
 
@@ -237,7 +246,7 @@ aclsparseStatus_t aclsparseSDDMMPreprocess(
 
 #### 约束说明
 
-- 同 aclsparseSDDMMBufferSize 的约束
+- 同 aclsparseSDDMMBufferSize 的约束（含不支持组合与超限的返回码，各返回码所属阶段见上）
 - BufferSize 非零时，buffer 不可为 nullptr，且需按查询结果分配并满足 64 字节对齐
 - 预处理在调用 stream 上校验 CSR/BSR offsets 的端点与单调性以及 column indices 范围，并缓存用于路径选择的 pattern flags 和首列信息
 - prepared state 属于 matC 描述符，完整 key 包含 pattern 指针、结构代际、shape、base、块/布局、batch、X/Y 元数据、算法和 workspace
@@ -250,8 +259,8 @@ aclsparseStatus_t aclsparseSDDMMPreprocess(
 |------|------|------|
 | CSR | ✅ | I32 index，base 0/1 |
 | BSR | ✅（Ascend 950PR&950DT系列产品） | 方块 BSR，ROW/COL 块内布局及 strided batch |
-| COO | ❌ | 不支持 |
-| CSC | ❌ | 不支持 |
+| COO | ❌ | 不支持；arch35 返回 `ACL_SPARSE_STATUS_MATRIX_TYPE_NOT_SUPPORTED`，Atlas A2/A3 返回 `ACL_SPARSE_STATUS_NOT_SUPPORTED` |
+| CSC | ❌ | 不支持；arch35 返回 `ACL_SPARSE_STATUS_MATRIX_TYPE_NOT_SUPPORTED`，Atlas A2/A3 返回 `ACL_SPARSE_STATUS_NOT_SUPPORTED` |
 
 ---
 
@@ -303,8 +312,8 @@ aclsparseStatus_t aclsparseSDDMM(
 |------|------|------|
 | CSR | ✅ | I32 index，base 0/1 |
 | BSR | ✅（Ascend 950PR&950DT系列产品） | 方块 BSR，ROW/COL 块内布局及 strided batch |
-| COO | ❌ | 不支持 |
-| CSC | ❌ | 不支持 |
+| COO | ❌ | 不支持；arch35 返回 `ACL_SPARSE_STATUS_MATRIX_TYPE_NOT_SUPPORTED`，Atlas A2/A3 返回 `ACL_SPARSE_STATUS_NOT_SUPPORTED` |
+| CSC | ❌ | 不支持；arch35 返回 `ACL_SPARSE_STATUS_MATRIX_TYPE_NOT_SUPPORTED`，Atlas A2/A3 返回 `ACL_SPARSE_STATUS_NOT_SUPPORTED` |
 
 ### 调用示例
 
