@@ -282,9 +282,9 @@
     endif()
 
     include_directories(
+        ${OPS_SPARSE_PATH}/include
         ${ASCEND_PATH}/include
         ${ASCEND_PATH}/include/aclnn
-        ${OPS_SPARSE_PATH}/include
     )
 
     target_link_libraries(opapi_test PRIVATE
