@@ -97,6 +97,14 @@
 | [aclsparseConstDnMatGetValues](../../include/cann_ops_sparse.h) | 获取只读(const)稠密矩阵描述符的 values 指针 |
 | [aclsparseCreateMatDescr](../../include/cann_ops_sparse.h) | 创建 Legacy MatDescr（旧版矩阵属性描述符） |
 | [aclsparseDestroyMatDescr](../../include/cann_ops_sparse.h) | 销毁 Legacy MatDescr |
+| [aclsparseSetMatType](../../include/cann_ops_sparse.h) | 设置 Legacy MatDescr 的矩阵类型 |
+| [aclsparseGetMatType](../../include/cann_ops_sparse.h) | 获取 Legacy MatDescr 的矩阵类型 |
+| [aclsparseSetMatFillMode](../../include/cann_ops_sparse.h) | 设置 Legacy MatDescr 的 fill mode |
+| [aclsparseGetMatFillMode](../../include/cann_ops_sparse.h) | 获取 Legacy MatDescr 的 fill mode |
+| [aclsparseSetMatDiagType](../../include/cann_ops_sparse.h) | 设置 Legacy MatDescr 的 diag type |
+| [aclsparseGetMatDiagType](../../include/cann_ops_sparse.h) | 获取 Legacy MatDescr 的 diag type |
+| [aclsparseSetMatIndexBase](../../include/cann_ops_sparse.h) | 设置 Legacy MatDescr 的索引基址 |
+| [aclsparseGetMatIndexBase](../../include/cann_ops_sparse.h) | 获取 Legacy MatDescr 的索引基址 |
 | [aclsparseSpMatGetAttribute](../../include/cann_ops_sparse.h) | 获取稀疏矩阵描述符的 fill mode / diag type 属性 |
 | [aclsparseSpMatSetAttribute](../../include/cann_ops_sparse.h) | 设置稀疏矩阵描述符的 fill mode / diag type 属性 |
 
