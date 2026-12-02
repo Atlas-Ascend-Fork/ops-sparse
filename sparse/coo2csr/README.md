@@ -61,6 +61,7 @@ aclsparseStatus_t aclsparseXcoo2csr(aclsparseHandle_t handle, const int *cooRowI
 - 调用方须保证 cooRowInd 中每个元素取值在 `[idxBase, m + idxBase - 1]` 范围内。越界值被跳过（不计入 rowCount），导致对应行计数偏少，csrRowPtr 值偏小
 - nnz > 0 时算子需从 handle workspace 分配临时空间：`m × 4` 字节（行计数数组）+ `aivCoreNum × 4` 字节（多核前缀和块间归约数组，aivCoreNum 为 AI Core 数）。nnz == 0 时不要求 workspace，走快速路径。handle 默认 workspace 为 4 MiB；仅当 `m + aivCoreNum ≤ 1048576` 时，默认 workspace 才足以容纳上述临时空间。当 workspace 不足以同时容纳行计数数组与块间归约数组时，返回 `ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES`。当 `m + aivCoreNum > 1048576` 时，调用方须先调用 `aclsparseSetWorkspace` 提供不少于 `(m + aivCoreNum) × 4` 字节的 Device 内存，否则返回 `ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES`
 - nnz > 0 时，handle 无 workspace（workspace 为 nullptr）时返回 `ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES`。nnz == 0 时不检查 workspace
+- 平台能力查询失败返回 `ACL_SPARSE_STATUS_INTERNAL_ERROR`；Device 初始化/清零或 kernel 下发失败返回 `ACL_SPARSE_STATUS_EXECUTION_FAILED`
 - 边界行为：
   - m = 0：`csrRowPtr[0] = idxBase`，返回 `ACL_SPARSE_STATUS_SUCCESS`
   - nnz = 0, idxBase = 0：`csrRowPtr[0..m]` 全部清零（值为0），返回 `ACL_SPARSE_STATUS_SUCCESS`
