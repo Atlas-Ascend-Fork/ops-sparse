@@ -55,9 +55,11 @@ class StagedPathsTest(unittest.TestCase):
         return path
 
     def scan(self, *args):
+        summary = self.repo / "oat_reports/result.txt"
+        if summary.exists():
+            summary.unlink()
         result = subprocess.run([sys.executable, str(HELPER), *args], cwd=str(self.repo),
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        summary = self.repo / "oat_reports/result.txt"
         return result, summary.read_text(encoding="utf-8") if summary.exists() else ""
 
     def test_bad_paths_are_scanned(self):
@@ -111,6 +113,30 @@ class StagedPathsTest(unittest.TestCase):
         timestamp = next(line[len("Scan Time: "):] for line in summary.splitlines()
                          if line.startswith("Scan Time: "))
         self.assertIsNotNone(datetime.fromisoformat(timestamp).utcoffset())
+
+    def test_partial_staging_checks_index_contents(self):
+        name = "host tests/partial.cpp"
+        for staged_compliant in (False, True):
+            with self.subTest(staged_compliant=staged_compliant):
+                staged = self.add_file(name, compliant=staged_compliant).read_bytes()
+                working = self.add_file(name, compliant=not staged_compliant, stage=False).read_bytes()
+                result, summary = self.scan()
+                self.assertEqual(result.returncode, 0 if staged_compliant else 1,
+                                 result.stdout + result.stderr)
+                self.assertIn("Files Checked: 1", summary)
+                self.assertEqual((self.repo / name).read_bytes(), working)
+                self.assertEqual(self.git("show", ":" + name).stdout, staged)
+                explicit, explicit_summary = self.scan(name)
+                self.assertEqual(explicit.returncode, 1 if staged_compliant else 0,
+                                 explicit.stdout + explicit.stderr)
+                self.assertIn("Files Checked: 1", explicit_summary)
+
+    def test_staged_file_removed_from_worktree_is_checked(self):
+        self.add_file("removed.cpp").unlink()
+        result, summary = self.scan()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("Files Checked: 1", summary)
+        self.assertIn("License Header Invalid Total Count: 1", summary)
 
     def test_empty_index(self):
         result, summary = self.scan()
@@ -195,6 +221,25 @@ class RenamedPathsTest(unittest.TestCase):
                     self.assertTrue(status.startswith(b"R100\t"), status)
                     self.assertEqual(helper.collect_files(root, []),
                                      [str(root / "renamed source.cpp")])
+
+    def test_snapshot_retains_renamed_index_content(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "repo"
+            snapshot = Path(directory) / "snapshot"
+            root.mkdir()
+            subprocess.run([helper.git_executable(), "init", "-q", str(root)], check=True)
+            original = root / "original.cpp"
+            original.write_bytes(b"staged original\n")
+            subprocess.run([helper.git_executable(), "add", "."], cwd=root, check=True)
+            subprocess.run([helper.git_executable(), "-c", "user.name=OAT Test",
+                            "-c", "user.email=oat@example.invalid", "commit", "-qm", "base"], cwd=root, check=True)
+            name = "nested/renamed source.cpp"
+            (root / "nested").mkdir()
+            subprocess.run([helper.git_executable(), "mv", "original.cpp", name], cwd=root, check=True)
+            (root / name).write_bytes(b"working changes\n")
+            self.assertEqual(helper.collect_files(root, [], snapshot), [str(snapshot / name)])
+            self.assertEqual((snapshot / name).read_bytes(), b"staged original\n")
+            self.assertEqual((root / name).read_bytes(), b"working changes\n")
 
 
 class GitFailureTest(unittest.TestCase):

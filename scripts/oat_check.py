@@ -18,6 +18,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 
 BLOCKING_HEADERS = ("Invalid File Type Total Count:", "License Header Invalid Total Count:")
@@ -57,22 +58,34 @@ def repository_root(explicit_files):
     return Path(os.fsdecode(result.stdout.rstrip(b"\r\n")))
 
 
-def collect_files(root, arguments):
+def staged_entries(root):
+    result = subprocess.run(
+        [git_executable(), "diff", "--cached", "--no-renames", "--raw", "--no-abbrev", "-z", "--diff-filter=ACM"],
+        cwd=str(root), stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+    records = result.stdout.split(b"\0")
+    return [(os.fsdecode(records[index + 1]), records[index].split()[3].decode("ascii"))
+            for index in range(0, len(records) - 1, 2)]
+
+
+def collect_files(root, arguments, snapshot=None):
     if arguments:
-        names = [os.path.abspath(name) for name in arguments]
+        entries = [(os.path.abspath(name), None) for name in arguments]
     else:
-        result = subprocess.run(
-            [git_executable(), "diff", "--cached", "--no-renames", "--name-only", "-z", "--diff-filter=ACM"],
-            cwd=str(root), stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
-        names = [os.fsdecode(name) for name in result.stdout.split(b"\0") if name]
+        entries = staged_entries(root)
     files = []
-    for name in names:
+    for name, blob in entries:
         path = Path(name)
-        absolute = os.path.abspath(str(path if path.is_absolute() else root / path))
-        if not Path(absolute).is_file():
-            raise ValueError("Cannot scan selected file: " + repr(name))
+        base = snapshot if snapshot is not None and not arguments else root
+        absolute = os.path.abspath(str(path if path.is_absolute() else base / path))
         if "," in absolute:
             raise ValueError("OAT's comma-separated file interface cannot represent: " + repr(name))
+        if snapshot is not None and blob is not None:
+            content = subprocess.run([git_executable(), "cat-file", "blob", blob], cwd=str(root),
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+            Path(absolute).parent.mkdir(parents=True, exist_ok=True)
+            Path(absolute).write_bytes(content.stdout)
+        elif arguments and not Path(absolute).is_file():
+            raise ValueError("Cannot scan selected file: " + repr(name))
         if absolute not in files:
             files.append(absolute)
     return files
@@ -108,8 +121,9 @@ def report_sections(report):
     return counts, sections
 
 
-def run_check(root, files):
+def run_check(root, files, source_root=None):
     ensure_oat()
+    source_root = root if source_root is None else source_root
     directory = root / "oat_reports"
     directory.mkdir(exist_ok=True)
     report_file = directory / ("PlainReport_" + root.name + ".txt")
@@ -118,7 +132,7 @@ def run_check(root, files):
     for previous in (report_file, summary_file):
         if previous.exists():
             previous.unlink()
-    command = [sys.executable, "-m", "oat", "-mode", "s", "-s", str(root),
+    command = [sys.executable, "-m", "oat", "-mode", "s", "-s", str(source_root),
                "-r", str(directory), "-n", root.name, "-w", "1", "-f", ",".join(files)]
     config = root / "OAT.xml"
     if config.is_file():
@@ -130,7 +144,11 @@ def run_check(root, files):
         raise RuntimeError("OAT exited with code {}; see {}".format(result.returncode, directory / "scan.log"))
     if not report_file.is_file():
         raise RuntimeError("OAT did not produce its report; see " + str(directory / "scan.log"))
-    counts, sections = report_sections(report_file.read_text(encoding="utf-8-sig"))
+    report = report_file.read_text(encoding="utf-8-sig")
+    if source_root != root:
+        report = report.replace(str(source_root), str(root))
+        report_file.write_text(report, encoding="utf-8")
+    counts, sections = report_sections(report)
     output = ["OAT Scan Result Summary", "Scan Time: " + datetime.now(timezone.utc).isoformat(timespec="seconds"),
               "Project: " + root.name, "Files Checked: " + str(len(files))]
     for marker in BLOCKING_HEADERS:
@@ -145,11 +163,16 @@ def run_check(root, files):
 def main(arguments):
     try:
         root = repository_root(bool(arguments))
-        files = collect_files(root, arguments)
-        if not files:
-            LOGGER.info("No staged files to check. Skipping.")
-            return 0
-        return run_check(root, files)
+        if arguments:
+            return run_check(root, collect_files(root, arguments))
+        with tempfile.TemporaryDirectory(prefix="ops-sparse-oat-") as temporary:
+            source_root = Path(temporary) / root.name
+            source_root.mkdir()
+            files = collect_files(root, [], source_root)
+            if not files:
+                LOGGER.info("No staged files to check. Skipping.")
+                return 0
+            return run_check(root, files, source_root)
     except (OSError, subprocess.CalledProcessError, ValueError, RuntimeError) as error:
         detail = str(error)
         if isinstance(error, subprocess.CalledProcessError) and error.stderr:
