@@ -122,9 +122,13 @@ struct MatmulParam : public SparseTestParamBase {
         biasEnabled        = parseInt(row, "bias_enabled");
         biasStride         = static_cast<int64_t>(parseInt(row, "bias_stride"));
         activationType     = parseInt(row, "activation_type");
-        reluUpperBound     = parseFloat(row, "relu_upper_bound");
+        if (!parseString(row, "relu_upper_bound").empty()) {
+            reluUpperBound = parseFloat(row, "relu_upper_bound");
+        }
         reluThreshold      = parseFloat(row, "relu_threshold");
-        geluScaling        = parseFloat(row, "gelu_scaling");
+        if (!parseString(row, "gelu_scaling").empty()) {
+            geluScaling = parseFloat(row, "gelu_scaling");
+        }
         numBatches         = parseInt(row, "num_batches");
         batchStride        = static_cast<int64_t>(parseInt(row, "batch_stride"));
     }
@@ -144,12 +148,6 @@ struct MatmulParam : public SparseTestParamBase {
             range_high = 1.0f;
         }
         if (numBatches == 0) { numBatches = 1; }
-        if (reluUpperBound == 0.0f && activationType != 1) {
-            reluUpperBound = FLT_MAX;
-        }
-        if (geluScaling == 0.0f && activationType != 2 && activationType != 3) {
-            geluScaling = 1.0f;
-        }
     }
 
     void fillCustom(const csv_map& row) override {
