@@ -72,6 +72,7 @@ aclsparseStatus_t aclsparseSgtsv2Nopivot(
 - pBuffer 大小必须 ≥ `aclsparseSgtsv2Nopivot_bufferSizeExt` 返回值
 - dl[0] 必须在调用前置 0
 - du[m-1] 必须在调用前置 0
+- 空 `handle` 返回 `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR`；非法维度、指针或对齐返回 `ACL_SPARSE_STATUS_INVALID_VALUE`；AIV 核数获取失败返回 `ACL_SPARSE_STATUS_INTERNAL_ERROR`；kernel 下发失败返回 `ACL_SPARSE_STATUS_EXECUTION_FAILED`
 - Thomas 算法为**无 pivoting 的消元法**，仅对**对角占优**或**良态（well-conditioned）**的三对角矩阵数值稳定。算子不对奇异矩阵做任何保护：若前向消元或后向回代过程中任一主元为零或接近零，IEEE-754 除零将在输出中产生 Inf/NaN。**调用方必须保证输入的三对角矩阵良态，否则该 RHS 列的精度不可预期**。
 
 ### aclsparseSgtsv2Nopivot_bufferSizeExt
