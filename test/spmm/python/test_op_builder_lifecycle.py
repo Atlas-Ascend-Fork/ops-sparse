@@ -52,6 +52,11 @@ def fake_builder_environment(native_module):
         yield FakeBuilder, cpp_extension.load
 
 
+def wrapper_source_or_library_exists(name):
+    path = Path(name)
+    return path.name == "fake.cpp" or path.exists()
+
+
 def run_exit_order_child():
     import atexit
 
@@ -70,6 +75,73 @@ def run_exit_order_child():
 
 
 class OpBuilderLifecycleTest(unittest.TestCase):
+    def test_library_discovery_preserves_directory_priority(self):
+        for available, configured, expected in (
+                (("arch",), "", "arch"),
+                (("root", "arch"), "", "root"),
+                (("root", "arch"), "explicit", "root"),
+                (("arch",), "explicit", "arch"),
+                (("root", "arch", "explicit"), "explicit", "explicit")):
+            with self.subTest(available=available, configured=configured), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                directories = {"root": root / "lib64", "arch": root / "aarch64-linux" / "lib64",
+                               "explicit": root / "custom" / "lib64"}
+                for name in available:
+                    directory = directories.get(name)
+                    self.assertIsNotNone(directory)
+                    directory.mkdir(parents=True)
+                    (directory / "libops_sparse.so").touch()
+                with fake_builder_environment(types.SimpleNamespace()) as (builder, jit_load), \
+                        patch.dict(os.environ, {"ASCEND_HOME_PATH": tmp, "OPS_SPARSE_LIB_DIR":
+                                                str(directories.get(configured, ""))}), \
+                        patch("platform.machine", return_value="aarch64"), \
+                        patch("os.path.isfile", side_effect=wrapper_source_or_library_exists):
+                    builder("library-discovery").load()
+                jit_load.assert_called_once()
+                flags = jit_load.call_args.kwargs.get("extra_ldflags")
+                self.assertTrue(flags)
+                self.assertIn(str(directories.get(expected)), flags[0])
+
+    def test_missing_library_reports_the_search_scope(self):
+        for configured in (False, True):
+            with self.subTest(configured=configured), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                standard = root / "lib64"
+                architecture = root / "aarch64-linux" / "lib64"
+                explicit = root / "custom" / "lib64"
+                with fake_builder_environment(types.SimpleNamespace()) as (builder, jit_load), \
+                        patch.dict(os.environ, {"ASCEND_HOME_PATH": tmp, "OPS_SPARSE_LIB_DIR":
+                                                str(explicit) if configured else ""}), \
+                        patch("platform.machine", return_value="aarch64"), \
+                        patch("os.path.isfile", side_effect=wrapper_source_or_library_exists), \
+                        self.assertRaises(RuntimeError) as failure:
+                    builder("missing-library").load()
+                message = str(failure.exception)
+                self.assertEqual(str(explicit) in message, configured)
+                self.assertIn(str(standard), message)
+                self.assertIn(str(architecture), message)
+                self.assertLess(message.index(str(standard)), message.index(str(architecture)))
+                jit_load.assert_not_called()
+
+    def test_retry_reports_the_initialized_search_scope(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                fake_builder_environment(types.SimpleNamespace()) as (builder, jit_load), \
+                patch.dict(os.environ, {"ASCEND_HOME_PATH": tmp, "OPS_SPARSE_LIB_DIR": ""}), \
+                patch("platform.machine", return_value="aarch64"), \
+                patch("os.path.isfile", side_effect=lambda name: Path(name).name == "fake.cpp"):
+            instance = builder("retry-missing-library")
+            with self.assertRaises(RuntimeError) as first_failure:
+                instance.load()
+            with patch.dict(os.environ, {"OPS_SPARSE_LIB_DIR": "/changed/directory"}):
+                with self.assertRaises(RuntimeError) as fresh_failure:
+                    builder("fresh-missing-library").load()
+                with self.assertRaises(RuntimeError) as retry_failure:
+                    instance.load()
+            self.assertIn("/changed/directory", str(fresh_failure.exception))
+            self.assertEqual(str(retry_failure.exception), str(first_failure.exception))
+            self.assertNotIn("/changed/directory", str(retry_failure.exception))
+            jit_load.assert_not_called()
+
     def test_cached_module_registers_one_release_callback(self):
         release = Mock()
         native = types.SimpleNamespace(release_cached_handles=release)
@@ -131,7 +203,7 @@ def builder_linker_flags(directory):
     # Observe flags at the public load boundary; keep source/path discovery
     # and the production builder's flag construction active.
     with fake_builder_environment(types.SimpleNamespace()) as (builder, jit_load), \
-            patch.object(builder, "_get_ops_sparse_lib_dir", return_value=directory), \
+            patch.object(builder, "_get_ops_sparse_lib_dir", return_value=(directory, (directory,))), \
             patch.dict(os.environ, {"ASCEND_HOME_PATH": "/fake/cann"}):
         builder("link-path-probe").load()
         return jit_load.call_args.kwargs["extra_ldflags"]

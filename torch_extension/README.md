@@ -103,8 +103,10 @@ sparse×dense 选择 SpMM；dense×sparse 普通转置后复用 SpMM；sparse×s
 
 以 `spgemm` 算子构建的 wheel 包含其 Torch Extension 源码。首次 NPU 调用
 `torch.sparse.mm` 时会触发 JIT 编译并加载 NPU 实现。运行前须先构建包含 `spgemm`
-的 `libops_sparse.so`。若已通过 run 包安装到 `${ASCEND_HOME_PATH}/lib64`，无需额外
-配置；源码构建或安装到其他目录时，以 `OPS_SPARSE_LIB_DIR` 指向其所在目录。
+的 `libops_sparse.so`。库目录按 `OPS_SPARSE_LIB_DIR`、`${ASCEND_HOME_PATH}/lib64`、
+`${ASCEND_HOME_PATH}/<arch>-linux/lib64` 的顺序查找，`<arch>` 为运行主机架构。
+源码构建或安装到其他目录时，可用 `OPS_SPARSE_LIB_DIR` 优先指定库目录；该目录缺少
+`libops_sparse.so` 时会继续使用 CANN 目录中已安装的库，所有候选目录均无库时报错。
 
 具体接口语义、支持范围、约束和调用示例请参阅
 [SpGEMM 接口说明](cann_ops_sparse/docs/zh/spgemm.md)。

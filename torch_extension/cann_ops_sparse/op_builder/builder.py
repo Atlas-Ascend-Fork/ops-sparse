@@ -20,7 +20,7 @@ import shlex
 import threading
 from abc import ABC, abstractmethod
 from importlib.util import find_spec
-from typing import List
+from typing import List, Tuple
 
 from torch.utils.cpp_extension import load
 
@@ -119,7 +119,7 @@ class OpBuilder(ABC):
         self._torch_npu_path = next(iter(torch_npu_spec.submodule_search_locations))
         self._package_path = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         self._cann_path = self._get_cann_path()
-        self._ops_sparse_lib_dir = self._get_ops_sparse_lib_dir()
+        self._ops_sparse_lib_dir, self._ops_sparse_lib_candidates = self._get_ops_sparse_lib_dir()
         self._initialized = True
 
     def _get_cann_path(self) -> str:
@@ -129,12 +129,19 @@ class OpBuilder(ABC):
             return configured_path
         return os.path.dirname(os.path.dirname(self._torch_npu_path))
 
-    def _get_ops_sparse_lib_dir(self) -> str:
-        """Use an explicit development path, then the standard CANN install path."""
+    def _get_ops_sparse_lib_dir(self) -> Tuple[str, Tuple[str, ...]]:
+        """Prefer an explicit directory, then search the CANN library directories."""
         configured_path = os.environ.get("OPS_SPARSE_LIB_DIR", "")
-        if configured_path:
-            return configured_path
-        return os.path.join(self._cann_path, "lib64")
+        cann_directories = self._get_cann_library_dirs()
+        candidates = (configured_path,) + cann_directories if configured_path else cann_directories
+        for directory in candidates:
+            if os.path.isfile(os.path.join(directory, "libops_sparse.so")):
+                return directory, candidates
+        return candidates[0], candidates
+
+    def _get_cann_library_dirs(self):
+        arch_root = os.path.join(self._cann_path, "{}-linux".format(platform.machine()))
+        return (os.path.join(self._cann_path, "lib64"), os.path.join(arch_root, "lib64"))
 
     def _build_extension(self):
         sources = self._get_sources()
@@ -159,9 +166,9 @@ class OpBuilder(ABC):
         ops_sparse_library = os.path.join(self._ops_sparse_lib_dir, "libops_sparse.so")
         if not os.path.isfile(ops_sparse_library):
             raise RuntimeError(
-                "libops_sparse.so was not found in {}. Install the ops-sparse run package "
+                "libops_sparse.so was not found. Searched directories: {}. Install the ops-sparse run package "
                 "under ASCEND_HOME_PATH, or set OPS_SPARSE_LIB_DIR to its directory".format(
-                    self._ops_sparse_lib_dir
+                    ", ".join(self._ops_sparse_lib_candidates)
                 )
             )
         return sources
@@ -183,7 +190,7 @@ class OpBuilder(ABC):
         )
         self._append_existing_paths(
             library_dirs,
-            (os.path.join(self._cann_path, "lib64"), os.path.join(arch_root, "lib64")),
+            self._get_cann_library_dirs(),
         )
 
     def _append_torch_npu_paths(self, include_paths) -> None:
