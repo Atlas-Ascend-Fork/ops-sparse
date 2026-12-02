@@ -245,6 +245,19 @@ aclsparseStatus_t aclsparseScsrgeam2(
 - 调用前必须先调用 `aclsparseXcsrgeam2Nnz` 填充 `csrRowPtrC` 和获取 `nnzC`
 - 当 m = 0 或 n = 0 时，函数直接返回成功
 
+### 返回值 / 错误码
+
+| 返回值 | 适用接口与场景 |
+|--------|----------------|
+| `ACL_SPARSE_STATUS_SUCCESS` | 查询、非零元结构计算或数值计算成功 |
+| `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR` | 三个接口的 handle 为 nullptr |
+| `ACL_SPARSE_STATUS_INVALID_VALUE` | 参数不满足对应接口的约束 |
+| `ACL_SPARSE_STATUS_MATRIX_TYPE_NOT_SUPPORTED` | 三个接口中任一矩阵描述符 descrA、descrB 或 descrC 的矩阵类型不是 GENERAL |
+| `ACL_SPARSE_STATUS_INTERNAL_ERROR` | `aclsparseXcsrgeam2Nnz` 或 `aclsparseScsrgeam2` 获取 AIV 核数失败或结果为 0 |
+| `ACL_SPARSE_STATUS_EXECUTION_FAILED` | `aclsparseXcsrgeam2Nnz` 的 kernel 入队、空输出清零或 nnzC 回读失败；`aclsparseScsrgeam2` 的 kernel 入队失败 |
+
+`aclsparseScsrgeam2_bufferSizeExt` 仅查询工作区大小。数值计算接口异步返回，调用方通过流同步检查设备异步执行结果。
+
 ### 支持的稀疏格式
 
 | 格式 | 支持 | 说明 |
