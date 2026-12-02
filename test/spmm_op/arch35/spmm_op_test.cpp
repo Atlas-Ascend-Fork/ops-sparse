@@ -773,8 +773,8 @@ TEST_F(SpmmOpExceptionTest, Alg2InPlaceValueUpdate)
     // Execute v1
     st = aclsparseSpMMOp(
         handle_->get(), plan, &alpha_, &beta_, matB.cget(), matC.get());
-    EXPECT_EQ(st, ACL_SPARSE_STATUS_SUCCESS);
-    aclrtSynchronizeStream(stream_);
+    ASSERT_EQ(st, ACL_SPARSE_STATUS_SUCCESS);
+    ASSERT_EQ(aclrtSynchronizeStream(stream_), ACL_SUCCESS);
 
     // In-place update csrValues: multiply by -1.0
     if (nnz > 0) {
@@ -782,9 +782,9 @@ TEST_F(SpmmOpExceptionTest, Alg2InPlaceValueUpdate)
         for (int i = 0; i < nnz; i++) {
             newVals[static_cast<size_t>(i)] = static_cast<float>(csr.values[static_cast<size_t>(i)]) * -1.0f;
         }
-        aclrtMemcpy(dVals.get(), static_cast<size_t>(nnz) * sizeof(float),
+        ASSERT_EQ(aclrtMemcpy(dVals.get(), static_cast<size_t>(nnz) * sizeof(float),
                     newVals.data(), static_cast<size_t>(nnz) * sizeof(float),
-                    ACL_MEMCPY_HOST_TO_DEVICE);
+                    ACL_MEMCPY_HOST_TO_DEVICE), ACL_SUCCESS);
     }
 
     // Re-execute with same plan (ALG2: documented as unsupported)
@@ -792,7 +792,7 @@ TEST_F(SpmmOpExceptionTest, Alg2InPlaceValueUpdate)
         handle_->get(), plan, &alpha_, &beta_, matB.cget(), matC.get());
     // Documented: no runtime detection, execute returns SUCCESS
     EXPECT_EQ(st, ACL_SPARSE_STATUS_SUCCESS);
-    aclrtSynchronizeStream(stream_);
+    ASSERT_EQ(aclrtSynchronizeStream(stream_), ACL_SUCCESS);
     // Per test plan: do NOT verify v2 result correctness (behavior undefined)
 }
 
@@ -967,7 +967,7 @@ static void VerifyValueUpdateResult(
 // values_v2 = values_v1 * valueScaleFactor, copied to device via aclrtMemcpy.
 // golden_v2 recomputes SpmmGolden with FP16-quantized inputs if dtype=FP16.
 template <typename T>
-static void UpdateCsrValuesAndComputeGoldenV2(
+static aclError UpdateCsrValuesAndComputeGoldenV2(
     DeviceBuffer& dVals, int64_t nnz, float valueScaleFactor,
     const SpmmCsr& csr, int64_t m, int64_t n, int64_t k,
     const std::vector<double>& Bf64,
@@ -991,9 +991,12 @@ static void UpdateCsrValuesAndComputeGoldenV2(
                     Fp32ToFp16Bits(static_cast<float>(newValuesD[static_cast<size_t>(i)]));
             }
         }
-        aclrtMemcpy(dVals.get(), static_cast<size_t>(nnz) * sizeof(T),
+        const aclError copyStatus = aclrtMemcpy(dVals.get(), static_cast<size_t>(nnz) * sizeof(T),
                     newVals.data(), static_cast<size_t>(nnz) * sizeof(T),
                     ACL_MEMCPY_HOST_TO_DEVICE);
+        if (copyStatus != ACL_SUCCESS) {
+            return copyStatus;
+        }
     }
 
     // 5. Compute golden_v2 (recompute goldenB/goldenCinit for FP16 alignment)
@@ -1010,6 +1013,7 @@ static void UpdateCsrValuesAndComputeGoldenV2(
     }
     goldenV2 = SpmmGolden(m, n, k, goldenCsrV2, goldenB, goldenCinit, 1.0, 0.0,
         ACL_SPARSE_OP_NON_TRANSPOSE);
+    return ACL_SUCCESS;
 }
 
 // Orchestrator: run ALG1 value-update test for a given dtype
@@ -1058,20 +1062,21 @@ static void RunValueUpdateTest(
     auto st = aclsparseSpMMOp(
         handle.get(), plan, &alpha, &beta, matB.cget(), matC.get());
     ASSERT_EQ(st, ACL_SPARSE_STATUS_SUCCESS) << "execute v1 failed";
-    aclrtSynchronizeStream(stream);
+    ASSERT_EQ(aclrtSynchronizeStream(stream), ACL_SUCCESS);
     VerifyValueUpdateResult<T>(dC, cElemCount, goldenV1, dtype, caseName + "_v1");
 
     // 4. In-place update csrValues: values_v2 = values_v1 * factor
     // 5. Compute golden_v2 (recompute goldenB/goldenCinit for FP16 alignment)
     std::vector<double> goldenV2;
-    UpdateCsrValuesAndComputeGoldenV2<T>(dVals, nnz, valueScaleFactor,
-        csr, m, n, k, Bf64, CinitF64, dtype, goldenV2);
+    const aclError updateStatus = UpdateCsrValuesAndComputeGoldenV2<T>(
+        dVals, nnz, valueScaleFactor, csr, m, n, k, Bf64, CinitF64, dtype, goldenV2);
+    ASSERT_EQ(updateStatus, ACL_SUCCESS) << "csrValues update failed";
 
     // 6. Re-execute with same plan (ALG1 supports in-place value update) + verify
     st = aclsparseSpMMOp(
         handle.get(), plan, &alpha, &beta, matB.cget(), matC.get());
     ASSERT_EQ(st, ACL_SPARSE_STATUS_SUCCESS) << "execute v2 failed";
-    aclrtSynchronizeStream(stream);
+    ASSERT_EQ(aclrtSynchronizeStream(stream), ACL_SUCCESS);
     VerifyValueUpdateResult<T>(dC, cElemCount, goldenV2, dtype, caseName + "_v2");
 }
 
