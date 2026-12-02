@@ -72,14 +72,14 @@ bash build.sh --pkg --soc={soc_version}
 
 `--ops` 参数支持两种格式：
 
-1. **具体算子名**（如 `spmv`、`csrmv`）→ 直接编译该算子
-2. **家族名**（如 `spmv`）→ 自动展开为家族下所有有当前 SOC arch 实现的子算子
+1. **具体算子名**（如 `spmv`、`spsm`）→ 直接编译该算子
+2. **组目录名**（如 `sparseLt`）→ 自动展开为 `test/<组目录>/` 下所有含 `CMakeLists.txt` 的子算子（`sparseLt` → `matmulDescriptorInit,matmulPlanInit,matmulSearch`）
 
 ## 输出目录
 
 | 产物 | 路径 | 说明 |
 |------|------|------|
-| 动态库 | `build_out/lib64/libcann_ops_sparse.so` | 安装后的算子库 |
+| 动态库 | `build_out/lib64/libops_sparse.so` | 安装后的算子库 |
 | 头文件 | `build_out/include/cann_ops_sparse.h` | 安装后的公共头文件 |
 | 测试二进制 | `build/test/{op}/{op}_test` | 编译后的测试程序 |
 
