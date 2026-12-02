@@ -165,13 +165,13 @@ aclsparseIndexBase_t aclsparseGetMatIndexBase(aclsparseMatDescr_t descr);
 aclsparseStatus_t aclsparseSgtsv2(
     aclsparseHandle_t handle,       // 1. Handle
     int m,                          // 2. 矩阵行数
-    const float *dl,                // 3. 下对角线 (m-1 元素)
-    const float *d,                 // 4. 主对角线 (m 元素)
-    const float *du,                // 5. 上对角线 (m-1 元素)
-    float *x,                       // 6. 解向量 / 右端项 (m × nrhs)
-    int nrhs,                       // 7. 右端项个数（列数）
-    int ldx,                        // 8. 解向量 leading dimension（≥ m）
-    size_t *pBufferSizeInBytes      // 9. workspace 大小（输入输出）
+    int n,                          // 3. 右端项个数（列数）
+    const float *dl,                // 4. 下对角线 (m 元素，要求 dl[0] == 0)
+    const float *d,                 // 5. 主对角线 (m 元素)
+    const float *du,                // 6. 上对角线 (m 元素，要求 du[m - 1] == 0)
+    float *B,                       // 7. 解向量 / 右端项 (m × n)
+    int ldb,                        // 8. 解向量 leading dimension（≥ m）
+    void *pBuffer                   // 9. Device 侧 workspace 缓冲区指针
 );
 ```
 
@@ -187,10 +187,14 @@ aclsparseStatus_t aclsparseSgtsv2(
 
 Legacy 算子的 buffer 管理不如 Generic 的三阶段清晰，常见两种模式：
 
-**模式 A：内联 bufferSize 参数**
+**模式 A：独立 bufferSizeExt 查询 + pBuffer 执行**
 ```c
-aclsparseStatus_t aclsparseSgtsv2_bufferSize(handle, m, dl, d, du, x, nrhs, ldx, &bufferSize);
-aclsparseStatus_t aclsparseSgtsv2(handle, m, dl, d, du, x, nrhs, ldx, &bufferSize);
+size_t bufferSize = 0;
+void *pBuffer = NULL;
+aclsparseStatus_t status = aclsparseSgtsv2_bufferSizeExt(
+    handle, m, n, dl, d, du, B, ldb, &bufferSize);
+/* 按 bufferSize 分配 128 字节对齐的 Device 侧 pBuffer */
+status = aclsparseSgtsv2(handle, m, n, dl, d, du, B, ldb, pBuffer);
 ```
 bufferSize 作为独立函数返回，也可嵌入主函数参数。
 
