@@ -250,6 +250,20 @@ aclsparseStatus_t aclsparseCubeSpmm(
 | COO | ❌ | 原始 COO 输入需先经过预处理 |
 | CSR | ❌ | 不支持 |
 
+## Host 与预处理错误返回
+
+| 接口 | 返回值 | 场景 |
+|------|--------|------|
+| `aclsparseCubeSpmmPreprocess` | `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR` | COO 输入数据指针非空时，稀疏矩阵句柄 matA 为 nullptr |
+| `aclsparseCubeSpmmPreprocess` | `ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES` | COO 输入数据指针为空 |
+| `aclsparseCubeSpmmPreprocess` | `ACL_SPARSE_STATUS_EXECUTION_FAILED` | COO 输入数据 D2H 回读失败 |
+| `aclsparseCubeSpmmPreprocess` | `ACL_SPARSE_STATUS_INTERNAL_ERROR` | 构造 BCSR 时未找到列映射 |
+| `aclsparseCubeSpmmPreprocess` | `ACL_SPARSE_STATUS_ALLOC_FAILED` | 分配 BCSR 设备缓冲区或上传生成的 BCSR 数据失败 |
+| `aclsparseCubeSpmm` | `ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES` | 缺少预处理生成的 BCSR 缓冲区 |
+| `aclsparseCubeSpmm` | `ACL_SPARSE_STATUS_EXECUTION_FAILED` | 获取 stream 或同步 stream 失败 |
+
+上述预处理和执行阶段错误由对应接口返回，`aclsparseCubeSpmmGetBufferSize` 负责工作区查询。
+
 ## 调用示例
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../docs/zh/develop/compile_and_run_example.md)。
