@@ -192,7 +192,11 @@ function(ops_sparse_add_gtest_tests operator link_lib)
         endif()
     else()
         # 仅引入 GTest::gtest；main() 由 test/frame/test_main.cpp 提供（避免与 gtest_main 的 main() 符号冲突）
-        set(GTEST_LIBRARIES GTest::gtest)
+        if(TARGET GTest::gtest)
+            set(GTEST_LIBRARIES GTest::gtest)
+        else()
+            set(GTEST_LIBRARIES GTest::GTest)
+        endif()
         set(GTEST_INCLUDE_DIRS "")
     endif()
 
