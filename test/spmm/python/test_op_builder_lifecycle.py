@@ -91,9 +91,11 @@ class OpBuilderLifecycleTest(unittest.TestCase):
                     self.assertIsNotNone(directory)
                     directory.mkdir(parents=True)
                     (directory / "libops_sparse.so").touch()
+                configured_directory = directories.get(configured)
+                relative_directory = os.path.relpath(configured_directory) if configured_directory else ""
                 with fake_builder_environment(types.SimpleNamespace()) as (builder, jit_load), \
                         patch.dict(os.environ, {"ASCEND_HOME_PATH": tmp, "OPS_SPARSE_LIB_DIR":
-                                                str(directories.get(configured, ""))}), \
+                                                relative_directory}), \
                         patch("platform.machine", return_value="aarch64"), \
                         patch("os.path.isfile", side_effect=wrapper_source_or_library_exists):
                     builder("library-discovery").load()
@@ -101,6 +103,31 @@ class OpBuilderLifecycleTest(unittest.TestCase):
                 flags = jit_load.call_args.kwargs.get("extra_ldflags")
                 self.assertTrue(flags)
                 self.assertIn(str(directories.get(expected)), flags[0])
+
+    def test_relative_roots_preserve_symlink_parent_resolution(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "target" / "nested"
+            target.mkdir(parents=True)
+            sdk = root / "target" / "sdk"
+            (sdk / "lib64").mkdir(parents=True)
+            (sdk / "include").mkdir()
+            (sdk / "lib64" / "libops_sparse.so").touch()
+            link = root / "linked"
+            try:
+                link.symlink_to(target, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("Creating a directory symlink is unavailable")
+            configured_sdk = os.path.join(os.path.relpath(link), "..", "sdk")
+            configured_lib = os.path.join(configured_sdk, "lib64")
+            with fake_builder_environment(types.SimpleNamespace()) as (builder, jit_load), \
+                    patch.dict(os.environ, {"ASCEND_HOME_PATH": configured_sdk,
+                                            "OPS_SPARSE_LIB_DIR": configured_lib}), \
+                    patch("os.path.isfile", side_effect=wrapper_source_or_library_exists):
+                builder("relative-root-symlink").load()
+            arguments = jit_load.call_args.kwargs
+            self.assertIn(str(sdk / "lib64"), arguments["extra_ldflags"][0])
+            self.assertIn(str(sdk / "include"), arguments["extra_include_paths"])
 
     def test_missing_library_reports_the_search_scope(self):
         for configured in (False, True):
@@ -210,13 +237,9 @@ def builder_linker_flags(directory):
 
 
 def builder_linker_flags_for_platform(directory, platform_name):
-    # Observe platform-specific flags at the same public load boundary: os.name
-    # is patched so load() -> _get_linker_flags selects the toolchain flavour,
-    # without the test reaching into protected members. Path discovery still
-    # runs (isdir/isfile are mocked), so the configured directory stays first.
+    # Supply the target platform's directory spelling independent of the host filesystem.
     with fake_builder_environment(types.SimpleNamespace()) as (builder, jit_load), \
-            patch.dict(os.environ, {"OPS_SPARSE_LIB_DIR": str(directory),
-                                    "ASCEND_HOME_PATH": "/fake/cann"}), \
+            patch.object(builder, "_get_ops_sparse_lib_dir", return_value=(directory, (directory,))), \
             patch.object(os, "name", platform_name):
         builder("link-path-probe").load()
         return jit_load.call_args.kwargs["extra_ldflags"]

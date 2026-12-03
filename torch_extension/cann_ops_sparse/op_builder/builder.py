@@ -126,14 +126,14 @@ class OpBuilder(ABC):
         """Resolve the CANN root with the same priority as torch_npu extensions."""
         configured_path = os.environ.get("ASCEND_HOME_PATH", "")
         if configured_path and os.path.isdir(configured_path):
-            return configured_path
+            return os.path.realpath(configured_path)
         return os.path.dirname(os.path.dirname(self._torch_npu_path))
 
     def _get_ops_sparse_lib_dir(self) -> Tuple[str, Tuple[str, ...]]:
         """Prefer an explicit directory, then search the CANN library directories."""
         configured_path = os.environ.get("OPS_SPARSE_LIB_DIR", "")
         cann_directories = self._get_cann_library_dirs()
-        candidates = (configured_path,) + cann_directories if configured_path else cann_directories
+        candidates = (os.path.realpath(configured_path),) + cann_directories if configured_path else cann_directories
         for directory in candidates:
             if os.path.isfile(os.path.join(directory, "libops_sparse.so")):
                 return directory, candidates
