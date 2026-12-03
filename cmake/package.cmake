@@ -70,8 +70,6 @@ function(pack _soc_version)
   message(STATUS "CMAKE_SOURCE_DIR = ${CMAKE_SOURCE_DIR}")
   message(STATUS "CMAKE_BINARY_DIR = ${CMAKE_BINARY_DIR}")
   # ============= CPack =============
-  # arc 通过 uname -m 获取
-  execute_process(COMMAND uname -m OUTPUT_VARIABLE PACK_ARCH OUTPUT_STRIP_TRAILING_WHITESPACE)
   # SOC_VERSION -> CPACK_CHIP_SHORT 映射（参考 ops-nn remove_ascend）
   string(TOLOWER "${_soc_version}" _soc_lower)
   if(_soc_lower MATCHES "^ascend910b")
@@ -87,7 +85,7 @@ function(pack _soc_version)
   endif()
   set(CPACK_PACKAGE_NAME "${PROJECT_NAME}")
   set(CPACK_PACKAGE_VERSION "${OPS_SPARSE_RUN_VERSION}")
-  set(CPACK_PACKAGE_FILE_NAME "cann-${CPACK_CHIP_SHORT}-ops-sparse-${OPS_SPARSE_RUN_VERSION}_linux-${PACK_ARCH}")
+  set(CPACK_PACKAGE_FILE_NAME "cann-${CPACK_CHIP_SHORT}-ops-sparse-${OPS_SPARSE_RUN_VERSION}_linux-${CMAKE_SYSTEM_PROCESSOR}")
   message(STATUS "CPACK_PACKAGE_FILE_NAME=${CPACK_PACKAGE_FILE_NAME} (SOC=${_soc_version} -> ${CPACK_CHIP_SHORT})")
 
   set(CPACK_INSTALL_PREFIX "/")
