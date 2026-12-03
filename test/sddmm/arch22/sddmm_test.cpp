@@ -74,10 +74,15 @@ std::vector<SddmmTestParam> GetSddmmArch22Cases()
     for (auto& p : cases) {
         // These rows target K/cache and row-nnz thresholds. Their dimensions
         // are part of the regression contract and must not be normalized.
-        const int caseNumber = std::atoi(p.case_name.c_str() + 4);
-        const bool isBoundaryCase = p.case_name == "A22_10" || p.case_name == "A22_11" || p.case_name == "A22_15" ||
-                                    p.case_name == "A22_35" || p.case_name == "A22_48" || p.case_name == "A22_49" ||
-                                    caseNumber >= 54;
+        long caseNumber = 0;
+        if (p.case_name.size() > 4) {
+            // Case IDs may carry a descriptive suffix after their numeric prefix.
+            caseNumber = std::strtol(p.case_name.c_str() + 4, nullptr, 10);
+        }
+        const bool isSpecialCase = p.case_name.compare(0, 4, "A22_") == 0 &&
+                                   (caseNumber == 10 || caseNumber == 11 || caseNumber == 15 ||
+                                    caseNumber == 35 || caseNumber == 48 || caseNumber == 49);
+        const bool isBoundaryCase = isSpecialCase || caseNumber >= 54;
         if (!isBoundaryCase) {
             // Preserve CSV rows and their dtype/op/layout/scalar semantics,
             // while avoiding throughput-scale CPU golden calculations.
