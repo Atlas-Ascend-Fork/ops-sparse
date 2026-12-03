@@ -83,17 +83,28 @@ static aclDataType ParseType(const std::string &name)
     throw std::runtime_error("unsupported dtype");
 }
 
+static int ParseIntegerOption(const char *value)
+{
+    const std::string text(value);
+    size_t consumed = 0;
+    const int result = std::stoi(text, &consumed);
+    if (consumed != text.size()) {
+        throw std::runtime_error("invalid integer benchmark argument: " + text);
+    }
+    return result;
+}
+
 static void ParseOption(
     const std::string &arg, int argc, char **argv, int &index, Options &options)
 {
     if (arg == "--n" && index + 1 < argc) {
-        options.n = std::stoi(argv[++index]);
+        options.n = ParseIntegerOption(argv[++index]);
     } else if (arg == "--d" && index + 1 < argc) {
-        options.d = std::stoi(argv[++index]);
+        options.d = ParseIntegerOption(argv[++index]);
     } else if (arg == "--warmup" && index + 1 < argc) {
-        options.warmup = std::stoi(argv[++index]);
+        options.warmup = ParseIntegerOption(argv[++index]);
     } else if (arg == "--samples" && index + 1 < argc) {
-        options.samples = std::stoi(argv[++index]);
+        options.samples = ParseIntegerOption(argv[++index]);
     } else if (arg == "--dtype" && index + 1 < argc) {
         options.typeName = argv[++index];
         options.type = ParseType(options.typeName);
