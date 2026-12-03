@@ -362,8 +362,11 @@ std::pair<torch::Tensor, torch::Tensor> RunBell(const DenseOperand &d,
     // Convert is launched through the raw aclsparse handle: without this
     // barrier the externally-launched kernel can read the pattern before
     // the scatter is globally visible (see the hook-side twin fix).
-    aclrtSynchronizeStream(
+    aclError syncRet = aclrtSynchronizeStream(
         c10_npu::getCurrentNPUStream(like.device().index()).stream());
+    TORCH_CHECK(syncRet == ACL_SUCCESS,
+                "aclrtSynchronizeStream failed before BELL conversion: ",
+                syncRet);
 
     const int64_t E = like.element_size();
     torch::Tensor vals = torch::empty({br * width * b * b * E},
