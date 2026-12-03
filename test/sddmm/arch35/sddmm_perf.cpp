@@ -822,10 +822,14 @@ static PerfArgs ParsePerfArgs(int argc, char** argv) {
         }
         std::string key = a.substr(0, pos);
         std::string val = a.substr(pos + 1);
-        if (key == "--warmup") args.warmup = std::stoi(val);
-        else if (key == "--iters") args.iters = std::stoi(val);
-        else if (key == "--peak") args.peakHbmGbps = std::stod(val);
+        size_t consumed = 0;
+        if (key == "--warmup") args.warmup = std::stoi(val, &consumed);
+        else if (key == "--iters") args.iters = std::stoi(val, &consumed);
+        else if (key == "--peak") args.peakHbmGbps = std::stod(val, &consumed);
         else if (key == "--only") args.only = val;
+        if ((key == "--warmup" || key == "--iters" || key == "--peak") && consumed != val.size()) {
+            throw std::invalid_argument("invalid numeric argument: " + key);
+        }
     }
     return args;
 }
@@ -1502,10 +1506,27 @@ static const std::vector<PerfCase> kPerfCases = {
         true, 64, 458752, ACL_SPARSE_ORDER_ROW, "uniform", 1, ACL_FLOAT},
 };
 
-int main(int argc, char** argv) {
-    PerfArgs args = ParsePerfArgs(argc, argv);
+static bool ParseAndValidatePerfArgs(int argc, char** argv, PerfArgs& args) {
+    try {
+        args = ParsePerfArgs(argc, argv);
+    } catch (const std::exception& error) {
+        std::cerr << "Invalid performance argument: " << error.what() << std::endl;
+        return false;
+    }
+    if (!std::isfinite(args.peakHbmGbps) || args.peakHbmGbps < 0.0) {
+        std::cerr << "--peak must be finite and non-negative" << std::endl;
+        return false;
+    }
     if (args.warmup < 0 || args.iters <= 0) {
         std::cerr << "--warmup must be non-negative and --iters must be positive" << std::endl;
+        return false;
+    }
+    return true;
+}
+
+int main(int argc, char** argv) {
+    PerfArgs args;
+    if (!ParseAndValidatePerfArgs(argc, argv, args)) {
         return 2;
     }
     int warmup = args.warmup;
