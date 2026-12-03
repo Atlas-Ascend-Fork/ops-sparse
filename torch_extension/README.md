@@ -29,7 +29,7 @@ Just-In-Time（JIT）编译，将 PyTorch 接口接入 `ops-sparse` 的 ACLSpars
     python3 -m pip install -r torch_extension/requirements.txt
     ```
 
-2. 构建 wheel。可在仓根使用构建脚本；`--ops` 仅将指定算子的 Torch Extension
+2. 构建 wheel。此步骤仅需 Python 构建依赖，无需设置 CANN 环境变量。可在仓根使用构建脚本；`--ops` 仅将指定算子的 Torch Extension
    源码打入 wheel，不编译主库或 AscendC kernel。以下以 `spgemm` 算子为例；替换为
    其他算子名即可得到不依赖 `spgemm` 注册的最小 wheel。
 
