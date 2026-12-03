@@ -21,7 +21,7 @@
  *                                    ptr/idx 索引类型四种组合）
  *   - TEST_F (CscGetExceptionTest) : null descr / 非 CSC 格式 / CreateCsc 与
  *                                    CreateConstCsc 前置校验 / CscSetPointers
- *                                    拒绝路径（nnz>0 空 idx/val、格式不匹配）/
+ *                                    拒绝路径（null descr、nnz>0 单独缺失指针、格式不匹配）/
  *                                    NPU wrapper 负维度入参拒绝
  *                                    等异常路径（L2-01..08, L2-15..20）
  *   - TEST_F (CscGetSemanticTest)  : ConstCscGet round-trip / 选择性回写 / 全 null /
@@ -278,13 +278,42 @@ TEST_F(CscGetExceptionTest, CreateConstCscInvalidIndexType) {
     EXPECT_EQ(descr, nullptr);
 }
 
-// L2-18: CscSetPointers 在 nnz>0 时传空 rowIndices/values -> ACL_SPARSE_STATUS_INVALID_VALUE（延迟绑定拒绝路径）
-TEST_F(CscGetExceptionTest, CscSetPointersRejectNullIdxValWithNnz) {
+TEST_F(CscGetExceptionTest, CscSetPointersRejectNullDescr) {
+    EXPECT_EQ(aclsparseCscSetPointers(nullptr, offsets_.data(), indices_.data(), values_.data()),
+              ACL_SPARSE_STATUS_INVALID_VALUE);
+}
+
+// L2-18: nnz>0 时分别缺失一个指针，隔离各项必填指针检查。
+TEST_F(CscGetExceptionTest, CscSetPointersRejectNullOffsetsWithNnz) {
     try {
         auto mat = SpMatManager::createCsc(2, 2, 2, offsets_.data(), indices_.data(),
                                            values_.data(), ACL_SPARSE_INDEX_32I, ACL_SPARSE_INDEX_32I,
                                            ACL_SPARSE_INDEX_BASE_ZERO, ACL_FLOAT);
-        EXPECT_EQ(aclsparseCscSetPointers(mat.get(), offsets_.data(), nullptr, nullptr),
+        EXPECT_EQ(aclsparseCscSetPointers(mat.get(), nullptr, indices_.data(), values_.data()),
+                  ACL_SPARSE_STATUS_INVALID_VALUE);
+    } catch (const std::exception &e) {
+        FAIL() << "aclsparseCreateCsc threw: " << e.what();
+    }
+}
+
+TEST_F(CscGetExceptionTest, CscSetPointersRejectNullIndicesWithNnz) {
+    try {
+        auto mat = SpMatManager::createCsc(2, 2, 2, offsets_.data(), indices_.data(),
+                                           values_.data(), ACL_SPARSE_INDEX_32I, ACL_SPARSE_INDEX_32I,
+                                           ACL_SPARSE_INDEX_BASE_ZERO, ACL_FLOAT);
+        EXPECT_EQ(aclsparseCscSetPointers(mat.get(), offsets_.data(), nullptr, values_.data()),
+                  ACL_SPARSE_STATUS_INVALID_VALUE);
+    } catch (const std::exception &e) {
+        FAIL() << "aclsparseCreateCsc threw: " << e.what();
+    }
+}
+
+TEST_F(CscGetExceptionTest, CscSetPointersRejectNullValuesWithNnz) {
+    try {
+        auto mat = SpMatManager::createCsc(2, 2, 2, offsets_.data(), indices_.data(),
+                                           values_.data(), ACL_SPARSE_INDEX_32I, ACL_SPARSE_INDEX_32I,
+                                           ACL_SPARSE_INDEX_BASE_ZERO, ACL_FLOAT);
+        EXPECT_EQ(aclsparseCscSetPointers(mat.get(), offsets_.data(), indices_.data(), nullptr),
                   ACL_SPARSE_STATUS_INVALID_VALUE);
     } catch (const std::exception &e) {
         FAIL() << "aclsparseCreateCsc threw: " << e.what();
@@ -543,6 +572,29 @@ TEST_F(CscGetSemanticTest, SetPointersThenGet) {
         EXPECT_EQ(r, 2);
         EXPECT_EQ(c, 2);
         EXPECT_EQ(n, 2);
+    } catch (const std::exception &e) {
+        FAIL() << "descriptor setup threw: " << e.what();
+    }
+}
+
+TEST_F(CscGetSemanticTest, SetEmptyPointersThenGet) {
+    try {
+        auto mat = SpMatManager::createCsc(0, 0, 0, offsets_.data(), indices_.data(), values_.data(),
+                                           ACL_SPARSE_INDEX_32I, ACL_SPARSE_INDEX_32I,
+                                           ACL_SPARSE_INDEX_BASE_ZERO, ACL_FLOAT);
+        ASSERT_EQ(aclsparseCscSetPointers(mat.get(), nullptr, nullptr, nullptr),
+                  ACL_SPARSE_STATUS_SUCCESS);
+        int64_t r = -1, c = -1, n = -1;
+        void *o = offsets_.data(), *i = indices_.data(), *v = values_.data();
+        ASSERT_EQ(aclsparseCscGet(mat.get(), &r, &c, &n, &o, &i, &v, nullptr, nullptr,
+                                 nullptr, nullptr),
+                  ACL_SPARSE_STATUS_SUCCESS);
+        EXPECT_EQ(o, nullptr);
+        EXPECT_EQ(i, nullptr);
+        EXPECT_EQ(v, nullptr);
+        EXPECT_EQ(r, 0);
+        EXPECT_EQ(c, 0);
+        EXPECT_EQ(n, 0);
     } catch (const std::exception &e) {
         FAIL() << "descriptor setup threw: " << e.what();
     }
