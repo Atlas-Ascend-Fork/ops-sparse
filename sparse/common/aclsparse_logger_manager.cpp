@@ -9,7 +9,7 @@
  */
 
 /*!
- * \file aclsparse_logger.cpp
+ * \file aclsparse_logger_manager.cpp
  * \brief ops-sparse log配置管理模块
  */
 
