@@ -403,6 +403,25 @@ __simt_callee__ inline void SpmvStoreValue<SpmvBf16Bits, float>(
     raw[index] = SpmvFloatToBf16(value);
 }
 
+template <typename OutT>
+__simt_callee__ inline bool SpmvScaleZeroAlpha(
+    __gm__ OutT *y, __gm__ const SpmvArch35TilingData *t,
+    uint32_t coreIndex, uint32_t coreCount, float alpha, float beta)
+{
+    if (alpha != 0.0F) {
+        return false;
+    }
+    const uint32_t length = t->opA == kSpmvOpNonTranspose ? t->rows : t->cols;
+    for (uint64_t i = static_cast<uint64_t>(coreIndex) * blockDim.x + threadIdx.x;
+         i < length; i += static_cast<uint64_t>(coreCount) * blockDim.x) {
+        const uint64_t index = SpmvPhysicalIndex(i, t->yStride);
+        const float result = beta == 0.0F ? 0.0F
+            : beta * SpmvLoadOutput<float, OutT>(y, index);
+        SpmvStoreValue<OutT, float>(y, index, result);
+    }
+    return true;
+}
+
 template <typename AccT>
 __simt_callee__ inline void SpmvStoreTransposeAtomic(
     __gm__ uint8_t *accBase, uint32_t index, AccT value)
@@ -564,6 +583,11 @@ __simt_vf__ __aicore__ __launch_bounds__(kMaxThreads) inline void SpmvN(
     asc_syncthreads();
     const AccT alpha = SpmvLoadAlpha<AccT>(t);
     const AccT beta = SpmvLoadBeta<AccT>(t);
+    if constexpr (std::is_same_v<AccT, float>) {
+        if (SpmvScaleZeroAlpha(y, t, coreIndex, coreCount, alpha, beta)) {
+            return;
+        }
+    }
     if constexpr (std::is_same_v<ValT, float> && std::is_same_v<OutT, float> &&
                   std::is_same_v<AccT, float>) {
         if (t->rows <= kSpmvFloatSmallRowsMax) {
@@ -592,6 +616,11 @@ __simt_vf__ __aicore__ __launch_bounds__(kMaxThreads) inline void SpmvTransposeA
         return;
     }
     const AccT alpha = SpmvLoadAlpha<AccT>(t);
+    if constexpr (std::is_same_v<AccT, float>) {
+        if (alpha == 0.0F) {
+            return;
+        }
+    }
     // rowsPerBlock is based on the output columns for transpose.  It cannot
     // be used to partition input rows when M != K; use a grid-stride walk over
     // the actual CSR row domain instead.
@@ -626,7 +655,7 @@ __simt_vf__ __aicore__ __launch_bounds__(kMaxThreads) inline void SpmvTransposeA
 template <typename ValT, typename OutT, typename AccT>
 __simt_vf__ __aicore__ __launch_bounds__(kMaxThreads) inline void SpmvTransposeFinalize(
     __gm__ uint8_t *workspace, __gm__ OutT *y,
-    __gm__ SpmvArch35TilingData *t, uint32_t coreIndex)
+    __gm__ SpmvArch35TilingData *t, uint32_t coreIndex, uint32_t coreCount)
 {
     // Atomic updates bypass the SIMT Data Cache.  Invalidate this block's
     // cache before ordinary loads, then make the result visible to all
@@ -638,6 +667,11 @@ __simt_vf__ __aicore__ __launch_bounds__(kMaxThreads) inline void SpmvTransposeF
     asc_syncthreads();
     const auto *accBase = workspace + t->accumulatorOffset;
     const AccT beta = SpmvLoadBeta<AccT>(t);
+    if constexpr (std::is_same_v<AccT, float>) {
+        if (SpmvScaleZeroAlpha(y, t, coreIndex, coreCount, SpmvLoadAlpha<float>(t), beta)) {
+            return;
+        }
+    }
     const uint64_t colBegin = static_cast<uint64_t>(coreIndex) * t->rowsPerBlock;
     const uint64_t colEnd = colBegin + t->rowsPerBlock;
     for (uint64_t col64 = colBegin + threadIdx.x;
@@ -835,6 +869,20 @@ __simt_callee__ inline void SpmvTransposeGatherSorted(
     }
 }
 
+template <typename OutT, typename AccT>
+__simt_callee__ inline bool SpmvScaleZeroAlphaAfterSync(
+    __gm__ OutT *y, __gm__ SpmvArch35TilingData *t,
+    uint32_t coreIndex, uint32_t coreCount)
+{
+    SpmvInvalidateTiling(t);
+    asc_syncthreads();
+    if constexpr (std::is_same_v<AccT, float>) {
+        return SpmvScaleZeroAlpha(y, t, coreIndex, coreCount,
+                                 SpmvLoadAlpha<float>(t), SpmvLoadBeta<float>(t));
+    }
+    return false;
+}
+
 template <typename ValT, typename OutT, typename AccT>
 __simt_vf__ __aicore__ __launch_bounds__(kGatherThreads) inline void SpmvTransposeGather(
     __gm__ const int32_t *rowPtr, __gm__ const int32_t *colInd,
@@ -842,8 +890,9 @@ __simt_vf__ __aicore__ __launch_bounds__(kGatherThreads) inline void SpmvTranspo
     __gm__ OutT *y, __gm__ SpmvArch35TilingData *t,
     uint32_t coreIndex, uint32_t coreCount)
 {
-    SpmvInvalidateTiling(t);
-    asc_syncthreads();
+    if (SpmvScaleZeroAlphaAfterSync<OutT, AccT>(y, t, coreIndex, coreCount)) {
+        return;
+    }
     const auto *sortedFlag = reinterpret_cast<__gm__ const int32_t *>(
         reinterpret_cast<__gm__ const uint8_t *>(t) + kSpmvArch35SortedFlagOffset);
     if (*sortedFlag == 0) {
@@ -863,10 +912,11 @@ __simt_vf__ __aicore__ __launch_bounds__(kMaxThreads) inline void SpmvTransposeD
     __gm__ const int32_t *rowPtr, __gm__ const int32_t *colInd,
     __gm__ const ValT *values, __gm__ const ValT *x, __gm__ OutT *y,
     __gm__ uint8_t *workspace, __gm__ SpmvArch35TilingData *t,
-    uint32_t coreIndex)
+    uint32_t coreIndex, uint32_t coreCount)
 {
-    SpmvInvalidateTiling(t);
-    asc_syncthreads();
+    if (SpmvScaleZeroAlphaAfterSync<OutT, AccT>(y, t, coreIndex, coreCount)) {
+        return;
+    }
     // ALG2 is the deterministic fallback. A single logical worker walks the
     // original CSR row/entry order once, so complexity is O(nnz + cols), not
     // O(cols * nnz) as in a column-by-column rescan. The accumulator lives in
@@ -918,7 +968,7 @@ __aicore__ inline void SpmvDispatch(
                                              coreIndex, coreCount);
     } else if (alg == kSpmvAlgCsrAlg2) {
         asc_vf_call<SpmvTransposeDeterministic<ValT, OutT, AccT>>(
-            dim3{kMaxThreads}, rowOffsets, cols, vals, xPtr, yPtr, workspace, tilingGm, coreIndex);
+            dim3{kMaxThreads}, rowOffsets, cols, vals, xPtr, yPtr, workspace, tilingGm, coreIndex, coreCount);
     } else if (rows > 0U && rows <= kSpmvTransposeGatherRowsMax) {
         asc_vf_call<SpmvTransposeGather<ValT, OutT, AccT>>(
             dim3{kGatherThreads}, rowOffsets, cols, vals, xPtr, yPtr, tilingGm,
@@ -1006,6 +1056,27 @@ __global__ __aicore__ void SpmvArch35ClearKernel(GM_ADDR workspace, uint32_t len
         workspace + accumulatorOffset, length, coreIndex, coreCount);
 }
 
+template <typename OutT>
+__simt_vf__ __aicore__ __launch_bounds__(kMaxThreads) inline void SpmvScale(
+    __gm__ OutT *y, __gm__ SpmvArch35TilingData *t,
+    uint32_t coreIndex, uint32_t coreCount)
+{
+    SpmvInvalidateTiling(t);
+    asc_syncthreads();
+    (void)SpmvScaleZeroAlpha(y, t, coreIndex, coreCount, 0.0F, SpmvLoadBeta<float>(t));
+}
+
+template <typename OutT>
+__global__ __aicore__ void SpmvArch35ScaleKernel(
+    GM_ADDR y, GM_ADDR workspace)
+{
+    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
+    asc_vf_call<SpmvScale<OutT>>(dim3{kMaxThreads}, reinterpret_cast<__gm__ OutT *>(y),
+        reinterpret_cast<__gm__ SpmvArch35TilingData *>(workspace),
+        static_cast<uint32_t>(AscendC::GetBlockIdx()),
+        static_cast<uint32_t>(AscendC::GetBlockNum()));
+}
+
 __global__ __aicore__ void SpmvArch35ValidateKernel(
     GM_ADDR rowPtr, GM_ADDR colInd, GM_ADDR workspace,
     uint32_t rows, uint32_t nnz, uint32_t rowPtrBase, uint32_t useNormalizedRowPtr,
@@ -1031,7 +1102,8 @@ __global__ __aicore__ void SpmvArch35FinalizeKernel(GM_ADDR workspace, GM_ADDR y
     auto *tilingGm = reinterpret_cast<__gm__ SpmvArch35TilingData *>(workspace);
     asc_vf_call<SpmvTransposeFinalize<uint8_t, OutT, AccT>>(
         dim3{kMaxThreads}, reinterpret_cast<__gm__ uint8_t *>(workspace),
-        reinterpret_cast<__gm__ OutT *>(y), tilingGm, coreIndex);
+        reinterpret_cast<__gm__ OutT *>(y), tilingGm, coreIndex,
+        static_cast<uint32_t>(AscendC::GetBlockNum()));
 }
 
 template <typename ValT, typename OutT, typename AccT>
@@ -1178,6 +1250,16 @@ extern "C" void spmv_arch35_kernel_do(
     // The POD tiling argument is legal for this ordinary Kernel entry.  A
     // single block publishes it before all pointer-only SIMT VF calls below.
     SpmvArch35InitTilingKernel<<<1, nullptr, stream>>>(workspace, t);
+    if (t.computeType == SPMV35_COMPUTE_F32 && t.alphaPtr == 0U && t.alphaReal == 0.0F) {
+        if (t.outputType == SPMV35_OUTPUT_F16) {
+            SpmvArch35ScaleKernel<SpmvHalfBits><<<blockDim, nullptr, stream>>>(y, workspace);
+        } else if (t.outputType == SPMV35_OUTPUT_BF16) {
+            SpmvArch35ScaleKernel<SpmvBf16Bits><<<blockDim, nullptr, stream>>>(y, workspace);
+        } else {
+            SpmvArch35ScaleKernel<float><<<blockDim, nullptr, stream>>>(y, workspace);
+        }
+        return;
+    }
     PrepareTranspose(rowPtr, colInd, workspace, t, blockDim, stream);
     LaunchSpmvByType(rowPtr, colInd, values, x, y, workspace, t, blockDim, stream);
     FinalizeTranspose(workspace, y, t, blockDim, stream);

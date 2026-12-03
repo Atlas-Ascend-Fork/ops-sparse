@@ -373,6 +373,83 @@ TEST_F(SpmvArch35ExceptionTest, StridedStoragePreservesPadding) {
     CheckStridedSpmv(env_->stream(), 4096, ACL_SPARSE_OP_TRANSPOSE, ACL_SPARSE_SPMV_ALG_DEFAULT, true);
 }
 
+void ExpectZeroAlphaResult(const DeviceBuffer& output, float beta, size_t length) {
+    std::vector<float> result(output.size() / sizeof(float));
+    output.copyToHost(result.data(), output.size());
+    for (size_t i = 0; i < result.size(); ++i) {
+        const size_t logical = i / 2U;
+        const float oldY = logical % 3U == 0U ? -0.0f : logical % 3U == 1U ? 0.0f : 2.0f;
+        const float expected = i % 2U != 0U ? -1234.0f : beta == 0.0f ? 0.0f : beta * oldY;
+        ASSERT_FLOAT_EQ(result[i], expected) << "physical index=" << i;
+        if (expected == 0.0f) {
+            EXPECT_EQ(std::signbit(result[i]), std::signbit(expected)) << "physical index=" << i;
+        }
+    }
+    ASSERT_EQ(result.size(), length * 2U);
+}
+
+void CheckZeroAlphaSpmv(aclrtStream stream, uint32_t rows, aclsparseOperation_t op,
+                       aclsparseSpMVAlg_t alg, bool sorted, const SpmvParam& p) {
+    auto csr = MakeStridedFixture(rows, sorted);
+    for (size_t i = 0; i < csr.values.size(); ++i) {
+        csr.values[i] = i % 3U == 0U ? 1e30f : i % 3U == 1U
+            ? std::numeric_limits<float>::infinity() : std::numeric_limits<float>::quiet_NaN();
+    }
+    const bool transpose = op != ACL_SPARSE_OP_NON_TRANSPOSE;
+    const std::vector<float> input(transpose ? rows : 3U, 1e30f);
+    const size_t length = transpose ? 3U : rows;
+    std::vector<float> initial(length * 2U, -1234.0f);
+    for (size_t i = 0; i < length; ++i) {
+        initial[i * 2U] = p.beta == 0.0f ? std::numeric_limits<float>::quiet_NaN()
+            : i % 3U == 0U ? -0.0f : i % 3U == 1U ? 0.0f : 2.0f;
+    }
+    auto dRow = DeviceBuffer::copyFrom(csr.row_ptr.data(), csr.row_ptr.size() * sizeof(int32_t));
+    auto dCol = DeviceBuffer::copyFrom(csr.col_ind.data(), csr.col_ind.size() * sizeof(int32_t));
+    auto dVal = DeviceBuffer::copyFrom(csr.values.data(), csr.values.size() * sizeof(float));
+    auto dX = DeviceBuffer::copyFrom(input.data(), input.size() * sizeof(float));
+    auto dY = DeviceBuffer::copyFrom(initial.data(), initial.size() * sizeof(float));
+    auto mat = SpMatManager::createCsr(rows, 3, csr.values.size(), dRow.raw(), dCol.raw(),
+        dVal.raw(), ACL_SPARSE_INDEX_32I, ACL_SPARSE_INDEX_32I, ACL_SPARSE_INDEX_BASE_ONE, ACL_FLOAT);
+    auto x = DnVecManager::create(input.size(), dX.raw(), ACL_FLOAT);
+    auto y = DnVecManager::create(length, dY.raw(), ACL_FLOAT);
+    ASSERT_EQ(aclsparseDnVecSetStride(y.get(), 2), ACL_SPARSE_STATUS_SUCCESS);
+    HandleManager handle;
+    handle.setStream(stream);
+    ASSERT_EQ(aclsparseSetPointerMode(handle.get(), p.pointer_mode == "DEVICE"
+        ? ACL_SPARSE_POINTER_MODE_DEVICE : ACL_SPARSE_POINTER_MODE_HOST), ACL_SPARSE_STATUS_SUCCESS);
+    DeviceBuffer dAlpha, dBeta;
+    const void *alpha = nullptr, *beta = nullptr;
+    PrepareScalarPointers(p, &dAlpha, &dBeta, &alpha, &beta);
+    auto workspace = ExecuteThreeStage(handle, op, alpha, beta, mat, x, y, alg, stream);
+    ASSERT_NO_FATAL_FAILURE(ExpectZeroAlphaResult(dY, p.beta, length));
+}
+
+TEST_F(SpmvArch35ExceptionTest, ZeroAlphaSkipsNonFiniteProducts) {
+    for (const char* mode : {"HOST", "DEVICE"}) {
+        for (float alpha : {0.0f, -0.0f}) {
+            for (float beta : {0.0f, 1.0f, -2.0f}) {
+                SpmvParam p;
+                p.pointer_mode = mode;
+                p.alpha = alpha;
+                p.beta = beta;
+                SCOPED_TRACE(testing::Message() << mode << " alpha=" << alpha << " beta=" << beta);
+                CheckZeroAlphaSpmv(env_->stream(), 2, ACL_SPARSE_OP_NON_TRANSPOSE,
+                    ACL_SPARSE_SPMV_ALG_DEFAULT, true, p);
+                CheckZeroAlphaSpmv(env_->stream(), 65, ACL_SPARSE_OP_NON_TRANSPOSE,
+                    ACL_SPARSE_SPMV_ALG_DEFAULT, true, p);
+                CheckZeroAlphaSpmv(env_->stream(), 2, ACL_SPARSE_OP_TRANSPOSE,
+                    ACL_SPARSE_SPMV_ALG_DEFAULT, true, p);
+                CheckZeroAlphaSpmv(env_->stream(), 2, ACL_SPARSE_OP_TRANSPOSE,
+                    ACL_SPARSE_SPMV_ALG_DEFAULT, false, p);
+                CheckZeroAlphaSpmv(env_->stream(), 2, ACL_SPARSE_OP_CONJUGATE_TRANSPOSE,
+                    ACL_SPARSE_SPMV_CSR_ALG2, true, p);
+                CheckZeroAlphaSpmv(env_->stream(), 4096, ACL_SPARSE_OP_TRANSPOSE,
+                    ACL_SPARSE_SPMV_ALG_DEFAULT, true, p);
+            }
+        }
+    }
+}
+
 TEST_F(SpmvArch35ExceptionTest, SeparateWorkspaceCacheAndStrideIdentity) {
     aclsparseSpMatDescr mat;
     aclsparseDnVecDescr x;
