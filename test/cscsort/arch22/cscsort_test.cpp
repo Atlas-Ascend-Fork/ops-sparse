@@ -1055,6 +1055,30 @@ static uint64_t EstimateGmBytes(int nnz, uint32_t runSize,
            static_cast<uint64_t>(2U + 2U * mergeRounds + 2U * copyback);
 }
 
+template <typename Fn>
+static bool MeasurePerfIteration(aclrtStream stream, Fn&& runOnce, double& milliseconds)
+{
+    aclrtEvent start = nullptr;
+    aclrtEvent stop = nullptr;
+    bool ok = aclrtCreateEvent(&start) == ACL_SUCCESS && aclrtCreateEvent(&stop) == ACL_SUCCESS;
+    if (ok) {
+        ok = aclrtRecordEvent(start, stream) == ACL_SUCCESS && runOnce();
+    }
+    const bool stopRecorded = ok && aclrtRecordEvent(stop, stream) == ACL_SUCCESS;
+    // Even a failed event record may follow successfully queued device work.
+    const aclError syncStatus = aclrtSynchronizeStream(stream);
+    float elapsed = 0.0F;
+    ok = stopRecorded && syncStatus == ACL_SUCCESS &&
+         aclrtEventElapsedTime(&elapsed, start, stop) == ACL_SUCCESS;
+    if (!ok) {
+        ADD_FAILURE() << "Failed to record, synchronize, or time measured iteration";
+    }
+    if (start != nullptr) { (void)aclrtDestroyEvent(start); }
+    if (stop != nullptr) { (void)aclrtDestroyEvent(stop); }
+    milliseconds = static_cast<double>(elapsed);
+    return ok;
+}
+
 // Run a single perf case: warmup + measured iterations with ACL event timing.
 static CscsortPerfResult RunPerfCase(CscsortTest *t, const std::string &name, int m, int n,
     const std::vector<int32_t> &colPtrHost, const std::vector<int32_t> &rowIndHost,
@@ -1112,10 +1136,14 @@ static CscsortPerfResult RunPerfCase(CscsortTest *t, const std::string &name, in
             ADD_FAILURE() << "aclrtMemcpy permutation failed";
             return false;
         }
-        aclsparseXcscsort(t->handle(), m, n, nnz, descr,
+        const auto status = aclsparseXcscsort(t->handle(), m, n, nnz, descr,
             reinterpret_cast<const int *>(dColPtr.raw()),
             reinterpret_cast<int *>(dRowInd.get()),
             reinterpret_cast<int *>(dP.get()), dBuf.get());
+        if (status != ACL_SPARSE_STATUS_SUCCESS) {
+            ADD_FAILURE() << "aclsparseXcscsort failed: " << status;
+            return false;
+        }
         return true;
     };
 
@@ -1140,27 +1168,12 @@ static CscsortPerfResult RunPerfCase(CscsortTest *t, const std::string &name, in
     std::vector<double> times;
     times.reserve(static_cast<size_t>(iters));
     for (int i = 0; i < iters; i++) {
-        aclrtEvent start = nullptr;
-        aclrtEvent stop = nullptr;
-        aclrtCreateEvent(&start);
-        aclrtCreateEvent(&stop);
-        aclrtRecordEvent(start, t->stream());
-        if (!runOnce()) {
-            if (aclrtSynchronizeStream(t->stream()) != ACL_SUCCESS) {
-                ADD_FAILURE() << "aclrtSynchronizeStream after failed measured iteration failed";
-            }
-            aclrtDestroyEvent(start);
-            aclrtDestroyEvent(stop);
+        double milliseconds = 0.0;
+        if (!MeasurePerfIteration(t->stream(), runOnce, milliseconds)) {
             aclsparseDestroyMatDescr(descr);
             return r;
         }
-        aclrtRecordEvent(stop, t->stream());
-        aclrtSynchronizeStream(t->stream());
-        float ms = 0.0f;
-        aclrtEventElapsedTime(&ms, start, stop);
-        times.push_back(static_cast<double>(ms));
-        aclrtDestroyEvent(start);
-        aclrtDestroyEvent(stop);
+        times.push_back(milliseconds);
     }
     aclsparseDestroyMatDescr(descr);
 
