@@ -36,6 +36,7 @@
 #include "spmm_op_param.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <iomanip>
@@ -43,6 +44,7 @@
 #include <random>
 #include <sstream>
 #include <string>
+#include <stdexcept>
 #include <vector>
 
 using namespace sparse_test;
@@ -491,6 +493,26 @@ struct PerfArgs {
     bool bwbench = false;      // if true, run HBM bandwidth benchmark and exit
 };
 
+static int ParseStrictInt(const std::string& value)
+{
+    size_t consumed = 0;
+    int parsed = std::stoi(value, &consumed);
+    if (consumed != value.size()) {
+        throw std::invalid_argument("invalid integer: " + value);
+    }
+    return parsed;
+}
+
+static double ParseStrictDouble(const std::string& value)
+{
+    size_t consumed = 0;
+    double parsed = std::stod(value, &consumed);
+    if (consumed != value.size() || !std::isfinite(parsed)) {
+        throw std::invalid_argument("invalid number: " + value);
+    }
+    return parsed;
+}
+
 static PerfArgs ParsePerfArgs(int argc, char** argv)
 {
     PerfArgs args;
@@ -504,14 +526,17 @@ static PerfArgs ParsePerfArgs(int argc, char** argv)
         std::string key = a.substr(0, pos);
         std::string val = a.substr(pos + 1);
         if (key == "--warmup") {
-            args.warmup = std::stoi(val);
+            args.warmup = ParseStrictInt(val);
         } else if (key == "--iters") {
-            args.iters = std::stoi(val);
+            args.iters = ParseStrictInt(val);
         } else if (key == "--peak") {
-            args.peakHbmGbps = std::stod(val);
+            args.peakHbmGbps = ParseStrictDouble(val);
         } else if (key == "--only") {
             args.only = val;
         }
+    }
+    if (args.warmup < 0 || args.iters <= 0 || args.peakHbmGbps < 0.0) {
+        throw std::invalid_argument("warmup and peak must be nonnegative, and iters must be positive");
     }
     return args;
 }
@@ -795,7 +820,13 @@ static std::vector<PerfCase> BuildPerfCases()
 
 int main(int argc, char** argv)
 {
-    PerfArgs args = ParsePerfArgs(argc, argv);
+    PerfArgs args;
+    try {
+        args = ParsePerfArgs(argc, argv);
+    } catch (const std::exception& error) {
+        std::cerr << "Invalid performance arguments: " << error.what() << std::endl;
+        return 2;
+    }
     int warmup = args.warmup;
     int iters = args.iters;
     double peakHbmGbps = args.peakHbmGbps;
