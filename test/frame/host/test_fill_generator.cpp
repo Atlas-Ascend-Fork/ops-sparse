@@ -83,11 +83,14 @@ bool CheckSparseAndRepeatability()
 bool CheckHintAndConversions()
 {
     sparse_test::SparseFillGenerator generator(42);
+    const auto sparseHint = generator.generateCsr(8, 20, 3);
+    const auto unevenHint = generator.generateCsr(8, 20, 13);
     const auto lowHint = generator.generateCsr(8, 20, 8);
     const auto highHint = generator.generateCsr(8, 20, 152);
     const auto coo = generator.generateCoo(8, 20, 160);
     const auto csc = generator.generateCsc(8, 20, 160);
-    const bool passed = ValidCsr(lowHint) && lowHint.nnz == 8 && ValidCsr(highHint) && highHint.nnz == 152 &&
+    const bool passed = ValidCsr(sparseHint) && sparseHint.nnz == 3 && ValidCsr(unevenHint) && unevenHint.nnz == 13 &&
+                        ValidCsr(lowHint) && lowHint.nnz == 8 && ValidCsr(highHint) && highHint.nnz == 152 &&
                         coo.nnz == 160 && coo.rowIndices.size() == 160 && coo.colIndices.size() == 160 &&
                         csc.nnz == 160 && csc.colOffsets.front() == 0 && csc.colOffsets.back() == 160 &&
                         csc.rowIndices.size() == 160 && ValidCsr(sparse_test::cooToCsr(coo)) &&

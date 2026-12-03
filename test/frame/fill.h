@@ -76,16 +76,16 @@ public:
         if (rows <= 0 || cols <= 0) return out;
         std::uniform_real_distribution<float> emptyDist(0.0f, 1.0f);
         std::uniform_real_distribution<float> valDist(static_cast<float>(valueLo_), static_cast<float>(valueHi_));
-        double density = 1.0 - sparsity_;
-        std::binomial_distribution<int> nnzDist(static_cast<int>(cols), density);
+        std::binomial_distribution<int> nnzDist(static_cast<int>(cols), 1.0 - sparsity_);
         int64_t currentNnz = 0;
         std::vector<int> visited(cols, -1);
         std::vector<int> rowCols;
+        const auto hint = distributeHint(rows, nnzHint);
         for (int64_t i = 0; i < rows; i++) {
             out.rowOffsets[i] = static_cast<int32_t>(currentNnz);
             if (emptyRowProb_ > 0.0 && emptyDist(rng_) < static_cast<float>(emptyRowProb_)) continue;
-            int targetNnz = (nnzHint > 0) ? static_cast<int>(nnzHint / std::max<int64_t>(1, rows)) : nnzDist(rng_);
-            targetNnz = std::min(targetNnz, static_cast<int>(cols));
+            const int64_t requested = (nnzHint > 0) ? hint.perRow + (i < hint.remainder) : nnzDist(rng_);
+            const int targetNnz = static_cast<int>(std::min(requested, cols));
             if (targetNnz <= 0) continue;
             int attempt = 0;
             while (static_cast<int>(rowCols.size()) < targetNnz && attempt < targetNnz * 4) {
@@ -147,6 +147,17 @@ public:
     }
 
 private:
+    struct HintDistribution {
+        int64_t perRow;
+        int64_t remainder;
+    };
+
+    static HintDistribution distributeHint(int64_t rows, int64_t nnzHint) {
+        if (nnzHint <= 0) return {0, 0};
+        const int64_t divisor = std::max<int64_t>(1, rows);
+        return {nnzHint / divisor, nnzHint % divisor};
+    }
+
     std::mt19937 rng_;
     double sparsity_ = 0.9;
     double emptyRowProb_ = 0.0;
