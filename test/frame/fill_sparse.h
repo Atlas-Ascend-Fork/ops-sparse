@@ -354,7 +354,7 @@ inline CsrMatrix makeMissingDiagTriangularCsr(int64_t m, bool lower, uint32_t se
     int64_t currentNnz = 0;
     for (int64_t i = 0; i < m; i++) {
         out.rowOffsets[i] = static_cast<int32_t>(currentNnz);
-        if (i == 1 && m > 2) {
+        if (i == std::min<int64_t>(1, m - 1)) {
             if (lower && i > 0) {
                 out.colIndices.push_back(0);
                 out.values.push_back(offDist(rng));
