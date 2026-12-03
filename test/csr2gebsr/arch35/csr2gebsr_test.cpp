@@ -415,11 +415,16 @@ protected:
         DeviceBuffer dBsrVal;
         int nnzb;
         bool skip;
+        bool ready;
+        std::string error;
     };
     ConvertPrereq PrepareConvertTest() {
         ConvertPrereq pr{};
         auto bs = QueryBufferSize();
-        if (bs.status != ACL_SPARSE_STATUS_SUCCESS) { pr.skip = true; return pr; }
+        if (bs.status != ACL_SPARSE_STATUS_SUCCESS) {
+            pr.error = "buffer-size query failed: " + std::to_string(bs.status);
+            return pr;
+        }
         pr.dWorkspace = AllocWorkspace(bs.bufSize);
         auto dCsr = CopyCsrToDevice();
         pr.dBsrRowPtr = AllocBsrRowPtr();
@@ -430,9 +435,18 @@ protected:
             reinterpret_cast<int*>(dCsr.dColIndA.get()),
             descrC_->cget(), reinterpret_cast<int*>(pr.dBsrRowPtr.get()),
             rowBlockDim_, colBlockDim_, &pr.nnzb, pr.dWorkspace.get());
-        if (retNnz != ACL_SPARSE_STATUS_SUCCESS) { pr.skip = true; return pr; }
-        aclrtSynchronizeStream(stream_);
-        if (pr.nnzb <= 0) { pr.skip = true; return pr; }
+        auto syncStatus = aclrtSynchronizeStream(stream_);
+        if (retNnz != ACL_SPARSE_STATUS_SUCCESS || syncStatus != ACL_SUCCESS) {
+            pr.error = "Nnz preparation failed: status=" + std::to_string(retNnz) +
+                ", synchronization=" + std::to_string(syncStatus);
+            return pr;
+        }
+        if (pr.nnzb < 0) {
+            pr.error = "Nnz preparation returned a negative block count";
+            return pr;
+        }
+        pr.ready = true;
+        if (pr.nnzb == 0) { pr.skip = true; return pr; }
         pr.dBsrColInd = DeviceBuffer::alloc(pr.nnzb * sizeof(int32_t));
         pr.dBsrVal = DeviceBuffer::alloc(pr.nnzb * rowBlockDim_ * colBlockDim_ * sizeof(float));
         return pr;
@@ -590,6 +604,7 @@ TEST_F(Csr2GebsrExceptionTest, MatrixTypeNotGeneral) {
  // Exception 12: NULL csrValA (nnz > 0, tested via Convert step)
  TEST_F(Csr2GebsrExceptionTest, NullCsrValA) {
      auto pr = PrepareConvertTest();
+     ASSERT_TRUE(pr.ready) << pr.error;
      if (pr.skip) { GTEST_SKIP() << "nnzb=0, null csrValA check not applicable"; }
      auto dCsr = CopyCsrToDevice();
      auto ret = aclsparseScsr2gebsr(
@@ -608,6 +623,7 @@ TEST_F(Csr2GebsrExceptionTest, MatrixTypeNotGeneral) {
 // Exception 13: NULL csrColIndA (nnz > 0, tested via Convert step)
 TEST_F(Csr2GebsrExceptionTest, NullCsrColIndA) {
     auto pr = PrepareConvertTest();
+    ASSERT_TRUE(pr.ready) << pr.error;
     if (pr.skip) { GTEST_SKIP() << "nnzb=0, null csrColIndA check not applicable"; }
     auto dCsr = CopyCsrToDevice();
     auto ret = aclsparseScsr2gebsr(
@@ -626,6 +642,7 @@ TEST_F(Csr2GebsrExceptionTest, NullCsrColIndA) {
 // Exception 14: NULL bsrValC (nnzb > 0, tested via Convert step)
 TEST_F(Csr2GebsrExceptionTest, NullBsrValC) {
     auto pr = PrepareConvertTest();
+    ASSERT_TRUE(pr.ready) << pr.error;
     if (pr.skip) { GTEST_SKIP() << "nnzb=0, null bsrValC check not applicable"; }
     auto dCsr = CopyCsrToDevice();
     auto ret = aclsparseScsr2gebsr(
@@ -644,6 +661,7 @@ TEST_F(Csr2GebsrExceptionTest, NullBsrValC) {
 // Exception 15: NULL bsrColIndC (nnzb > 0, tested via Convert step)
 TEST_F(Csr2GebsrExceptionTest, NullBsrColIndC) {
     auto pr = PrepareConvertTest();
+    ASSERT_TRUE(pr.ready) << pr.error;
     if (pr.skip) { GTEST_SKIP() << "nnzb=0, null bsrColIndC check not applicable"; }
     auto dCsr = CopyCsrToDevice();
     auto ret = aclsparseScsr2gebsr(
