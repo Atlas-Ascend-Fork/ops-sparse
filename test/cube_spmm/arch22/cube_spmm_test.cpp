@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cerrno>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
@@ -693,6 +694,22 @@ static bool RunDescriptorValidationCases(aclsparseHandle_t handle)
     return pass;
 }
 
+static bool ParseStrictInt32(const char* text, int32_t& output)
+{
+    if (text == nullptr || *text == '\0') {
+        return false;
+    }
+    errno = 0;
+    char* end = nullptr;
+    const long parsed = std::strtol(text, &end, 10);
+    if (errno == ERANGE || end == text || *end != '\0' ||
+        parsed < std::numeric_limits<int32_t>::min() || parsed > std::numeric_limits<int32_t>::max()) {
+        return false;
+    }
+    output = static_cast<int32_t>(parsed);
+    return true;
+}
+
 static bool PrepareTestInputs(
     int argc, char **argv,
     int64_t &M, int64_t &K, int64_t &N, int64_t &nnz,
@@ -731,9 +748,14 @@ static bool PrepareTestInputs(
     }
 
     std::string mtxPath = argv[1];
-    numCores = (argc > 2) ? std::atoi(argv[2]) : 20;
-    deviceId = (argc > 3) ? std::atoi(argv[3]) : 0;
-    N = (argc > 4) ? std::atoi(argv[4]) : kN;
+    int32_t columns = kN;
+    if ((argc > 2 && !ParseStrictInt32(argv[2], numCores)) ||
+        (argc > 3 && !ParseStrictInt32(argv[3], deviceId)) ||
+        (argc > 4 && !ParseStrictInt32(argv[4], columns))) {
+        std::cerr << "Invalid integer argument" << std::endl;
+        return false;
+    }
+    N = columns;
     if (N <= 0) {
         std::cerr << "N must be positive" << std::endl;
         return false;
