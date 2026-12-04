@@ -22,8 +22,8 @@
 
 using Entry = std::tuple<int32_t, int32_t, float>;
 
-static bool CheckMtx(const std::string& path, const std::string& name, const std::string& contents,
-                     int64_t rows, int64_t cols, std::vector<Entry> expected, bool supported)
+static bool CheckMtx(const std::string& path, const std::string& name, const std::string& contents, int64_t rows,
+                     int64_t cols, std::vector<Entry> expected, bool supported)
 {
     {
         std::ofstream file(path);
@@ -41,9 +41,87 @@ static bool CheckMtx(const std::string& path, const std::string& name, const std
     std::sort(actual.begin(), actual.end());
     std::sort(expected.begin(), expected.end());
     const bool passed = supported ? (m == rows && k == cols && nnz == static_cast<int64_t>(expected.size()) &&
-                                     actual == expected) : (nnz < 0 && result.empty());
+                                     actual == expected) :
+                                    (nnz < 0 && result.empty());
     std::cout << name << ": nnz=" << nnz << " " << (passed ? "PASS" : "FAIL") << '\n';
     return passed;
+}
+
+template <typename Check>
+static void CheckSupportedInputs(const Check& check)
+{
+    const std::vector<Entry> full = {{0, 0, 2}, {0, 1, 3}, {1, 0, 3}, {1, 1, 5}};
+    check("real symmetric lower",
+          "%%MatrixMarket matrix coordinate real symmetric\n% comment\n"
+          "2 2 3\n1 1 2\n2 1 3\n2 2 5\n",
+          2, 2, full);
+    check("mixed-case types",
+          "%%MatrixMarket Matrix Coordinate REAL Symmetric\n"
+          "2 2 3\n1 1 2\n2 1 3\n2 2 5\n",
+          2, 2, full);
+    check("legacy headerless coordinate input", "% comment\n2 2 2\n1 2 3\n2 1\n", 2, 2, {{0, 1, 3}, {1, 0, 1}});
+    check("real symmetric upper",
+          "%%MatrixMarket matrix coordinate real symmetric\n"
+          "2 2 3\n1 1 2\n1 2 3\n2 2 5\n",
+          2, 2, full);
+    check("equivalent general",
+          "%%MatrixMarket matrix coordinate real general\n"
+          "2 2 4\n1 1 2\n1 2 3\n2 1 3\n2 2 5\n",
+          2, 2, full);
+    check("integer symmetric",
+          "%%MatrixMarket matrix coordinate integer symmetric\n"
+          "2 2 3\n1 1 2\n2 1 3\n2 2 5\n",
+          2, 2, full);
+    check("pattern symmetric",
+          "%%MatrixMarket matrix coordinate pattern symmetric\n"
+          "2 2 2\n1 1\n2 1\n",
+          2, 2, {{0, 0, 1}, {0, 1, 1}, {1, 0, 1}});
+    check("rectangular general",
+          "%%MatrixMarket matrix coordinate real general\n"
+          "2 3 2\n1 3 2\n2 1 3\n",
+          2, 3, {{0, 2, 2}, {1, 0, 3}});
+    check("diagonal not duplicated",
+          "%%MatrixMarket matrix coordinate real symmetric\n"
+          "2 2 2\n1 1 2\n2 2 5\n",
+          2, 2, {{0, 0, 2}, {1, 1, 5}});
+    check("empty general", "%%MatrixMarket matrix coordinate real general\n2 2 0\n", 2, 2, {});
+}
+
+template <typename Check>
+static void CheckEntryCountsAndInvalidInputs(const Check& check)
+{
+    check("entry after zero count",
+          "%%MatrixMarket matrix coordinate real general\n"
+          "2 2 0\n1 1 7\n",
+          0, 0, {}, false);
+    check("entry after declared count",
+          "%%MatrixMarket matrix coordinate integer general\n"
+          "2 2 1\n1 1 7\n% trailing comment\n2 1 5\n",
+          0, 0, {}, false);
+    check("trailing whitespace and comment",
+          "%%MatrixMarket matrix coordinate real general\n"
+          "2 2 1\n1 1 7\n \t\r\n% trailing comment\n",
+          2, 2, {{0, 0, 7}});
+    check("unsupported complex",
+          "%%MatrixMarket matrix coordinate complex general\n"
+          "2 2 1\n1 1 2 3\n",
+          0, 0, {}, false);
+    check("unsupported skew symmetry",
+          "%%MatrixMarket matrix coordinate real skew-symmetric\n"
+          "2 2 1\n2 1 3\n",
+          0, 0, {}, false);
+    check("unsupported array",
+          "%%MatrixMarket matrix array real general\n"
+          "2 2\n1\n2\n3\n4\n",
+          0, 0, {}, false);
+    check("row outside dimensions",
+          "%%MatrixMarket matrix coordinate real symmetric\n"
+          "2 2 1\n3 1 4\n",
+          0, 0, {}, false);
+    check("column below one",
+          "%%MatrixMarket matrix coordinate real general\n"
+          "2 2 1\n1 0 4\n",
+          0, 0, {}, false);
 }
 
 int main(int argc, char** argv)
@@ -60,36 +138,8 @@ int main(int argc, char** argv)
         ++checks;
         failures += !CheckMtx(path, name, contents, rows, cols, expected, supported);
     };
-    const std::vector<Entry> full = {{0, 0, 2}, {0, 1, 3}, {1, 0, 3}, {1, 1, 5}};
-    check("real symmetric lower", "%%MatrixMarket matrix coordinate real symmetric\n% comment\n"
-          "2 2 3\n1 1 2\n2 1 3\n2 2 5\n", 2, 2, full);
-    check("mixed-case types", "%%MatrixMarket Matrix Coordinate REAL Symmetric\n"
-          "2 2 3\n1 1 2\n2 1 3\n2 2 5\n", 2, 2, full);
-    check("legacy headerless coordinate input", "% comment\n2 2 2\n1 2 3\n2 1\n",
-          2, 2, {{0, 1, 3}, {1, 0, 1}});
-    check("real symmetric upper", "%%MatrixMarket matrix coordinate real symmetric\n"
-          "2 2 3\n1 1 2\n1 2 3\n2 2 5\n", 2, 2, full);
-    check("equivalent general", "%%MatrixMarket matrix coordinate real general\n"
-          "2 2 4\n1 1 2\n1 2 3\n2 1 3\n2 2 5\n", 2, 2, full);
-    check("integer symmetric", "%%MatrixMarket matrix coordinate integer symmetric\n"
-          "2 2 3\n1 1 2\n2 1 3\n2 2 5\n", 2, 2, full);
-    check("pattern symmetric", "%%MatrixMarket matrix coordinate pattern symmetric\n"
-          "2 2 2\n1 1\n2 1\n", 2, 2, {{0, 0, 1}, {0, 1, 1}, {1, 0, 1}});
-    check("rectangular general", "%%MatrixMarket matrix coordinate real general\n"
-          "2 3 2\n1 3 2\n2 1 3\n", 2, 3, {{0, 2, 2}, {1, 0, 3}});
-    check("diagonal not duplicated", "%%MatrixMarket matrix coordinate real symmetric\n"
-          "2 2 2\n1 1 2\n2 2 5\n", 2, 2, {{0, 0, 2}, {1, 1, 5}});
-    check("empty general", "%%MatrixMarket matrix coordinate real general\n2 2 0\n", 2, 2, {});
-    check("unsupported complex", "%%MatrixMarket matrix coordinate complex general\n"
-          "2 2 1\n1 1 2 3\n", 0, 0, {}, false);
-    check("unsupported skew symmetry", "%%MatrixMarket matrix coordinate real skew-symmetric\n"
-          "2 2 1\n2 1 3\n", 0, 0, {}, false);
-    check("unsupported array", "%%MatrixMarket matrix array real general\n"
-          "2 2\n1\n2\n3\n4\n", 0, 0, {}, false);
-    check("row outside dimensions", "%%MatrixMarket matrix coordinate real symmetric\n"
-          "2 2 1\n3 1 4\n", 0, 0, {}, false);
-    check("column below one", "%%MatrixMarket matrix coordinate real general\n"
-          "2 2 1\n1 0 4\n", 0, 0, {}, false);
+    CheckSupportedInputs(check);
+    CheckEntryCountsAndInvalidInputs(check);
     std::cout << "Checks: " << checks << ", failures: " << failures << '\n';
     return failures == 0 ? 0 : 1;
 }

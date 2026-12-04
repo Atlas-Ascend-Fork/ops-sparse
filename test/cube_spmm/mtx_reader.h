@@ -64,9 +64,8 @@ inline bool ReadMtxHeader(std::istream& file, MtxHeader& header)
             continue;
         }
         std::istringstream dims(line);
-        return (dims >> header.rows >> header.cols >> header.stored) &&
-               header.rows > 0 && header.cols > 0 && header.stored >= 0 &&
-               (header.symmetry != "symmetric" || header.rows == header.cols);
+        return (dims >> header.rows >> header.cols >> header.stored) && header.rows > 0 && header.cols > 0 &&
+               header.stored >= 0 && (header.symmetry != "symmetric" || header.rows == header.cols);
     }
     return false;
 }
@@ -87,7 +86,7 @@ inline bool ReadMtxEntry(std::istream& file, const MtxHeader& header, CooElem& e
         if (!header.field.empty()) {
             return false;
         }
-        value = 1.0f;  // Legacy headerless input permits omitted values.
+        value = 1.0f; // Legacy headerless input permits omitted values.
     }
     elem = {row - 1, col - 1, aclsparse::Float32ToFloat16Bits(value)};
     return true;
@@ -116,6 +115,14 @@ inline std::vector<CooElem> ReadMtx(const std::string& path, int64_t& M, int64_t
         elems.push_back(elem);
         if (header.symmetry == "symmetric" && elem.row != elem.col) {
             elems.push_back({elem.col, elem.row, elem.val});
+        }
+    }
+    std::string line;
+    while (std::getline(file, line)) {
+        const auto first = line.find_first_not_of(" \t\r");
+        if (first != std::string::npos && line[first] != '%') {
+            std::cerr << "Unexpected Matrix Market entry after declared count" << std::endl;
+            return {};
         }
     }
     nnz = static_cast<int64_t>(elems.size());
