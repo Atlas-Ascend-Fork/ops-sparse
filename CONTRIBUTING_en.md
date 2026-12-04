@@ -73,7 +73,7 @@ If the requirement is accepted, the [SIG members](https://gitcode.com/cann/commu
 |------|------|---------|
 | Code deliverables | Provide the operator host-side implementation, device-side kernel implementation, and operator test files | [Quick start](docs/QUICKSTART_en.md) |
 | Documentation deliverables | The operator description document is mandatory and must be placed in `sparse/${operator}/README.md`; test and reproduction instructions go in `test/${operator}/README.md`; other documents are optional as appropriate | Refer to existing operator READMEs (such as [sparse/spmv/README_en.md](sparse/spmv/README_en.md) and [test/spmv/README_en.md](test/spmv/README_en.md)) |
-| Accuracy requirement | Newly contributed operators must meet the accuracy standard | [Ecosystem operator open-source accuracy standard](https://gitcode.com/cann/opbase/blob/master/docs/zh/ops_precision_standard/experimental_standard.md) |
+| Accuracy requirement | Newly contributed operators must meet the accuracy standard | [Ecosystem operator open-source accuracy standard](https://gitcode.com/cann/opbase/blob/master/docs/zh/ops_precision_standard/mixed_tolerance_standard.md) |
 
 **Compliance checks:**
 
