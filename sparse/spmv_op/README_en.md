@@ -1,0 +1,402 @@
+# aclsparseSpMVOp Operator Documentation
+
+## Operator Overview
+
+**Sparse matrix-vector multiplication (with an independent output vector + customizable epilogue)**.
+
+It computes the following expression:
+
+$$
+\mathbf{Z}_i = \text{epilogue}\!\left(\alpha \sum_k \text{op}(A_{ik}) \cdot X_k + \beta \cdot Y_i\right)
+$$
+
+where:
+- $A$ is an $m \times k$ sparse matrix (CSR format)
+- $X$ is a dense vector of length $k$ (input)
+- $Y$ is a dense vector of length $m$ (an additional additive input, different from the "output" role in standard SpMV)
+- $Z$ is a dense vector of length $m$ (output; it can alias $Y$ to achieve in-place)
+- $\alpha$, $\beta$ are scalars and can be HOST or DEVICE pointers
+- $\text{epilogue}$ is a custom elementwise function (fixed to identity on the NPU side, meaning no additional operation)
+
+This operator targets the cuSPARSE `cusparseSpMVOp()` [EXPERIMENTAL]. Its main features:
+- **Deterministic (bit-wise repeatable)**: guaranteed by both ALG1/ALG2
+- **High-precision accumulation**: uses the Priest doubly compensated dot product (FP32 accumulation precision equivalent to rtol ≤ 1e-6)
+- **Asynchronous execution support**: all 7 API functions return asynchronously
+- **Unsorted index support**
+- **Value update support (ALG1)**: updates the CSR value array without rebuilding descr/plan
+
+## Interface List
+
+| Interface | Description |
+|--------|------|
+| `aclsparseSpMVOp_bufferSize` | Obtains the workspace size |
+| `aclsparseSpMVOp_createDescr` | Creates the descriptor and executes preprocessing |
+| `aclsparseSpMVOp_destroyDescr` | Destroys the descriptor |
+| `aclsparseSpMVOp_createPlan` | Creates the execution plan |
+| `aclsparseSpMVOp_destroyPlan` | Destroys the execution plan |
+| `aclsparseSpMVOp_setGlobalUserData` | Sets the epilogue user data (a no-op on the NPU side) |
+| `aclsparseSpMVOp` | Executes the computation |
+
+## Product support
+
+| Product Series | Support Status |
+|---------|---------|
+| Ascend 950PR&950DT products (arch35) | ✅ |
+
+## Interface Details
+
+### aclsparseSpMVOp_bufferSize
+
+#### Function prototype
+
+```c
+aclsparseStatus_t aclsparseSpMVOp_bufferSize(
+    aclsparseHandle_t handle,
+    aclsparseOperation_t opA,
+    aclsparseConstSpMatDescr_t matA,
+    aclsparseConstDnVecDescr_t vecX,
+    aclsparseConstDnVecDescr_t vecY,
+    aclsparseDnVecDescr_t vecZ,
+    aclDataType computeType,
+    aclsparseSpMVOpAlg_t alg,
+    size_t *bufferSize);
+```
+
+#### Parameter description
+
+| Parameter | Input/Output | Parameter Type | Description | Memory Location |
+|--------|---------|---------|------|---------|
+| handle | IN | `aclsparseHandle_t` | aclsparse handle | Host |
+| opA | IN | `aclsparseOperation_t` | op(A); only `ACL_SPARSE_OP_NON_TRANSPOSE` is supported | Host |
+| matA | IN | `aclsparseConstSpMatDescr_t` | CSR sparse matrix descriptor | Host |
+| vecX | IN | `aclsparseConstDnVecDescr_t` | Dense vector X (can be NULL) | Host |
+| vecY | IN | `aclsparseConstDnVecDescr_t` | Dense vector Y (can be NULL) | Host |
+| vecZ | IN | `aclsparseDnVecDescr_t` | Dense vector Z (can be NULL) | Host |
+| computeType | IN | `aclDataType` | Computation type; only `ACL_FLOAT` | Host |
+| alg | IN | `aclsparseSpMVOpAlg_t` | Algorithm selection | Host |
+| bufferSize | OUT | `size_t *` | Returns the required workspace size in bytes | Host |
+
+#### Constraints
+
+| Constraint | Description |
+|------|------|
+| ALG1/DEFAULT | `bufferSize` returns 0 (no workspace required) |
+| ALG2 | `bufferSize` returns the total size of the six blocks header + reorder + tmpReorder + scratch + tmpScratch + bin_edge (aligned to 64 bytes) |
+| matA format | Must be CSR |
+| matA value type | Must be FP32 |
+| colInd type | Must be int32 |
+| rowOffsets type | int32 or int64 |
+
+---
+
+### aclsparseSpMVOp_createDescr
+
+#### Function prototype
+
+```c
+aclsparseStatus_t aclsparseSpMVOp_createDescr(
+    aclsparseHandle_t handle,
+    aclsparseSpMVOpDescr_t *descr,
+    aclsparseOperation_t opA,
+    aclsparseConstSpMatDescr_t matA,
+    aclsparseConstDnVecDescr_t vecX,
+    aclsparseConstDnVecDescr_t vecY,
+    aclsparseDnVecDescr_t vecZ,
+    aclDataType computeType,
+    aclsparseSpMVOpAlg_t alg,
+    void *buffer);
+```
+
+#### Parameter description
+
+| Parameter | Input/Output | Parameter Type | Description | Memory Location |
+|--------|---------|---------|------|---------|
+| handle | IN | `aclsparseHandle_t` | aclsparse handle | Host |
+| descr | OUT | `aclsparseSpMVOpDescr_t *` | Output descriptor | Host |
+| opA | IN | `aclsparseOperation_t` | op(A) | Host |
+| matA | IN | `aclsparseConstSpMatDescr_t` | CSR sparse matrix descriptor | Host |
+| vecX | IN | `aclsparseConstDnVecDescr_t` | Dense vector X | Host |
+| vecY | IN | `aclsparseConstDnVecDescr_t` | Dense vector Y | Host |
+| vecZ | IN | `aclsparseDnVecDescr_t` | Dense vector Z | Host |
+| computeType | IN | `aclDataType` | Computation type | Host |
+| alg | IN | `aclsparseSpMVOpAlg_t` | Algorithm selection | Host |
+| buffer | IN | `void *` | workspace buffer (required for ALG2) | Device |
+
+#### Constraints
+
+| Constraint | Description |
+|------|------|
+| Buffer required for ALG2 | For the ALG2 algorithm, buffer cannot be NULL and must be ≥ the value returned by bufferSize |
+| buffer lifecycle | buffer must remain valid until descr is destroyed |
+| Asynchronous launch | If the ALG2 preprocessing contains a kernel launch, it executes asynchronously on the stream |
+
+---
+
+### aclsparseSpMVOp_destroyDescr
+
+#### Function prototype
+
+```c
+aclsparseStatus_t aclsparseSpMVOp_destroyDescr(aclsparseSpMVOpDescr_t descr);
+```
+
+#### Parameter description
+
+| Parameter | Input/Output | Parameter Type | Description | Memory Location |
+|--------|---------|---------|------|---------|
+| descr | IN | `aclsparseSpMVOpDescr_t` | Descriptor to destroy | Host |
+
+#### Constraints
+
+| Constraint | Description |
+|------|------|
+| Idempotent semantics | When descr is nullptr, SUCCESS is returned directly |
+
+---
+
+### aclsparseSpMVOp_createPlan
+
+#### Function prototype
+
+```c
+aclsparseStatus_t aclsparseSpMVOp_createPlan(
+    aclsparseHandle_t handle,
+    aclsparseSpMVOpDescr_t descr,
+    aclsparseSpMVOpPlan_t *plan,
+    const void *epilogueLTOBuffer,
+    size_t epilogueLTOBufferSize);
+```
+
+#### Parameter description
+
+| Parameter | Input/Output | Parameter Type | Description | Memory Location |
+|--------|---------|---------|------|---------|
+| handle | IN | `aclsparseHandle_t` | aclsparse handle | Host |
+| descr | IN | `aclsparseSpMVOpDescr_t` | Descriptor from createDescr (non-const, matching cuSPARSE) | Host |
+| plan | OUT | `aclsparseSpMVOpPlan_t *` | Output execution plan | Host |
+| epilogueLTOBuffer | IN | `const void *` | epilogue LTO-IR (must be NULL on the NPU side) | Host |
+| epilogueLTOBufferSize | IN | `size_t` | LTO-IR size (must be 0 on the NPU side) | Host |
+
+#### Constraints
+
+| Constraint | Description |
+|------|------|
+| Epilogue not supported | The NPU side uses the identity epilogue; passing a non-NULL LTO-IR returns `ACL_SPARSE_STATUS_NOT_SUPPORTED` |
+
+---
+
+### aclsparseSpMVOp_destroyPlan
+
+#### Function prototype
+
+```c
+aclsparseStatus_t aclsparseSpMVOp_destroyPlan(aclsparseSpMVOpPlan_t plan);
+```
+
+#### Parameter description
+
+| Parameter | Input/Output | Parameter Type | Description | Memory Location |
+|--------|---------|---------|------|---------|
+| plan | IN | `aclsparseSpMVOpPlan_t` | Execution plan to destroy | Host |
+
+#### Constraints
+
+| Constraint | Description |
+|------|------|
+| Idempotent semantics | When plan is nullptr, SUCCESS is returned directly |
+
+---
+
+### aclsparseSpMVOp_setGlobalUserData
+
+#### Function prototype
+
+```c
+aclsparseStatus_t aclsparseSpMVOp_setGlobalUserData(
+    aclsparseHandle_t handle,
+    aclsparseSpMVOpPlan_t plan,
+    const char *epilogueDataName,
+    void *epilogueData,
+    size_t epilogueDataSize);
+```
+
+#### Parameter description
+
+| Parameter | Input/Output | Parameter Type | Description | Memory Location |
+|--------|---------|---------|------|---------|
+| handle | IN | `aclsparseHandle_t` | aclsparse handle | Host |
+| plan | IN | `aclsparseSpMVOpPlan_t` | Execution plan | Host |
+| epilogueDataName | IN | `const char *` | epilogue data variable name | Host |
+| epilogueData | IN | `void *` | epilogue data (non-const, matching cuSPARSE) | Host |
+| epilogueDataSize | IN | `size_t` | Data size in bytes | Host |
+
+#### Constraints
+
+| Constraint | Description |
+|------|------|
+| A no-op on the NPU side | The identity epilogue requires no auxiliary data; SUCCESS is returned directly |
+
+---
+
+### aclsparseSpMVOp (Main Execution Entry)
+
+#### Function prototype
+
+```c
+aclsparseStatus_t aclsparseSpMVOp(
+    aclsparseHandle_t handle,
+    aclsparseSpMVOpPlan_t plan,
+    const void *alpha,
+    const void *beta,
+    aclsparseConstDnVecDescr_t vecX,
+    aclsparseConstDnVecDescr_t vecY,
+    aclsparseDnVecDescr_t vecZ);
+```
+
+#### Parameter description
+
+| Parameter | Input/Output | Parameter Type | Description | Memory Location |
+|--------|---------|---------|------|---------|
+| handle | IN | `aclsparseHandle_t` | aclsparse handle | Host |
+| plan | IN | `aclsparseSpMVOpPlan_t` | Execution plan | Host |
+| alpha | IN | `const void *` | Scalar α (FP32 type, HOST or DEVICE pointer, determined by the handle pointerMode) | Host/Device |
+| beta | IN | `const void *` | Scalar β (FP32 type, HOST or DEVICE pointer) | Host/Device |
+| vecX | IN | `aclsparseConstDnVecDescr_t` | Dense vector X | Host |
+| vecY | IN | `aclsparseConstDnVecDescr_t` | Dense vector Y | Host |
+| vecZ | IN/OUT | `aclsparseDnVecDescr_t` | Dense vector Z (output) | Host |
+
+#### Constraints
+
+| Constraint | Description |
+|------|------|
+| alpha/beta pointer type | Set by `aclsparseSetPointerMode`; dereferenced directly for HOST, and read from Device memory for DEVICE |
+| vecZ alias | vecZ can share Device memory with vecY (in-place semantics) |
+| Asynchronous return | After the call, the kernel is enqueued to the stream associated with the handle, and the function returns immediately |
+| Determinism | Both ALG1/ALG2 provide bit-wise repeatable results |
+
+## Supported sparse formats
+
+| Format | Supported | Description |
+|------|------|------|
+| CSR | ✅ | The only supported format; colIndType must be int32, and rowOffsetsType can be int32 or int64 |
+| COO | ❌ | |
+| CSC | ❌ | |
+| BSR | ❌ | |
+| Blocked-ELL | ❌ | |
+| Sliced-ELL | ❌ | |
+
+## Supported Algorithms
+
+| Algorithm | Description |
+|------|------|
+| `ACL_SPARSE_SPMVOP_ALG_DEFAULT` | Default algorithm, currently equivalent to ALG1 |
+| `ACL_SPARSE_SPMVOP_ALG1` | Deterministic algorithm; supports updating the CSR value array without rebuilding descr/plan |
+| `ACL_SPARSE_SPMVOP_ALG2` | Deterministic algorithm; partitions by nnz load balancing, performance may be higher, but value updates are not supported and a larger workspace is required |
+
+## Invocation example
+
+```cpp
+#include <stdio.h>
+#include <stdlib.h>
+#include "cann_ops_sparse.h"
+#include "acl/acl.h"
+
+// Error macros: simplify return value checks
+#define CHECK_STATUS(call)                                                      \
+    do {                                                                        \
+        aclsparseStatus_t _st = (call);                                         \
+        if (_st != ACL_SPARSE_STATUS_SUCCESS) {                                 \
+            fprintf(stderr, "ERROR: %s failed at line %d, status=%d\n",         \
+                    #call, __LINE__, static_cast<int>(_st));                     \
+            exit(EXIT_FAILURE);                                                 \
+        }                                                                       \
+    } while (0)
+
+#define CHECK_ALLOC(ptr)                                                        \
+    do {                                                                        \
+        if ((ptr) == nullptr) {                                                 \
+            fprintf(stderr, "ERROR: allocation failed at line %d\n", __LINE__); \
+            exit(EXIT_FAILURE);                                                 \
+        }                                                                       \
+    } while (0)
+
+#define CHECK_ACL_RT(call)                                                      \
+    do {                                                                        \
+        aclError _st = (call);                                                  \
+        if (_st != ACL_SUCCESS) {                                               \
+            fprintf(stderr, "ERROR: %s failed at line %d, status=%d\n",         \
+                    #call, __LINE__, static_cast<int>(_st));                     \
+            exit(EXIT_FAILURE);                                                 \
+        }                                                                       \
+    } while (0)
+
+int main() {
+    aclrtStream stream = nullptr;  // stream creation omitted here
+    int64_t rows = 4, cols = 4, nnz = 5;
+
+    // ...device memory allocation omitted here...
+    int32_t *csrRowOffsets = nullptr;  // Device pointer
+    int32_t *csrColInd = nullptr;       // Device pointer
+    float *csrValues = nullptr;         // Device pointer
+    float *x = nullptr, *y = nullptr, *z = nullptr;  // Device pointers
+
+    // 1. Create the handle
+    aclsparseHandle_t handle = nullptr;
+    CHECK_STATUS(aclsparseCreate(&handle));
+    CHECK_STATUS(aclsparseSetStream(handle, stream));
+
+    // 2. Create the CSR sparse matrix descriptor matA
+    aclsparseConstSpMatDescr_t matA;
+    CHECK_STATUS(aclsparseCreateConstCsr(&matA, rows, cols, nnz,
+        csrRowOffsets, csrColInd, csrValues,
+        ACL_SPARSE_INDEX_32I, ACL_SPARSE_INDEX_32I,
+        ACL_SPARSE_INDEX_BASE_ZERO, ACL_FLOAT));
+
+    // 3. Create the dense vector descriptors
+    aclsparseConstDnVecDescr_t vecX, vecY;
+    aclsparseDnVecDescr_t vecZ;
+    CHECK_STATUS(aclsparseCreateConstDnVec(&vecX, cols, x, ACL_FLOAT));
+    CHECK_STATUS(aclsparseCreateConstDnVec(&vecY, rows, y, ACL_FLOAT));
+    CHECK_STATUS(aclsparseCreateDnVec(&vecZ, rows, z, ACL_FLOAT));
+
+    // 4. Obtain the workspace size
+    size_t bufferSize = 0;
+    CHECK_STATUS(aclsparseSpMVOp_bufferSize(handle, ACL_SPARSE_OP_NON_TRANSPOSE,
+        matA, vecX, vecY, vecZ, ACL_FLOAT, ACL_SPARSE_SPMVOP_ALG_DEFAULT, &bufferSize));
+
+    // 5. Allocate the workspace (bufferSize=0 for ALG1, nullptr can be passed)
+    void *buffer = nullptr;
+    if (bufferSize > 0) {
+        CHECK_ACL_RT(aclrtMalloc(&buffer, bufferSize, ACL_MEM_MALLOC_HUGE_FIRST));
+    }
+
+    // 6. Create the descriptor (for ALG2, executes the asynchronous preprocessing kernel)
+    aclsparseSpMVOpDescr_t descr = nullptr;
+    CHECK_STATUS(aclsparseSpMVOp_createDescr(handle, &descr, ACL_SPARSE_OP_NON_TRANSPOSE,
+        matA, vecX, vecY, vecZ, ACL_FLOAT, ACL_SPARSE_SPMVOP_ALG_DEFAULT, buffer));
+
+    // 7. Create the execution plan (identity epilogue: NULL, 0)
+    aclsparseSpMVOpPlan_t plan = nullptr;
+    CHECK_STATUS(aclsparseSpMVOp_createPlan(handle, descr, &plan, nullptr, 0));
+
+    // 8. Execute (Z = alpha * A * X + beta * Y)
+    float alpha = 1.0f, beta = 0.0f;
+    CHECK_STATUS(aclsparseSpMVOp(handle, plan, &alpha, &beta, vecX, vecY, vecZ));
+
+    // 9. Synchronize
+    CHECK_ACL_RT(aclrtSynchronizeStream(stream));
+
+    // 10. Clean up (destroy in reverse creation order)
+    aclsparseSpMVOp_destroyPlan(plan);
+    aclsparseSpMVOp_destroyDescr(descr);
+    if (buffer) aclrtFree(buffer);
+    aclsparseDestroyDnVec(vecZ);
+    aclsparseDestroyDnVec(vecY);
+    aclsparseDestroyDnVec(vecX);
+    aclsparseDestroySpMat(matA);
+    aclsparseDestroy(handle);
+
+    return 0;
+}
+
+```
