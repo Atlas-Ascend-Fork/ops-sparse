@@ -63,6 +63,7 @@ aclsparseStatus_t aclsparseGather(
 - 非空输入、索引和输出指针必须位于当前 NPU Device，且在异步执行完成前保持有效
 - vecY.values、vecX.indices 只读；vecX.values 不得与任一输入缓冲区重叠
 - 不需要 workspace，不需要预处理阶段
+- `arch35` 下 AIV 核数等平台能力查询失败返回 `ACL_SPARSE_STATUS_INTERNAL_ERROR`，kernel 下发失败返回 `ACL_SPARSE_STATUS_EXECUTION_FAILED`；`arch22` 下默认 workspace 缺失、索引校验 D2H 拷贝等 ACL 运行时调用失败返回 `ACL_SPARSE_STATUS_INTERNAL_ERROR`（Vector 核数查询失败仅记录 WARN 并按 1 核回退，不返回 `EXECUTION_FAILED`）
 - 支持索引乱序（indices 不需要排序）
 - 支持 `vecX.indices` 中存在重复元素（arch22 下 `nnz` 可大于 `vecY.size`，例如 `vecY.size=1, nnz=2, indices=[0,0]`（base0）会输出同一元素两次，与 `torch.index_select` 语义一致）
 
