@@ -52,7 +52,7 @@ endif()
 
 # Keep the in-tree public API ahead of any older header installed with CANN.
 target_compile_options(spmm_test PRIVATE
-    "SHELL:-iquote ${CMAKE_SOURCE_DIR}/include"
-    "SHELL:-iquote ${CMAKE_SOURCE_DIR}/sparse/common"
-    "SHELL:-iquote ${CMAKE_SOURCE_DIR}/sparse/spmm/arch22"
+    "SHELL:-iquote \"${CMAKE_SOURCE_DIR}/include\""
+    "SHELL:-iquote \"${CMAKE_SOURCE_DIR}/sparse/common\""
+    "SHELL:-iquote \"${CMAKE_SOURCE_DIR}/sparse/spmm/arch22\""
 )

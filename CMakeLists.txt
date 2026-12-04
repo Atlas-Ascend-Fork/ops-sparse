@@ -210,8 +210,8 @@ if(SOC_VERSION_LOWER MATCHES "^ascend950")
 endif()
 
 target_compile_options(${OPS_SPARSE} PRIVATE
-    "$<$<COMPILE_LANGUAGE:ASC>:SHELL:-iquote ${CMAKE_CURRENT_SOURCE_DIR}/include>"
-    "$<$<COMPILE_LANGUAGE:ASC>:SHELL:-iquote ${CMAKE_CURRENT_SOURCE_DIR}/sparse/common>"
+    "$<$<COMPILE_LANGUAGE:ASC>:SHELL:-iquote \"${CMAKE_CURRENT_SOURCE_DIR}/include\">"
+    "$<$<COMPILE_LANGUAGE:ASC>:SHELL:-iquote \"${CMAKE_CURRENT_SOURCE_DIR}/sparse/common\">"
     $<$<COMPILE_LANGUAGE:ASC>:--npu-arch=${NPU_ARCH}>
 )
 
