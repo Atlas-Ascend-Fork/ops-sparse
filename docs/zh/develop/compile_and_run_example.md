@@ -301,18 +301,18 @@
     ```bash
     # 配置 CANN 环境变量（source set_env.sh 后 ASCEND_HOME_PATH 会自动设置）
     source /usr/local/Ascend/cann/set_env.sh
-    # 若为指定路径安装，请替换为：
-    # source ${install_path}/cann/set_env.sh
+    # 若 CANN Toolkit 安装在其他路径，请改为加载 Toolkit 的 set_env.sh：
+    # source /your/cann-toolkit/install/path/cann/set_env.sh
 
     # 若 ops-sparse 安装路径与 CANN 不同，编译时指定路径，运行时也需能找到 libops_sparse.so
-    # export OPS_SPARSE_PATH=/your/ops-sparse/install/path
+    # export OPS_SPARSE_PATH="/your/ops-sparse/install/path/cann"
     # export LD_LIBRARY_PATH="${OPS_SPARSE_PATH}/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     ```
 
     > **说明**：
     >
     > - `source set_env.sh` 会自动设置 `ASCEND_HOME_PATH` 环境变量，CMakeLists.txt 通过该变量定位 CANN 头文件和库文件。
-    > - 若 ops-sparse 的 run 包已安装到 CANN 目录下（参见 [安装 run 包](#安装-run-包)），则 `OPS_SPARSE_PATH` 默认与 `ASCEND_HOME_PATH` 相同，无需额外设置。
+    > - 若 ops-sparse 的 run 包已安装到 CANN 目录下（参见 [安装 run 包](#安装-run-包)），则 `OPS_SPARSE_PATH` 默认与 `ASCEND_HOME_PATH` 相同，无需额外设置。分目录安装时，仍需从 Toolkit 目录加载 `set_env.sh`，并将 `OPS_SPARSE_PATH` 设为步骤一实际生成的 `cann` 目录的绝对路径。若安装时使用相对路径，以安装时的工作目录为基准。
     > - 自定义 `OPS_SPARSE_PATH` 时请同时设置上面的 `LD_LIBRARY_PATH`；本示例编译使用 `-DCMAKE_SKIP_RPATH=TRUE`，可执行文件不会记录自定义库目录。
 
 ## 步骤三：编译与运行
