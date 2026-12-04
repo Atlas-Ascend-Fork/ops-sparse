@@ -72,6 +72,10 @@ for arg in "$@"; do
             ;;
         --soc=*)
             SOC_VERSION="${arg#*=}"
+            if [ -z "${SOC_VERSION}" ]; then
+                print_error "--soc requires a non-empty SoC version"
+                exit 1
+            fi
             ;;
         --pkg)
             ENABLE_PACKAGE=TRUE
