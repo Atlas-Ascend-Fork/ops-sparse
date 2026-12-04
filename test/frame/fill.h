@@ -416,10 +416,12 @@ inline std::vector<float> makeKnownSolutionTridiag(
     for (int j = 0; j < batchCount; j++) {
         for (int i = 0; i < m; i++) {
             int idx = i * batchCount + j;
-            float val = tri.d[idx] * xTrue[idx];
-            if (i > 0)     val += tri.dl[idx] * xTrue[(i - 1) * batchCount + j];
-            if (i < m - 1) val += tri.du[idx] * xTrue[(i + 1) * batchCount + j];
-            b[idx] = val;
+            double val = static_cast<double>(tri.d[idx]) * xTrue[idx];
+            if (i > 0)
+                val += static_cast<double>(tri.dl[idx]) * xTrue[(i - 1) * batchCount + j];
+            if (i < m - 1)
+                val += static_cast<double>(tri.du[idx]) * xTrue[(i + 1) * batchCount + j];
+            b[idx] = static_cast<float>(val);
         }
     }
     return b;
@@ -505,12 +507,16 @@ inline std::vector<float> makeKnownSolutionPentadiag(
     for (int j = 0; j < batchCount; j++) {
         for (int i = 0; i < m; i++) {
             int idx = i * batchCount + j;
-            float val = pent.d[idx] * xTrue[idx];
-            if (i >= 2)     val += pent.ds[idx] * xTrue[(i - 2) * batchCount + j];
-            if (i >= 1)     val += pent.dl[idx] * xTrue[(i - 1) * batchCount + j];
-            if (i < m - 1)  val += pent.du[idx] * xTrue[(i + 1) * batchCount + j];
-            if (i < m - 2)  val += pent.dw[idx] * xTrue[(i + 2) * batchCount + j];
-            b[idx] = val;
+            double val = static_cast<double>(pent.d[idx]) * xTrue[idx];
+            if (i >= 2)
+                val += static_cast<double>(pent.ds[idx]) * xTrue[(i - 2) * batchCount + j];
+            if (i >= 1)
+                val += static_cast<double>(pent.dl[idx]) * xTrue[(i - 1) * batchCount + j];
+            if (i < m - 1)
+                val += static_cast<double>(pent.du[idx]) * xTrue[(i + 1) * batchCount + j];
+            if (i < m - 2)
+                val += static_cast<double>(pent.dw[idx]) * xTrue[(i + 2) * batchCount + j];
+            b[idx] = static_cast<float>(val);
         }
     }
     return b;

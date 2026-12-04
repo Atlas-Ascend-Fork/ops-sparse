@@ -120,6 +120,23 @@ bool CheckNearDenseRows()
     return failed == 0;
 }
 
+bool CheckKnownSolutionRhs()
+{
+    const float scale = std::ldexp(1.0f, 127);
+    auto tri = sparse_test::makeIdentityTridiag(2, 1);
+    tri.d[0] = scale;
+    tri.du[0] = -scale;
+    tri.d[1] = scale / 8;
+    auto pent = sparse_test::makeIdentityPentadiag(3, 1);
+    pent.d[0] = scale;
+    pent.dw[0] = -scale;
+    pent.d[2] = scale / 8;
+    const auto triRhs = sparse_test::makeKnownSolutionTridiag(tri, {2, 2});
+    const auto pentRhs = sparse_test::makeKnownSolutionPentadiag(pent, {2, 2, 2});
+    std::cout << "known solution RHS: tri[0]=" << triRhs[0] << " pent[0]=" << pentRhs[0] << '\n';
+    return triRhs == std::vector<float>{0, scale / 4} && pentRhs == std::vector<float>{0, 2, scale / 4};
+}
+
 } // namespace
 
 int main()
@@ -135,6 +152,7 @@ int main()
     failed += !CheckSparseAndRepeatability();
     failed += !CheckHintAndConversions();
     failed += !CheckNearDenseRows();
-    std::cout << "Checks: 10, failures: " << failed << '\n';
+    failed += !CheckKnownSolutionRhs();
+    std::cout << "Checks: 11, failures: " << failed << '\n';
     return failed == 0 ? 0 : 1;
 }
