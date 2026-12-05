@@ -23,7 +23,7 @@
 - **目标平台**：<term>Ascend 950PR&950DT系列产品</term>（arch35 / DAV_3510）。
 - **编程模型**：ascendc Cube（Mmad/Fixpipe）矩阵乘硬件单元执行核心 GEMM，Vector 单元执行 epilogue（alpha·acc + beta·C + bias + activation + 类型转换）。splitK=1 时采用 AIC+AIV 融合单 kernel 路径（L0C→UB→GM）；splitK>1 时采用两段式路径（Cube 写 temp → epilogue 归约写 D）。bias 与 activation 在 `beta·C` 之后、类型转换之前于 FP32 域执行。算子异步启动，内部不执行 stream 同步。
 - **支持 dtype**：FP32 / FP16 / BF16 / INT8（v2 扩展 BF16/INT8）。INT8 路径使用 `computeType = ACL_SPARSE_COMPUTE_32I`（int32 累加），C/D 支持 INT8/INT32/FP16/BF16 组合（详见"约束说明"数据类型一致性与"INT8 双输出"章节）。
-- **支持路径**：sparse×dense（2:4 结构化稀疏 × 稠密）+ dense×dense（稠密 × 稠密，v2 新增）。dense×dense 路径跳过剪枝前置，matA 须显式传入。
+- **支持路径**：sparse×dense（2:4 结构化稀疏 × 稠密，支持 A-sparse 或 B-sparse；不支持双稠密 dense×dense）。
 
 ### 数学原理
 
@@ -442,7 +442,7 @@ aclsparseStatus_t aclsparseLtMatmul(
 | handle | 输入 | aclsparseLtConstHandle_t | 库句柄的 const 指针，Host 内存 |
 | plan | 输入 | aclsparseLtConstMatmulPlan_t* | 执行计划，Host 内存 |
 | alpha | 输入 | const void* | 缩放因子。标量模式为 Host 端 float 指针（nullptr 按 1.0 处理）；向量缩放模式（启用 `ALPHA_VECTOR_SCALING`）为 Device 端 float[M] 指针（per-row，不可为 nullptr）。Host/Device 内存 |
-| matA | 输入 | const void* | 稀疏侧矩阵 A_pruned 的 Device 内存指针，须 16 字节对齐。A-sparse 时为 A_pruned（由 SpMMAPrune 产出）；B-sparse 时为稠密矩阵 A。仅 sparse×dense 且 A-sparse 时，matA 为 nullptr 才回退使用 workspace 的 aPruned 区（调用方须已通过 SpMMAPrune 填充该区域）；B-sparse 与 dense×dense 路径须显式传入 matA。Device 内存 |
+| matA | 输入 | const void* | 稀疏侧矩阵 A_pruned 的 Device 内存指针，须 16 字节对齐。A-sparse 时为 A_pruned（由 SpMMAPrune 产出）；B-sparse 时为稠密矩阵 A。仅 A-sparse 时，matA 为 nullptr 才回退使用 workspace 的 aPruned 区（调用方须已通过 SpMMAPrune 填充该区域）；B-sparse 路径须显式传入 matA。Device 内存 |
 | matB | 输入 | const void* | 稠密矩阵 B 的 Device 内存指针，须 16 字节对齐，不可为 nullptr。A-sparse 时为稠密矩阵 B；B-sparse 时为 B_pruned（由 SpMMAPrune 产出）。Device 内存 |
 | beta | 输入 | const void* | 缩放因子。标量模式为 Host 端 float 指针（nullptr 按 0.0 处理）；向量缩放模式（启用 `BETA_VECTOR_SCALING`）为 Device 端 float[M] 指针（per-row，不可为 nullptr）。Host/Device 内存 |
 | matC | 输入 | const void* | 稠密矩阵 C 的 Device 内存指针，须 16 字节对齐，不可为 nullptr，Device 内存。batch 模式下 C 按 `batchStrideC` 偏移排列 numBatches 个矩阵；`batchStrideC = 0` 表示 C 跨批广播（每批复用 batch 0） |
@@ -474,8 +474,8 @@ aclsparseStatus_t aclsparseLtMatDescriptorDestroy(aclsparseLtMatDescriptor_t* ma
 |--------|------|
 | `ACL_SPARSE_STATUS_SUCCESS` | 操作成功 |
 | `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR` | handle 为 nullptr |
-| `ACL_SPARSE_STATUS_INVALID_VALUE` | 参数取值非法（描述符/matmulDescr/plan/stream 为 nullptr、维度不匹配、ld 不满足布局约束、数据指针未 16 字节对齐、attrValueSize/dataSize 不匹配、algConfigId/splitK/searchIterations/splitKBuffers 取值非法、alg 非默认、ReLU/GeLU 互斥冲突、numBatches < 1 或 A/B/C/D numBatches 不一致、matmulDesc 未完全初始化） |
-| `ACL_SPARSE_STATUS_NOT_SUPPORTED` | 不支持的参数组合（数据类型非 FP32/FP16/BF16/INT8、computeType 与 dtype 不匹配、CONJUGATE_TRANSPOSE、sparsity 非 50%、维度超过 2097120、matmulAttribute/matAttribute 不在支持范围内） |
+| `ACL_SPARSE_STATUS_INVALID_VALUE` | 参数取值非法（描述符/matmulDescr/plan/stream 为 nullptr、维度不匹配、维度超过 2097120、ld 不满足布局约束、CONJUGATE_TRANSPOSE、sparsity 非 50% 或 matA/matB 同为稠密/同为稀疏、数据指针未 16 字节对齐、attrValueSize/dataSize 不匹配、algConfigId/splitK/searchIterations/splitKBuffers 取值非法、alg 非默认、ReLU/GeLU 互斥冲突、numBatches < 1 或 A/B/C/D numBatches 不一致、matmulDesc 未完全初始化） |
+| `ACL_SPARSE_STATUS_NOT_SUPPORTED` | 不支持的参数组合（数据类型非 FP32/FP16/BF16/INT8、computeType 与 dtype 不匹配、matmulAttribute/matAttribute 不在支持范围内） |
 | `ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES` | workspace 为 nullptr 或大小不足 |
 | `ACL_SPARSE_STATUS_ALLOC_FAILED` | 描述符内存分配失败 |
 | `ACL_SPARSE_STATUS_EXECUTION_FAILED` | ACL 运行时调用失败（如 aclrtMemcpy/aclrtMemsetAsync 失败） |
@@ -486,10 +486,10 @@ aclsparseStatus_t aclsparseLtMatDescriptorDestroy(aclsparseLtMatDescriptor_t* ma
 |--------|--------|------|
 | 数据类型（存储） | ACL_FLOAT（FP32）、ACL_FLOAT16（FP16）、ACL_BF16（BF16）、ACL_INT8（INT8） | matA/matB 值类型须一致；FP8 不支持。INT8 路径下 matC 须为 INT8，matD 可为 INT8 或 INT32 |
 | 计算精度（computeType） | ACL_SPARSE_COMPUTE_32F（FP32 累加）、ACL_SPARSE_COMPUTE_16F（FP16 输入，按 FP32 累加执行）、ACL_SPARSE_COMPUTE_32I（INT8 int32 累加） | 绑定口径（MatmulDescriptorInit 层校验，错配返回 NOT_SUPPORTED）：COMPUTE_32F ↔ FP32/FP16/BF16 输入；COMPUTE_16F ↔ 仅 FP16 输入（本实现按 FP32 累加执行，精度与 32F 路径一致、优于 cuSPARSELt 16F 的半精度累加，超集行为）；COMPUTE_32I ↔ INT8 输入 |
-| 计算路径 | sparse×dense、dense×dense | sparse×dense：matA 或 matB 为结构化稀疏（2:4），需先剪枝；dense×dense：matA/matB 均为稠密，跳过剪枝前置 |
+| 计算路径 | sparse×dense（A-sparse / B-sparse） | matA 与 matB 须恰好一侧为结构化稀疏（2:4）且先经剪枝，另一侧为稠密（双稠密/双稀疏返回 INVALID_VALUE） |
 | opA / opB（执行阶段） | NON_TRANSPOSE / TRANSPOSE | transA 通过剪枝阶段切换剪枝方向实现；transB 通过 DNExt 列主序视图 + CopyGM2L1 自动转置实现。CONJUGATE_TRANSPOSE 不支持 |
-| order | ROW / COL | 仅影响剪枝方向，kernel 始终按行主序访问内存 |
-| 稀疏模式 | ACL_SPARSE_LT_SPARSITY_50_PERCENT | 仅支持 2:4（sparse×dense 路径） |
+| order | ROW / COL | 物理内存布局（ROW 序 `i*ld+j`、COL 序 `j*ld+i`），matmul kernel 经 NDExt/DNExt 视图按描述符布局访问 |
+| 稀疏模式 | ACL_SPARSE_LT_SPARSITY_50_PERCENT | 仅支持 2:4（其他取值返回 INVALID_VALUE） |
 | alg | ACL_SPARSE_LT_MATMUL_ALG_DEFAULT | 仅默认算法 |
 | algConfigId | 0 / 1 | 影响 cube tiling |
 | splitK | [1, K] | splitK=1 融合路径，splitK>1 两段式路径 |
@@ -509,11 +509,9 @@ aclsparseStatus_t aclsparseLtMatDescriptorDestroy(aclsparseLtMatDescriptor_t* ma
   - INT8 路径（`computeType = ACL_SPARSE_COMPUTE_32I`）：matA/matB 须为 INT8；(matC, matD) 支持组合为 (INT8,INT8) / (INT8,INT32) / (INT32,INT32) / (FP16,FP16) / (BF16,BF16)（C/D 同 dtype 或 C=INT8→D=INT32）。
   - 不支持的类型返回 `ACL_SPARSE_STATUS_NOT_SUPPORTED`。FP8 不支持。
 - **computeType 与 dtype 匹配**（MatmulDescriptorInit 层校验，对齐 cuSPARSELt 数据类型表）：`ACL_SPARSE_COMPUTE_32F` 要求 A/B 为 FP32/FP16/BF16；`ACL_SPARSE_COMPUTE_16F` 要求 A/B 为 FP16——本实现按 FP32 累加执行（硬件不支持 FP16 累加），精度与 32F 路径一致、优于 cuSPARSELt 16F 的半精度累加（超集行为）；`ACL_SPARSE_COMPUTE_32I` 要求 A/B 为 INT8。A/B 任一侧绑定不匹配返回 `ACL_SPARSE_STATUS_NOT_SUPPORTED`。FP8/FP4 等主四型之外的 valueType 不参与绑定校验（描述符层超集，执行层 dtype 白名单照旧拒绝）。
-- **计算路径（sparse×dense / dense×dense）**：
-  - **sparse×dense**：matA 或 matB 的 sparsity 为 `ACL_SPARSE_LT_SPARSITY_50_PERCENT`（不可同时为稀疏）。需先调用 `aclsparseLtSpMMAPrune` 剪枝，matA 传剪枝结果。
-  - **dense×dense**：matA 与 matB 均为稠密（sparsity=NONE）。跳过剪枝前置（无 prune group 校验），matA 必须显式传入（无 workspace 回退，因无 prune 前端填充 aPruned 区）。
+- **计算路径（sparse×dense）**：matA 与 matB 须恰好一侧为结构化稀疏描述符（`ACL_SPARSE_LT_SPARSITY_50_PERCENT`），另一侧为稠密描述符；双稠密（dense×dense）或双稀疏在 `aclsparseLtMatmulDescriptorInit` 阶段返回 `ACL_SPARSE_STATUS_INVALID_VALUE`。稀疏侧需先调用 `aclsparseLtSpMMAPrune` 剪枝。
 - **维度一致性**：A/B/C/D 的物理维度须与由 opA/opB 推导的逻辑 (m, k, n) 匹配。C 与 D 须具有相同的 ld 与 order。维度超限（m/n/k > 2097120）返回 `ACL_SPARSE_STATUS_INVALID_VALUE`。
-- **K 维度无对齐约束**：kernel 通过 DataCopyPad 和 tail-clearing 处理非对齐 K，无需 K 为分组大小的倍数。sparse×dense 与 dense×dense 路径均无此约束。
+- **K 维度无对齐约束**：kernel 通过 DataCopyPad 和 tail-clearing 处理非对齐 K，无需 K 为分组大小的倍数。
 - **leading dimension 约束**：ROW order 时 ld ≥ 物理列数，COL order 时 ld ≥ 物理行数。ld 为 0 返回 `ACL_SPARSE_STATUS_INVALID_VALUE`。
 - **内存对齐**：所有 Device 数据指针（matA/matB/matC/matD/workspace/bias/向量缩放 alpha/beta）须 16 字节对齐；alignment 参数须为 16 的倍数（对齐 cuSPARSELt "All pointers must be aligned to 16 bytes"——bias 指针与向量缩放指针经 DataCopyPad 以 GM 源地址加载，实测 16B 对齐 GM 源可用，回归锚点见 ltmatmul_test_align16.cpp；prune_check 的 d_in 同为 16 字节，见 [prune_check/README.md](../prune_check/README.md)）。bias 的逐 batch 步长 biasStride 须使各 batch 源保持 16 字节对齐（FP32 为 4 的倍数、FP16/BF16 为 8 的倍数）。
 - **transpose 支持**：Matmul 执行阶段支持 opA/opB = NON_TRANSPOSE 与 TRANSPOSE。transA 通过剪枝阶段切换剪枝方向实现（`pruneAlongRow = (transA != isRowOrder)`，RowView/ColView 四组合的物理形态见 [prune/README.md](../prune/README.md)）；matmul 侧稀疏 A_pruned 的转置读由 cube 转置标志承载（最终视图 `isColView = ((op==T) != (order==COL))`，执行期按 order==COL 翻转 op 分量基值），transB 同构——dense B 经 DNExt/NDExt 视图 + ld 直读行距承载，无需入口拷贝或预处理。CONJUGATE_TRANSPOSE 在描述符初始化阶段即被拒绝。
@@ -521,7 +519,7 @@ aclsparseStatus_t aclsparseLtMatDescriptorDestroy(aclsparseLtMatDescriptor_t* ma
 - **algConfigId 语义**：algConfigId 影响 cube tiling（baseM/baseN/baseK），不同配置在不同形状下性能表现不同。取值仅 0 或 1，`ACLSPARSELT_MATMUL_ALG_CONFIG_MAX_ID` 查询返回 2。
 - **splitK 语义**：splitK 须在 [1, K] 范围内。splitK=1 走融合路径（无 temp 缓冲区）；splitK>1 走两段式路径（Cube 各段写 temp → epilogue 归约写 D），temp 区大小为 numBatches×splitK×m×n×4 字节。
 - **workspace 生命周期**：workspace 须在 Matmul 执行完成（stream 同步）后方可释放。workspace 不可为 nullptr，大小须 ≥ PlanInit 计算值。
-- **matA 回退路径**：matA 为 nullptr 时回退使用 workspace 的 aPruned 区（仅 sparse×dense 且 A-sparse 路径），调用方须自行保证该区域已通过 SpMMAPrune 填充有效数据。dense×dense 路径与 B-sparse 路径 matA 不可为 nullptr。推荐显式传入 SpMMAPrune 的 d_out 作为 matA。
+- **matA 回退路径**：matA 为 nullptr 时回退使用 workspace 的 aPruned 区（仅 A-sparse 路径），调用方须自行保证该区域已通过 SpMMAPrune 填充有效数据。B-sparse 路径 matA 不可为 nullptr。推荐显式传入 SpMMAPrune 的 d_out 作为 matA。
 - **销毁顺序**：描述符之间存在原始指针依赖（无引用计数），销毁不级联失效。须按 `plan → algSelection → matmulDesc → mat` 逆序销毁，否则产生悬垂指针。handle 在所有描述符销毁后销毁。
 - **异步执行**：Matmul 异步启动，内部不执行 `aclrtSynchronizeStream`；调用方如需读取 matD 结果，须自行同步 stream。
 - **属性设置时机**：`aclsparseLtMatmulAlgSetAttribute` 的三元组属性（algConfigId / splitK / splitKMode）须在 `aclsparseLtMatmulPlanInit` 之前调用，PlanInit 读取它们计算 tiling，之后修改不生效（需重新初始化计划）。描述符属性——向量缩放 / bias / activation（`aclsparseLtMatmulDescSetAttribute`）与 batch（`aclsparseLtMatDescSetAttribute`）——在执行期从描述符读取，PlanInit 之后修改对后续执行生效。
