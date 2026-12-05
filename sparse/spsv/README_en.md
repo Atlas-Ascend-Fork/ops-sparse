@@ -483,6 +483,7 @@ Regardless of which index type combination is used, the matrix dimension m (rows
 | ACL_SPARSE_STATUS_INVALID_VALUE | Invalid parameter (nullptr, dimension mismatch, analysis not completed, and so on) |
 | ACL_SPARSE_STATUS_NOT_SUPPORTED | Unsupported parameter combination (computeType, alg, format, indexType, and so on) |
 | ACL_SPARSE_STATUS_ALLOC_FAILED | Memory allocation failed (createDescr) |
+| ACL_SPARSE_STATUS_EXECUTION_FAILED | Kernel enqueue, async RHS copy, or schedule cache sync/release failed |
 
 ## Invocation example
 

@@ -483,6 +483,7 @@ SpSV 允许 rowOffsets（ptrType）与 colInd（idxType）独立指定索引宽�
 | ACL_SPARSE_STATUS_INVALID_VALUE | 参数无效（nullptr、维度不匹配、analysis 未完成等） |
 | ACL_SPARSE_STATUS_NOT_SUPPORTED | 不支持的参数组合（computeType、alg、format、indexType 等） |
 | ACL_SPARSE_STATUS_ALLOC_FAILED | 内存分配失败（createDescr） |
+| ACL_SPARSE_STATUS_EXECUTION_FAILED | Kernel 入队、异步 RHS 拷贝或调度缓存同步/释放失败 |
 
 ## 调用示例
 
