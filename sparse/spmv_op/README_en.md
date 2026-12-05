@@ -234,7 +234,7 @@ aclsparseStatus_t aclsparseSpMVOp_setGlobalUserData(
 
 | Constraint | Description |
 |------|------|
-| A no-op on the NPU side | The identity epilogue requires no auxiliary data; SUCCESS is returned directly |
+| Validated no-op on the NPU side | The identity epilogue requires no auxiliary data; it still validates non-null `handle` (`ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR`), non-null `plan`, and `(epilogueData == nullptr) == (epilogueDataSize == 0)` (`ACL_SPARSE_STATUS_INVALID_VALUE`) before returning `ACL_SPARSE_STATUS_SUCCESS` |
 
 ---
 
@@ -292,6 +292,18 @@ aclsparseStatus_t aclsparseSpMVOp(
 | `ACL_SPARSE_SPMVOP_ALG_DEFAULT` | Default algorithm, currently equivalent to ALG1 |
 | `ACL_SPARSE_SPMVOP_ALG1` | Deterministic algorithm; supports updating the CSR value array without rebuilding descr/plan |
 | `ACL_SPARSE_SPMVOP_ALG2` | Deterministic algorithm; partitions by nnz load balancing, performance may be higher, but value updates are not supported and a larger workspace is required |
+
+## Return Values / Error Codes
+
+| Return Value | Meaning |
+|--------|------|
+| `ACL_SPARSE_STATUS_SUCCESS` | Operation completed successfully |
+| `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR` | `handle` is nullptr |
+| `ACL_SPARSE_STATUS_INVALID_VALUE` | Invalid descriptor/plan/pointer argument, dimension mismatch, or mismatched epilogue data pointer and size |
+| `ACL_SPARSE_STATUS_NOT_SUPPORTED` | Unsupported sparse format, data type, index type, compute type, algorithm, transpose mode, non-empty epilogue LTO-IR, or row count `m > INT32_MAX` |
+| `ACL_SPARSE_STATUS_ALLOC_FAILED` | Failed to allocate descriptor or plan memory |
+| `ACL_SPARSE_STATUS_INTERNAL_ERROR` | Internal error such as device platform or core-count query failure |
+| `ACL_SPARSE_STATUS_EXECUTION_FAILED` | Kernel enqueue failed (`aclrtPeekAtLastError` is not `ACL_SUCCESS`) |
 
 ## Invocation example
 

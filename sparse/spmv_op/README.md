@@ -234,7 +234,7 @@ aclsparseStatus_t aclsparseSpMVOp_setGlobalUserData(
 
 | 约束 | 说明 |
 |------|------|
-| NPU 侧为 no-op | identity epilogue 无需辅助数据，直接返回 SUCCESS |
+| NPU 侧校验后 no-op | identity epilogue 无需辅助数据；仍校验 `handle` 非空（否则返回 `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR`）、`plan` 非空以及 `epilogueData == nullptr` 与 `epilogueDataSize == 0` 同步成立（否则返回 `ACL_SPARSE_STATUS_INVALID_VALUE`），通过后返回 `ACL_SPARSE_STATUS_SUCCESS` |
 
 ---
 
@@ -292,6 +292,18 @@ aclsparseStatus_t aclsparseSpMVOp(
 | `ACL_SPARSE_SPMVOP_ALG_DEFAULT` | 默认算法，当前等同于 ALG1 |
 | `ACL_SPARSE_SPMVOP_ALG1` | 确定性算法；支持不重建 descr/plan 的情况下更新 CSR 值数组 |
 | `ACL_SPARSE_SPMVOP_ALG2` | 确定性算法；按 nnz 负载均衡切分，性能可能更高，但不支持值更新且需要更大 workspace |
+
+## 返回值 / 错误码
+
+| 返回值 | 含义 |
+|--------|------|
+| `ACL_SPARSE_STATUS_SUCCESS` | 操作成功完成 |
+| `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR` | `handle` 为 nullptr |
+| `ACL_SPARSE_STATUS_INVALID_VALUE` | 描述符/计划/指针参数非法、维度不匹配或 epilogue 数据指针与长度不一致 |
+| `ACL_SPARSE_STATUS_NOT_SUPPORTED` | 不支持的稀疏格式、数据类型、索引类型、计算类型、算法、矩阵转置选项、非空 epilogue LTO-IR 或行数 `m > INT32_MAX` |
+| `ACL_SPARSE_STATUS_ALLOC_FAILED` | 描述符或计划对象内存分配失败 |
+| `ACL_SPARSE_STATUS_INTERNAL_ERROR` | 设备平台信息或核数查询失败等内部错误 |
+| `ACL_SPARSE_STATUS_EXECUTION_FAILED` | Kernel 入队失败（`aclrtPeekAtLastError` 非 `ACL_SUCCESS`） |
 
 ## 调用示例
 
