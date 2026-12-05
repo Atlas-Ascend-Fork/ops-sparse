@@ -231,12 +231,18 @@ Gebsr2GebscPrefixSumSimtCompute(
     constexpr int32_t kWarpScanThreads = static_cast<int32_t>(kGebsr2GebscWarpSize);
     int32_t laneId = static_cast<int32_t>(threadIdx.x);
 
-    int32_t chunkSize = (nb + kWarpScanThreads - 1) / kWarpScanThreads;
-    int32_t chunkStart = laneId * chunkSize;
-    int32_t chunkEnd = chunkStart + chunkSize;
-    if (chunkEnd > nb) {
-        chunkEnd = nb;
+    int64_t nb64 = static_cast<int64_t>(nb);
+    int64_t chunkSize = (nb64 + kWarpScanThreads - 1) / kWarpScanThreads;
+    int64_t chunkStart64 = static_cast<int64_t>(laneId) * chunkSize;
+    int64_t chunkEnd64 = chunkStart64 + chunkSize;
+    if (chunkStart64 > nb64) {
+        chunkStart64 = nb64;
     }
+    if (chunkEnd64 > nb64) {
+        chunkEnd64 = nb64;
+    }
+    int32_t chunkStart = static_cast<int32_t>(chunkStart64);
+    int32_t chunkEnd = static_cast<int32_t>(chunkEnd64);
 
     int32_t localSum = 0;
     for (int32_t j = chunkStart; j < chunkEnd; j++) {
