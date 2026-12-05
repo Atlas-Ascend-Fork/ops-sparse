@@ -279,12 +279,19 @@ Csr2CscPrefixSumSimtCompute(
 
     // 连续分块：thread j 处理 [j*chunkSize, min((j+1)*chunkSize, n))。
     // chunkSize = ceil(n / 32)，n >= 1（n==0 由 host 快路径处理，不进入此 kernel）。
-    int32_t chunkSize = (n + kWarpScanThreads - 1) / kWarpScanThreads;
-    int32_t chunkStart = laneId * chunkSize;
-    int32_t chunkEnd = chunkStart + chunkSize;
-    if (chunkEnd > n) {
-        chunkEnd = n;
+    // 使用 int64_t 避免大列数（n 接近 INT32_MAX）时 n + 31 及乘法/加法触发 int32 溢出。
+    int64_t n64 = static_cast<int64_t>(n);
+    int64_t chunkSize = (n64 + kWarpScanThreads - 1) / kWarpScanThreads;
+    int64_t chunkStart64 = static_cast<int64_t>(laneId) * chunkSize;
+    int64_t chunkEnd64 = chunkStart64 + chunkSize;
+    if (chunkStart64 > n64) {
+        chunkStart64 = n64;
     }
+    if (chunkEnd64 > n64) {
+        chunkEnd64 = n64;
+    }
+    int32_t chunkStart = static_cast<int32_t>(chunkStart64);
+    int32_t chunkEnd = static_cast<int32_t>(chunkEnd64);
 
     // Phase 1: 串行求和本 thread 的 chunk，得 localSum
     int32_t localSum = 0;
