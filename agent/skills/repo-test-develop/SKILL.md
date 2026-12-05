@@ -9,7 +9,7 @@ description: |
 
 # Sparse 算子 ST 开发技能
 
-ops-sparse 精度 ST 采用 **GTest 参数化 + CSV 用例表** 驱动，使用 **Eigen SparseMatrix<double>** 作为唯一 CPU golden 参考。开发新算子测试时，以 `references/test/{op}/` 下的模板为起点，复制到算子目录后按 API 填充。
+ops-sparse 精度 ST 采用 **GTest 参数化 + CSV 用例表** 驱动，使用 **Eigen SparseMatrix&lt;double&gt;** 作为唯一 CPU golden 参考。开发新算子测试时，以 `references/test/{op}/` 下的模板为起点，复制到算子目录后按 API 填充。
 
 ## 测试标杆体系（单层 Eigen Golden）
 
@@ -31,7 +31,7 @@ ops-sparse 精度 ST 采用 **GTest 参数化 + CSV 用例表** 驱动，使用 
 
 | 实现 | 用途 | 依赖 |
 |------|------|------|
-| Eigen SparseMatrix<double> | 唯一 CPU golden 参考，与 cuSPARSE 结果对齐 | Eigen3 (header-only) |
+| Eigen SparseMatrix&lt;double&gt; | 唯一 CPU golden 参考，与 cuSPARSE 结果对齐 | Eigen3 (header-only) |
 
 **Eigen 作为测试标杆的原因**：C++ 原生（与测试代码同语言）、header-only（无复杂构建依赖）、SparseMatrix (CSR) 直接对应 cuSPARSE 的 CSR 格式、社区公认、FP64 精度避免精度损失。
 
@@ -88,7 +88,7 @@ test/{op_name}/
 
 1. **分析 API**：读 `include/cann_ops_sparse.h` 与算子实现，确认签名与 API 体系（Generic/Legacy）。NPU wrapper 封装全部 ACL 操作，测试侧只准备 host `std::vector`。
 2. **写 Param**（`{op}_param.h`）：继承 `SparseTestParamBase`，实现 `fillCustom()` + `caseId()`，字段按 API 参数顺序。
-3. **写 Golden**（`{op}_golden.h`）：使用 Eigen SparseMatrix<double> FP64 实现，签名与算子 API 一致，保留参数校验。
+3. **写 Golden**（`{op}_golden.h`）：使用 Eigen SparseMatrix&lt;double&gt; FP64 实现，签名与算子 API 一致，保留参数校验。
 4. **写 NPU Wrapper**（`{op}_npu_wrapper.h`）：使用 RAII Manager（Handle/SpMat/DnVec/DnMat/DeviceBuffer），禁止裸指针；每个 ACL 调用校验返回值。
 5. **写 CSV + GTest**（`{op}_test.csv` / `{op}_test.cpp`）：CSV 分级用例（L0/L1），GTest `TEST_F` 异常路径 + `TEST_P` CSV 驱动 5 步流程。
 6. **CMake + 构建验证**：`ops_sparse_add_gtest_tests` 注册，`test/frame/test_main.cpp` 提供统一 main。
