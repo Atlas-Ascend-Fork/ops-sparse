@@ -632,8 +632,7 @@ aclsparseStatus_t aclsparseLtMatmulDescGetAttribute(
  * @param attrValueSize IN, HOST, attrValue 缓冲区大小（字节），须等于 sizeof(int32_t)。
  * @return ACL_SPARSE_STATUS_SUCCESS 成功
  *         ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR handle 为空
- *         ACL_SPARSE_STATUS_INVALID_VALUE algSelection/attrValue 为空、size 不匹配或属性值非法
- *         ACL_SPARSE_STATUS_NOT_INITIALIZED algSelection 未初始化（已销毁）
+ *         ACL_SPARSE_STATUS_INVALID_VALUE algSelection、*algSelection 或 attrValue 为空、size 不匹配或属性值非法
  *         ACL_SPARSE_STATUS_NOT_SUPPORTED attr 不被支持（如 ALG_CONFIG_MAX_ID 为只读）
  */
 aclsparseStatus_t aclsparseLtMatmulAlgSetAttribute(
@@ -652,9 +651,8 @@ aclsparseStatus_t aclsparseLtMatmulAlgSetAttribute(
  * @param attrValueSize IN, HOST, attrValue 缓冲区大小（字节）。
  * @return ACL_SPARSE_STATUS_SUCCESS 成功
  *         ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR handle 为空
- *         ACL_SPARSE_STATUS_INVALID_VALUE algSelection/attrValue 为空或 size 不匹配
- *         ACL_SPARSE_STATUS_NOT_INITIALIZED algSelection 未初始化（已销毁）
- *         ACL_SPARSE_STATUS_NOT_SUPPORTED attr 不被支持（如 ALG_CONFIG_MAX_ID 为只读）
+ *         ACL_SPARSE_STATUS_INVALID_VALUE algSelection、*algSelection 或 attrValue 为空或 size 不匹配
+ *         ACL_SPARSE_STATUS_NOT_SUPPORTED attr 不被支持
  */
 aclsparseStatus_t aclsparseLtMatmulAlgGetAttribute(
     aclsparseLtConstHandle_t handle,
