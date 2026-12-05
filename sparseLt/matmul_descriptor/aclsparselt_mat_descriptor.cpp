@@ -140,13 +140,9 @@ inline aclsparseStatus_t ValidateMatDescCommonParams(const aclsparseLtHandle_t* 
     {
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
+    // Downstream tiling/prune fields store dimensions and ld in int32_t; reject > INT32_MAX here.
     if (rows <= 0 || cols <= 0 || ld <= 0 || rows > std::numeric_limits<int32_t>::max() ||
         cols > std::numeric_limits<int32_t>::max() || ld > std::numeric_limits<int32_t>::max())
-    {
-        return ACL_SPARSE_STATUS_INVALID_VALUE;
-    }
-    // Downstream matrix dimensions are stored in int32_t tiling fields.
-    if (rows > INT32_MAX || cols > INT32_MAX)
     {
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
@@ -181,16 +177,9 @@ inline aclsparseStatus_t AllocateAndValidateMatDesc(int64_t rows, int64_t cols, 
     {
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
-    // ld 约束：COL 序 ld >= rows，ROW 序 ld >= cols（order 已校验为 ROW/COL）
+    // ld 约束：COL 序 ld >= rows，ROW 序 ld >= cols（order 已校验为 ROW/COL；
+    // ld <= INT32_MAX 已在 ValidateMatDescCommonParams 前置拦截）
     if (!IsLdValid(order, ld, rows, cols))
-    {
-        return ACL_SPARSE_STATUS_INVALID_VALUE;
-    }
-    // ld 上界：ld 为 int64 参数，但下游消费点（tiling 的 ldA/ldB/ldC/ldD、
-    // prune 的 td.ld）均为 int32 字段——超 INT32_MAX 的 ld 经静默截断变为
-    // 垃圾行距（kernel 按错误行距访问，静默数据损坏）。描述符层显式拒绝
-    // （与 prune_check 侧既有 INT32_MAX 复检同口径），使全部收窄点安全。
-    if (ld > INT32_MAX)
     {
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
