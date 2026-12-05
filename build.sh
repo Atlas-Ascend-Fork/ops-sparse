@@ -49,11 +49,30 @@ print_skip() {
 SUPPORT_COMPUTE_UNIT_SHORT=("ascend910_93" "ascend910b" "ascend950" "ascend310p")
 SUPPORT_COMPUTE_UNIT_SHORT=($(printf '%s\n' "${SUPPORT_COMPUTE_UNIT_SHORT[@]}" | awk '{print length($0) " " $0}' | sort -rn | cut -d ' ' -f2-))
 
+show_usage() {
+    echo "Usage:"
+    echo "  bash build.sh                                # 只编译库"
+    echo "  bash build.sh --ops=spmv                       # 编译指定算子"
+    echo "  bash build.sh --ops=spmv,spmm                  # 编译多个算子（逗号分隔）"
+    echo "  bash build.sh --run                            # 编译并运行全部 test"
+    echo "  bash build.sh --ops=spmv --run                 # 编译并运行指定算子测试"
+    echo "  bash build.sh --ops=spmv --run --device=1      # 指定测试可见的 NPU 设备"
+    echo "  bash build.sh --pkg                            # 编译并打包 run 包"
+    echo "  bash build.sh --pkg --soc=ascend950            # 打包指定 SOC 的 run 包"
+    echo "  bash build.sh --torch_extension                 # 构建全部 Torch Extension wheel"
+    echo "  bash build.sh --torch_extension --ops=spmm      # 构建指定算子的 Torch Extension wheel"
+    echo "  bash build.sh --help                           # 查看构建用法"
+}
+
 # ==========================
 # 解析参数
 # ==========================
 for arg in "$@"; do
     case $arg in
+        -h|--help)
+            show_usage
+            exit 0
+            ;;
         --ops=*)
             BUILD_OPS="${arg#*=}"
             OPS_EXPLICIT=TRUE
@@ -84,18 +103,8 @@ for arg in "$@"; do
             ENABLE_TORCH_EXTENSION=TRUE
             ;;
         *)
-            echo "Unknown option: $arg"
-            echo "Usage:"
-            echo "  bash build.sh                                # 只编译库"
-            echo "  bash build.sh --ops=spmv                       # 编译指定算子"
-            echo "  bash build.sh --ops=spmv,spmm                  # 编译多个算子（逗号分隔）"
-            echo "  bash build.sh --run                            # 编译并运行全部 test"
-            echo "  bash build.sh --ops=spmv --run                 # 编译并运行指定算子测试"
-            echo "  bash build.sh --ops=spmv --run --device=1      # 指定测试可见的 NPU 设备"
-            echo "  bash build.sh --pkg                            # 编译并打包 run 包"
-            echo "  bash build.sh --pkg --soc=ascend950            # 打包指定 SOC 的 run 包"
-            echo "  bash build.sh --torch_extension                 # 构建全部 Torch Extension wheel"
-            echo "  bash build.sh --torch_extension --ops=spmm      # 构建指定算子的 Torch Extension wheel"
+            echo "Unknown option: $arg" >&2
+            show_usage >&2
             exit 1
             ;;
     esac
