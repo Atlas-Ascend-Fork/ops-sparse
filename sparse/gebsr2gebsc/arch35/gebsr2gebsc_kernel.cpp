@@ -436,11 +436,11 @@ ScatterBlockTranspose(
         for (int32_t j = 0; j < colBlockDimA; j++) {
             int64_t srcOff, dstOff;
             if (dirA == kGebsr2GebscDirRow) {
-                srcOff = static_cast<int64_t>(i * colBlockDimA + j) * blockElemBytes;
-                dstOff = static_cast<int64_t>(j * rowBlockDimA + i) * blockElemBytes;
+                srcOff = (static_cast<int64_t>(i) * colBlockDimA + j) * blockElemBytes;
+                dstOff = (static_cast<int64_t>(j) * rowBlockDimA + i) * blockElemBytes;
             } else {
-                srcOff = static_cast<int64_t>(j * rowBlockDimA + i) * blockElemBytes;
-                dstOff = static_cast<int64_t>(i * colBlockDimA + j) * blockElemBytes;
+                srcOff = (static_cast<int64_t>(j) * rowBlockDimA + i) * blockElemBytes;
+                dstOff = (static_cast<int64_t>(i) * colBlockDimA + j) * blockElemBytes;
             }
             for (uint32_t b = 0; b < valSize; b++) {
                 bscVal[dstBase + dstOff + b] = bsrValA[srcBase + srcOff + b];
@@ -480,8 +480,8 @@ Gebsr2GebscScatterSimtCompute(
     __gm__ int32_t *cursor = stripeCursor + static_cast<int64_t>(stripe) * (nb + 1);
     int32_t rowEnd = bsrRowPtrA[row + 1] - idxBase;
 
-    int64_t blockBytesA = static_cast<int64_t>(rowBlockDimA * colBlockDimA) * valSize;
-    int64_t blockBytesC = static_cast<int64_t>(rowBlockDimC * colBlockDimC) * valSize;
+    int64_t blockBytesA = static_cast<int64_t>(rowBlockDimA) * colBlockDimA * valSize;
+    int64_t blockBytesC = static_cast<int64_t>(rowBlockDimC) * colBlockDimC * valSize;
     int32_t blockElemBytes = static_cast<int32_t>(valSize);
 
     for (int32_t k = kFirst; k < static_cast<int32_t>(kEnd); k++) {
