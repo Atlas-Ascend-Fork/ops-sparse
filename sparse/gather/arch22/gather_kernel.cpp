@@ -56,7 +56,7 @@ public:
         yGm.SetGlobalBuffer(reinterpret_cast<__gm__ uint8_t *>(yGmAddr), tiling.yElems * tiling.elemBytes);
         xGm.SetGlobalBuffer(reinterpret_cast<__gm__ uint8_t *>(xGmAddr), tiling.nnz * tiling.elemBytes);
 
-        if (coreNnz_ == 0) {
+        if (coreNnz_ == 0 || yElems_ == 0) {
             return;
         }
 
@@ -95,7 +95,7 @@ public:
 
     __aicore__ inline void Process()
     {
-        if (coreNnz_ == 0) {
+        if (coreNnz_ == 0 || yElems_ == 0) {
             return;
         }
         uint32_t tileNum = (coreNnz_ + tileNn_ - 1) / tileNn_;
@@ -109,53 +109,76 @@ private:
     // 把内层最热的「逐元素读索引」标量访存次数减半（原每元素 1 次 int32 读 → 现每 2 元素 1 次 int64 读）；
     // 减 base / 两次范围 clamp 为寄存器运算（廉价），按元素原生类型（int16/int32/int64）整元素搬移，
     // bit-wise exact；UB 标量访问无 32B 对齐要求，故无需对源/目的地址做对齐处理。
+    struct IdxBounds {
+        uint64_t minPos;
+        uint64_t maxPos;
+    };
+
+    static constexpr uint64_t kLow32Mask = 0xFFFFFFFFULL;
+    static constexpr uint32_t kHigh32Shift = 32U;
+
+    // Note: indices are int32_t with idxBase in {0, 1}, so any valid normalized position fits in uint32_t.
+    __aicore__ inline uint32_t ClampIndex(int32_t raw) const
+    {
+        const int64_t s = static_cast<int64_t>(raw) - static_cast<int64_t>(idxBase_);
+        if (s <= 0) {
+            return 0U;
+        }
+        const uint64_t maxValid = (yElems_ > 0ULL) ? (yElems_ - 1ULL) : 0ULL;
+        const uint64_t capped = (maxValid > kLow32Mask) ? kLow32Mask : maxValid;
+        return (static_cast<uint64_t>(s) > capped) ? static_cast<uint32_t>(capped) : static_cast<uint32_t>(s);
+    }
+
+    // Both public entry points validate every index before launching this kernel.
+    // Find exact raw bounds without rewriting the index tensor or subtracting base per element.
+    __aicore__ inline IdxBounds FindIndexBounds(LocalTensor<int32_t> idxLocal, uint32_t curTileNn)
+    {
+        auto idxI64 = idxLocal.ReinterpretCast<int64_t>();
+        uint32_t minP = kLow32Mask;
+        uint32_t maxP = 0U;
+        uint32_t j = 0U;
+        for (; j + 1U < curTileNn; j += 2U) {
+            const uint64_t pair = static_cast<uint64_t>(idxI64.GetValue(j >> 1));
+            const uint32_t pa = static_cast<uint32_t>(pair & kLow32Mask);
+            const uint32_t pb = static_cast<uint32_t>(pair >> kHigh32Shift);
+            minP = (pa < minP) ? pa : minP;
+            maxP = (pa > maxP) ? pa : maxP;
+            minP = (pb < minP) ? pb : minP;
+            maxP = (pb > maxP) ? pb : maxP;
+        }
+        if (j < curTileNn) {
+            const uint32_t p = static_cast<uint32_t>(idxLocal.GetValue(j));
+            minP = (p < minP) ? p : minP;
+            maxP = (p > maxP) ? p : maxP;
+        }
+        return IdxBounds{static_cast<uint64_t>(minP) - idxBase_, static_cast<uint64_t>(maxP) - idxBase_};
+    }
+
     template <typename T>
     __aicore__ inline void ScatterPass(LocalTensor<uint8_t> yLocal, LocalTensor<uint8_t> outBuf,
-                                       LocalTensor<int64_t> idxI64, uint32_t curTileNn,
-                                       uint64_t cstart, uint64_t cend)
+                                       LocalTensor<int64_t> idxI64, uint32_t curTileNn, uint64_t cstart, uint64_t cend)
     {
         auto yL = yLocal.ReinterpretCast<T>();
         auto oB = outBuf.ReinterpretCast<T>();
+        const uint64_t rawStart = cstart + idxBase_;
+        const uint64_t rawEnd = cend + idxBase_;
         uint32_t j = 0;
         for (; j + 1 < curTileNn; j += 2) {
-            int64_t pair = idxI64.GetValue(j >> 1);
-            int32_t sa = static_cast<int32_t>(pair & 0xFFFFFFFFULL);
-            int32_t sb = static_cast<int32_t>(pair >> 32);
-            sa -= static_cast<int32_t>(idxBase_);
-            if (sa < 0) {
-                sa = 0;
+            const uint64_t pair = static_cast<uint64_t>(idxI64.GetValue(j >> 1));
+            const uint64_t posA = pair & kLow32Mask;
+            if (posA >= rawStart && posA < rawEnd) {
+                oB.SetValue(j, yL.GetValue(static_cast<uint32_t>(posA - rawStart)));
             }
-            if (static_cast<uint32_t>(sa) >= yElems_) {
-                sa = static_cast<int32_t>(yElems_) - 1;
-            }
-            uint64_t posA = static_cast<uint32_t>(sa);
-            if (posA >= cstart && posA < cend) {
-                oB.SetValue(j, yL.GetValue(static_cast<uint32_t>(posA - cstart)));
-            }
-            sb -= static_cast<int32_t>(idxBase_);
-            if (sb < 0) {
-                sb = 0;
-            }
-            if (static_cast<uint32_t>(sb) >= yElems_) {
-                sb = static_cast<int32_t>(yElems_) - 1;
-            }
-            uint64_t posB = static_cast<uint32_t>(sb);
-            if (posB >= cstart && posB < cend) {
-                oB.SetValue(j + 1, yL.GetValue(static_cast<uint32_t>(posB - cstart)));
+            const uint64_t posB = pair >> kHigh32Shift;
+            if (posB >= rawStart && posB < rawEnd) {
+                oB.SetValue(j + 1, yL.GetValue(static_cast<uint32_t>(posB - rawStart)));
             }
         }
         if (j < curTileNn) {
-            // 奇数元素收尾：切回 int32 视图读取
-            int32_t s = idxI64.ReinterpretCast<int32_t>().GetValue(j) - static_cast<int32_t>(idxBase_);
-            if (s < 0) {
-                s = 0;
-            }
-            if (static_cast<uint32_t>(s) >= yElems_) {
-                s = static_cast<int32_t>(yElems_) - 1;
-            }
-            uint64_t pos = static_cast<uint32_t>(s);
-            if (pos >= cstart && pos < cend) {
-                oB.SetValue(j, yL.GetValue(static_cast<uint32_t>(pos - cstart)));
+            const uint64_t pos = static_cast<uint64_t>(
+                static_cast<uint32_t>(idxI64.ReinterpretCast<int32_t>().GetValue(j)));
+            if (pos >= rawStart && pos < rawEnd) {
+                oB.SetValue(j, yL.GetValue(static_cast<uint32_t>(pos - rawStart)));
             }
         }
     }
@@ -207,6 +230,28 @@ private:
         PipeBarrier<PIPE_MTE2>();
     }
 
+    // 单趟 Y 轻量路径：当整段 Y 可一次装入 UB（yElems_ <= ubCapElems_）时，
+    // 单遍直接 ClampIndex 并查表写入。
+    template <typename T>
+    __aicore__ inline void ScatterSinglePass(LocalTensor<uint8_t> yLocal, LocalTensor<uint8_t> outBuf,
+                                             LocalTensor<int64_t> idxI64, uint32_t curTileNn)
+    {
+        auto yL = yLocal.ReinterpretCast<T>();
+        auto oB = outBuf.ReinterpretCast<T>();
+        uint32_t j = 0;
+        for (; j + 1 < curTileNn; j += 2) {
+            const uint64_t pair = static_cast<uint64_t>(idxI64.GetValue(j >> 1));
+            const uint32_t posA = ClampIndex(static_cast<int32_t>(pair & kLow32Mask));
+            const uint32_t posB = ClampIndex(static_cast<int32_t>(pair >> kHigh32Shift));
+            oB.SetValue(j, yL.GetValue(posA));
+            oB.SetValue(j + 1, yL.GetValue(posB));
+        }
+        if (j < curTileNn) {
+            const uint32_t pos = ClampIndex(idxI64.ReinterpretCast<int32_t>().GetValue(j));
+            oB.SetValue(j, yL.GetValue(pos));
+        }
+    }
+
     // 3) 块内 scatter：按元素字宽选择 ScatterPass 的原生标量视图
     __aicore__ inline void ScatterDispatch(LocalTensor<uint8_t> yLocal, LocalTensor<uint8_t> outBuf,
                                            LocalTensor<int64_t> idxI64, uint32_t curTileNn,
@@ -218,6 +263,18 @@ private:
             ScatterPass<int32_t>(yLocal, outBuf, idxI64, curTileNn, cstart, cend);
         } else {
             ScatterPass<int64_t>(yLocal, outBuf, idxI64, curTileNn, cstart, cend);
+        }
+    }
+
+    __aicore__ inline void ScatterSingleDispatch(LocalTensor<uint8_t> yLocal, LocalTensor<uint8_t> outBuf,
+                                                 LocalTensor<int64_t> idxI64, uint32_t curTileNn)
+    {
+        if (elemBytes_ == 2) {
+            ScatterSinglePass<int16_t>(yLocal, outBuf, idxI64, curTileNn);
+        } else if (elemBytes_ == 4) {
+            ScatterSinglePass<int32_t>(yLocal, outBuf, idxI64, curTileNn);
+        } else {
+            ScatterSinglePass<int64_t>(yLocal, outBuf, idxI64, curTileNn);
         }
     }
 
@@ -233,18 +290,27 @@ private:
         auto idxLocal = LoadIdx(localOffset, curTileNn);
         auto outBuf = valQueue.AllocTensor<uint8_t>();
         uint32_t outBytes = curTileNn * elemBytes_;
+        auto idxI64 = idxLocal.ReinterpretCast<int64_t>();
 
-        // 2)+3) 分块读 Y 并在块内 scatter（idxLocal 在 ScatterPass 内减 base + clamp）
-        for (uint64_t cstart = 0; cstart < yElems_; cstart += ubCapElems_) {
-            uint64_t cend = cstart + ubCapElems_;
-            if (cend > yElems_) {
-                cend = yElems_;
-            }
+        if (yElems_ <= ubCapElems_) {
             auto yLocal = yQueue.AllocTensor<uint8_t>();
-            LoadYChunk(yLocal, cstart, cend);
-            auto idxI64 = idxLocal.ReinterpretCast<int64_t>();
-            ScatterDispatch(yLocal, outBuf, idxI64, curTileNn, cstart, cend);
+            LoadYChunk(yLocal, 0ULL, yElems_);
+            ScatterSingleDispatch(yLocal, outBuf, idxI64, curTileNn);
             yQueue.FreeTensor(yLocal);
+        } else {
+            // Read only the Y chunks intersecting this tile's exact index bounds.
+            const IdxBounds bounds = FindIndexBounds(idxLocal, curTileNn);
+            const uint64_t yEnd = bounds.maxPos + 1ULL;
+            for (uint64_t cstart = bounds.minPos; cstart < yEnd; cstart += ubCapElems_) {
+                uint64_t cend = cstart + ubCapElems_;
+                if (cend > yEnd) {
+                    cend = yEnd;
+                }
+                auto yLocal = yQueue.AllocTensor<uint8_t>();
+                LoadYChunk(yLocal, cstart, cend);
+                ScatterDispatch(yLocal, outBuf, idxI64, curTileNn, cstart, cend);
+                yQueue.FreeTensor(yLocal);
+            }
         }
 
         // 4) 连续写回 X.values（core 内输出连续），每 tile 一次 MTE3

@@ -26,6 +26,7 @@
 
 #include <gtest/gtest.h>
 #include <complex>
+#include <cstring>
 #include <random>
 #include <type_traits>
 #include <vector>
@@ -38,6 +39,7 @@
 #include "gather_npu_wrapper.h"
 #include "gather_param.h"
 #include "gather_stride_test.h"
+#include "../../../sparse/gather/arch22/gather_tiling_data.h"
 #include "../../frame/presmoke.h"
 
 #include <algorithm>
@@ -321,6 +323,17 @@ TEST_F(GatherRepeatAndRangeTest, OutOfRangeIndexReturnsInvalid)
     aclsparseStatus_t st = aclsparseGather(handle.get(), dnVecY.cget(), spVecX.get());
     EXPECT_EQ(st, ACL_SPARSE_STATUS_INVALID_VALUE)
         << "OutOfRangeIndex must be rejected (base0, index=4 >= y_len=4)";
+
+    for (int32_t invalid : {INT32_MIN, 0, 5}) {
+        auto badIdx = DeviceBuffer::copyFrom(&invalid, sizeof(invalid));
+        auto badVec = SpVecManager::create(N, 1, badIdx.get(), dX.get(), ACL_SPARSE_INDEX_32I,
+                                           ACL_SPARSE_INDEX_BASE_ONE, ACL_FLOAT);
+        EXPECT_EQ(aclsparseGather(handle.get(), dnVecY.cget(), badVec.get()),
+                  ACL_SPARSE_STATUS_INVALID_VALUE);
+        EXPECT_EQ(aclsparseGatherRaw(handle.get(), dY.raw(), N, ACL_FLOAT, badIdx.get(), dX.get(), 1,
+                                     ACL_SPARSE_INDEX_BASE_ONE),
+                  ACL_SPARSE_STATUS_INVALID_VALUE);
+    }
 }
 
 // ===========================================================================
@@ -394,6 +407,80 @@ TEST_F(GatherHandleOrderTest, RawZeroNnzNeedsNoDataPointers)
     EXPECT_EQ(aclsparseGatherRaw(nullptr, nullptr, 0, ACL_FLOAT, nullptr, nullptr, 0,
                                  ACL_SPARSE_INDEX_BASE_ZERO),
               ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR);
+}
+
+TEST_F(GatherHandleOrderTest, ZeroYZeroNnzDescriptorEarlyReturn)
+{
+    // This exercises the public Host no-op, which does not launch a device kernel.
+    HandleManager handle;
+    handle.setStream(env_->stream());
+    auto dnVecY = DnVecManager::createConst(0, nullptr, ACL_FLOAT);
+    auto spVecX = SpVecManager::create(0, 0, nullptr, nullptr, ACL_SPARSE_INDEX_32I, ACL_SPARSE_INDEX_BASE_ZERO,
+                                       ACL_FLOAT);
+    EXPECT_EQ(aclsparseGather(handle.get(), dnVecY.cget(), spVecX.get()), ACL_SPARSE_STATUS_SUCCESS);
+}
+
+TEST_F(GatherRepeatAndRangeTest, SinglePassAndMultiPassBoundsAllWidths)
+{
+    HandleManager handle;
+    handle.setStream(env_->stream());
+    auto runCase = [&](aclDataType dtype, auto valTag, int64_t yLen, int32_t idxLo, int32_t idxHi,
+                       aclsparseIndexBase_t base) {
+        using ValT = decltype(valTag);
+        auto yHost = makeDense<ValT>(yLen, -2.0, 2.0, 77);
+        const int32_t span = idxHi - idxLo + 1;
+        std::vector<int32_t> indices(span > 128 ? 4097 : 65);
+        for (size_t i = 0; i < indices.size(); ++i) {
+            const int32_t pos = span > 128 ? (i % 2 == 0 ? idxLo : idxHi) :
+                idxLo + static_cast<int32_t>((i * 7U) % static_cast<size_t>(span));
+            indices[i] = pos + (base == ACL_SPARSE_INDEX_BASE_ONE ? 1 : 0);
+        }
+        indices.front() = idxLo + (base == ACL_SPARSE_INDEX_BASE_ONE ? 1 : 0);
+        indices.back() = idxHi + (base == ACL_SPARSE_INDEX_BASE_ONE ? 1 : 0);
+        auto golden = GatherGolden<ValT, int32_t>(yHost, indices, base);
+        auto output = GatherNpu<ValT, int32_t>(handle, yHost, indices, dtype, ACL_SPARSE_INDEX_32I,
+                                               base);
+        ASSERT_EQ(output.size(), golden.size());
+        EXPECT_EQ(std::memcmp(output.data(), golden.data(), golden.size() * sizeof(ValT)), 0);
+    };
+    for (int64_t yLen : {int64_t{16384}, int64_t{90128}}) {
+        const int32_t lo = (yLen > 45000) ? 45000 : 100;
+        runCase(ACL_FLOAT16, __fp16{}, yLen, lo, lo + 127, ACL_SPARSE_INDEX_BASE_ZERO);
+        runCase(ACL_FLOAT, float{}, yLen, lo, lo + 127, ACL_SPARSE_INDEX_BASE_ZERO);
+        runCase(ACL_COMPLEX64, std::complex<float>{}, yLen, lo, lo + 127, ACL_SPARSE_INDEX_BASE_ZERO);
+    }
+    // 100001 exceeds even the FP16 Y buffer capacity. Endpoints force multiple passes,
+    // while the odd index count also exercises the scalar tail in each element width.
+    for (auto base : {ACL_SPARSE_INDEX_BASE_ZERO, ACL_SPARSE_INDEX_BASE_ONE}) {
+        runCase(ACL_FLOAT16, __fp16{}, 100001, 0, 100000, base);
+        runCase(ACL_FLOAT, float{}, 100001, 0, 100000, base);
+        runCase(ACL_COMPLEX64, std::complex<float>{}, 100001, 0, 100000, base);
+    }
+}
+
+TEST_F(GatherRepeatAndRangeTest, YCapacityBoundariesAllWidths)
+{
+    HandleManager handle;
+    handle.setStream(env_->stream());
+    auto runBoundary = [&](aclDataType dtype, auto valTag) {
+        using ValT = decltype(valTag);
+        // nnz=1 selects tileNn=8. Account for both index buffers and the aligned output.
+        const uint32_t queueBytes = 2 * 8 * sizeof(int32_t) + ((8 * sizeof(ValT) + 31) & ~31U);
+        const uint32_t cap = ((GATHER_UB_BUDGET_BYTES - queueBytes) / sizeof(ValT)) & ~15U;
+        for (int delta : {-1, 0, 1}) {
+            const int64_t yLen = static_cast<int64_t>(cap) + delta;
+            auto yHost = makeDense<ValT>(yLen, -2.0, 2.0, 77);
+            std::vector<int32_t> indices{static_cast<int32_t>(yLen)};
+            auto output = GatherNpu<ValT, int32_t>(handle, yHost, indices, dtype, ACL_SPARSE_INDEX_32I,
+                                                  ACL_SPARSE_INDEX_BASE_ONE);
+            std::vector<ValT> golden{yHost.back()};
+            ASSERT_EQ(output.size(), golden.size());
+            EXPECT_EQ(std::memcmp(output.data(), golden.data(), golden.size() * sizeof(ValT)), 0);
+        }
+    };
+    runBoundary(ACL_FLOAT16, __fp16{});
+    runBoundary(ACL_FLOAT, float{});
+    runBoundary(ACL_COMPLEX64, std::complex<float>{});
 }
 
 INSTANTIATE_TEST_SUITE_P(
