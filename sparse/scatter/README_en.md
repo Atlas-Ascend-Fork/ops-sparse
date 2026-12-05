@@ -104,7 +104,7 @@ aclsparseStatus_t aclsparseScatter(aclsparseHandle_t handle, aclsparseConstSpVec
 
 #### Constraints for Atlas A2 Products and Atlas A3 Products
 
-- None of handle, vecX, or vecY can be nullptr; otherwise, `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR` is returned
+- `handle` cannot be nullptr; otherwise, `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR` is returned. Neither `vecX` nor `vecY` can be nullptr; otherwise, `ACL_SPARSE_STATUS_INVALID_VALUE` is returned
 - The caller must call `aclsparseSetStream` to set the stream for handle first
 - When nnz == 0, `ACL_SPARSE_STATUS_SUCCESS` is returned directly and vecY remains unchanged. When nnz > 0, the indices/values of vecX and the values of vecY cannot be nullptr
 - Host verification chain (invalid parameters are intercepted before the synchronous return, and no kernel is launched): `nnz > 0` with `vecX.size == 0` or `vecX.size > vecY.nums`, null pointers, undeclared input/output alias, invalid idxType/idxBase/valueType, or `vecX.valueType != vecY.valueType` all return `ACL_SPARSE_STATUS_INVALID_VALUE`
@@ -163,6 +163,7 @@ aclsparseStatus_t aclsparseScatter(aclsparseHandle_t handle, aclsparseConstSpVec
 | ACL_SPARSE_STATUS_INVALID_VALUE | `vecX` / `vecY` is nullptr; the `idxBase` enum is invalid; `vecX.size > vecY.nums`; `vecX.nnz > vecX.size`; `indices` / `values` / `vecY.values` is nullptr when `nnz > 0`; the stream is not bound |
 | ACL_SPARSE_STATUS_NOT_SUPPORTED | `valueType` is out of {FP32, FP16, BF16}; `idxType` is out of {I32, I64}; `vecX.valueType != vecY.valueType`; `nnz > UINT32_MAX` |
 | ACL_SPARSE_STATUS_INTERNAL_ERROR | `GetAivCoreCount()` returns 0 (device exception) |
+| ACL_SPARSE_STATUS_EXECUTION_FAILED | Kernel enqueue fails (`aclrtPeekAtLastError` is not `ACL_SUCCESS`) |
 
 #### Invocation example
 

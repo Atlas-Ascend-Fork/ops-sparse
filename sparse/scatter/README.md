@@ -104,7 +104,7 @@ aclsparseStatus_t aclsparseScatter(aclsparseHandle_t handle, aclsparseConstSpVec
 
 #### Atlas A2系列产品、Atlas A3系列产品约束说明
  	 
- 	 - handle、vecX、vecY 不可为 nullptr，否则返回 `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR`
+- `handle` 不可为 nullptr，否则返回 `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR`；`vecX`、`vecY` 不可为 nullptr，否则返回 `ACL_SPARSE_STATUS_INVALID_VALUE`
  	 - handle 须先调用 `aclsparseSetStream` 设置 stream
  	 - nnz == 0 时直接返回 `ACL_SPARSE_STATUS_SUCCESS`，vecY 保持不变；nnz > 0 时 vecX 的 indices/values 与 vecY 的 values 不可为 nullptr
  	 - Host 校验链（非法参数在同步返回前拦截，不启动 kernel）：`nnz > 0` 且 `vecX.size == 0` 或 `vecX.size > vecY.nums`、空指针、未声明输入输出 alias、非法 idxType/idxBase/valueType 或 `vecX.valueType != vecY.valueType`，均返回 `ACL_SPARSE_STATUS_INVALID_VALUE`
@@ -163,6 +163,7 @@ aclsparseStatus_t aclsparseScatter(aclsparseHandle_t handle, aclsparseConstSpVec
 | ACL_SPARSE_STATUS_INVALID_VALUE | `vecX` / `vecY` 为 nullptr；`idxBase` 枚举非法；`vecX.size > vecY.nums`；`vecX.nnz > vecX.size`；`nnz > 0` 时 `indices` / `values` / `vecY.values` 为 nullptr；stream 未绑定 |
 | ACL_SPARSE_STATUS_NOT_SUPPORTED | `valueType` 不在 {FP32, FP16, BF16} 范围；`idxType` 不在 {I32, I64} 范围；`vecX.valueType != vecY.valueType`；`nnz > UINT32_MAX` |
 | ACL_SPARSE_STATUS_INTERNAL_ERROR | `GetAivCoreCount()` 返回 0（设备异常） |
+| ACL_SPARSE_STATUS_EXECUTION_FAILED | Kernel 入队失败（`aclrtPeekAtLastError` 非 `ACL_SUCCESS`） |
 
 #### 调用示例
 
