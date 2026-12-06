@@ -351,7 +351,10 @@ do_install() {
   if [ "${IS_QUIET}" != "y" ]; then
     logandprint "[INFO]: Installing ops_sparse to ${target_dir}"
     logandprint "[INFO]: Continue? [y/n]"
-    read -r yn
+    if ! read -r yn; then
+      logandprint "[ERROR]: Failed to read confirmation; use --quiet for non-interactive installation."
+      exit 1
+    fi
     if [ "${yn}" != "y" ] && [ "${yn}" != "Y" ]; then
       logandprint "[INFO]: Installation cancelled."
       exit 0
@@ -432,7 +435,10 @@ do_uninstall() {
 
   if [ "${IS_QUIET}" != "y" ]; then
     logandprint "[INFO]: Uninstall ops_sparse from ${target_dir}? [y/n]"
-    read -r yn
+    if ! read -r yn; then
+      logandprint "[ERROR]: Failed to read confirmation; use --quiet for non-interactive uninstallation."
+      exit 1
+    fi
     if [ "${yn}" != "y" ] && [ "${yn}" != "Y" ]; then
       logandprint "[INFO]: Uninstall cancelled."
       exit 0
