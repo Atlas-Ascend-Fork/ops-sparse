@@ -104,14 +104,16 @@ inline uint32_t CalcSimtThreads(uint32_t nnz, uint32_t coreNum)
 {
     constexpr uint32_t kSortSimtWarpSize = 32U;
     constexpr uint32_t kSortSimtMaxThreads = 2048U;
-    if (coreNum == 0U) {
+    if (coreNum == 0U || nnz == 0U) {
         return kSortSimtWarpSize;
     }
-    uint32_t elemsPerCore = (nnz + coreNum - 1U) / coreNum;
-    uint32_t aligned = (elemsPerCore + kSortSimtWarpSize - 1U) /
-                       kSortSimtWarpSize * kSortSimtWarpSize;
-    return std::min(std::max(aligned, kSortSimtWarpSize),
-                    kSortSimtMaxThreads);
+    uint32_t elemsPerCore = (nnz - 1U) / coreNum + 1U;
+    if (elemsPerCore >= kSortSimtMaxThreads) {
+        return kSortSimtMaxThreads;
+    }
+    uint32_t aligned = ((elemsPerCore + kSortSimtWarpSize - 1U) /
+                        kSortSimtWarpSize) * kSortSimtWarpSize;
+    return std::max(aligned, kSortSimtWarpSize);
 }
 
 }  // namespace sort_tiling
