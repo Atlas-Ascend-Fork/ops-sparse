@@ -191,7 +191,19 @@ class IntegerStrategy : public VerifyStrategy {
 protected:
     bool shouldSkip(float /*outVal*/, float /*goldVal*/) override { return false; }
     void processElement(float outVal, float goldVal) override {
-        if (static_cast<int64_t>(outVal) != static_cast<int64_t>(goldVal)) failCount_++;
+        constexpr double kInt64Min = -9223372036854775808.0;
+        constexpr double kInt64Upper = 9223372036854775808.0;
+        const double outD = static_cast<double>(outVal);
+        const double goldD = static_cast<double>(goldVal);
+        const bool outValid = std::isfinite(outD) && outD >= kInt64Min && outD < kInt64Upper;
+        const bool goldValid = std::isfinite(goldD) && goldD >= kInt64Min && goldD < kInt64Upper;
+        if (!outValid || !goldValid) {
+            failCount_++;
+            return;
+        }
+        if (static_cast<int64_t>(outD) != static_cast<int64_t>(goldD)) {
+            failCount_++;
+        }
     }
     bool reportResult(size_t count, size_t /*skippedCount*/, const std::string& caseId) override {
         bool pass = (failCount_ == 0);
