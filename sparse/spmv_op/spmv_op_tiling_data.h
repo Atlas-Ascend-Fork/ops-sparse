@@ -21,6 +21,7 @@
 #ifndef SPMV_OP_TILING_DATA_H_
 #define SPMV_OP_TILING_DATA_H_
 
+#include <cstddef>
 #include <cstdint>
 
 // SIMT 线程块最大线程数（性能调优结果：128 线程平衡了并行度与寄存器分配）
@@ -39,6 +40,11 @@ constexpr size_t kSpmvOpReorderOffset = 256u;
 constexpr int32_t SPMV_OP_IDX_RT_I32 = 0;  // rowOffsetsType = int32
 constexpr int32_t SPMV_OP_IDX_RT_I64 = 1;  // rowOffsetsType = int64
 
+// 存储类型编码；alpha/beta 和全部计算仍为 FP32。
+constexpr int32_t SPMV_OP_STORAGE_FP32 = 0;
+constexpr int32_t SPMV_OP_STORAGE_FP16 = 1;
+constexpr int32_t SPMV_OP_STORAGE_BF16 = 2;
+
 // ALG 编码（kernel 内部分发）
 constexpr int32_t SPMV_OP_ALG_TYPE_1 = 1;
 constexpr int32_t SPMV_OP_ALG_TYPE_2 = 2;
@@ -51,12 +57,15 @@ constexpr int32_t SPMV_OP_ALG_TYPE_2 = 2;
 ///
 /// algType 区分行映射模式（reorder / bin_edge 地址通过 kernel __gm__ 参数传入，不放入 tiling）：
 ///   ALG1 (kAlgType1): 使用原始行号，binEdge/reorder 均为 nullptr
-///   ALG2 (kAlgType2): 使用 reorder[row] 作为原始行号，binEdge 用于负载均衡行范围切分
+///   ALG2 (kAlgType2): binEdge 划分负载均衡行范围；arch22 使用连续原始行号，
+///                    reorder 保留为恒等元数据；arch35 通过排序的 reorder[row] 映射原始行号
 struct SpmvOpTilingData {
+    int64_t n;              ///< 矩阵列数（arch22 分块读取 X 使用）
     int32_t m;              ///< 矩阵行数
     int32_t indexBase;      ///< CSR indexBase（0 或 1）
     int32_t rowOffsetType;  ///< SPMV_OP_IDX_RT_I32 或 SPMV_OP_IDX_RT_I64
     int32_t algType;        ///< SPMV_OP_ALG_TYPE_1 或 SPMV_OP_ALG_TYPE_2
+    int32_t storageType;    ///< SPMV_OP_STORAGE_FP32 / FP16 / BF16（A/X/Y/Z 同型）
     float alpha;            ///< α 标量（HOST mode：已解引用的值）
     float beta;             ///< β 标量（HOST mode：已解引用的值）
     uint32_t rowsPerBlock;  ///< 每 Core 处理的行数（ALG1 使用均匀切分；ALG2 时由 binEdge 覆盖，此字段仅供 ComputeRowRangeAndThreads 初始线程数估算）

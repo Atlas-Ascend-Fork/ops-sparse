@@ -33,10 +33,10 @@ extern "C" {
 void spmv_op_kernel_do(
     GM_ADDR rowOffsets,     // CSR 行偏移 (int32_t* 或 int64_t*)
     GM_ADDR colInd,         // CSR 列索引 (int32_t*)
-    GM_ADDR values,         // CSR 值 (float*)
-    GM_ADDR xVec,           // 输入稠密向量 X (float*)
-    GM_ADDR yVec,           // 输入稠密向量 Y (float*)
-    GM_ADDR zVec,           // 输出稠密向量 Z (float*)
+    GM_ADDR values,         // CSR 值 (float* / half* / bfloat16_t*，由 tiling.storageType 决定)
+    GM_ADDR xVec,           // 输入稠密向量 X (float* / half* / bfloat16_t*，由 tiling.storageType 决定)
+    GM_ADDR yVec,           // 输入稠密向量 Y (float* / half* / bfloat16_t*，由 tiling.storageType 决定)
+    GM_ADDR zVec,           // 输出稠密向量 Z (float* / half* / bfloat16_t*，由 tiling.storageType 决定)
     GM_ADDR reorder,        // ALG2 专用: workspace 内 reorder 表 (ALG1: nullptr)
     GM_ADDR binEdge,        // ALG2 专用: workspace 内 bin_edge[numBlocks+1] 表 (ALG1: nullptr)
     const SpmvOpTilingData &tiling,
@@ -45,21 +45,21 @@ void spmv_op_kernel_do(
 
 /// 简化 kernel（nnz == 0 时使用）：Z = beta * Y
 void spmv_op_beta_y_kernel_do(
-    GM_ADDR yVec,           // 输入稠密向量 Y (float*)
-    GM_ADDR zVec,           // 输出稠密向量 Z (float*)
+    GM_ADDR yVec,           // 输入稠密向量 Y (float* / half* / bfloat16_t*，由 tiling.storageType 决定)
+    GM_ADDR zVec,           // 输出稠密向量 Z (float* / half* / bfloat16_t*，由 tiling.storageType 决定)
     const SpmvOpTilingData &tiling,
     uint32_t numBlocks,
     void *stream);
 
-/// ALG2 预处理 kernel：在 device 上完成 rowOffsets 读取、按 nnz 降序排序和
-/// bin_edge 负载均衡切分，将 reorder 和 bin_edge 写入 workspace。
-/// 仅 launch 1 个 block（单线程串行完成 O(m log m) 归并排序）。
+/// ALG2 异步预处理：arch22 写恒等 reorder，并按 nnz+行数划分连续行区间；
+/// arch35 按行长降序归并排序后按 nnz 分核。两端保持同一 workspace 布局。
+/// 仅 launch 1 个 block。执行须与预处理同 stream，或由调用方显式建立跨流依赖。
 ///
 /// \param rowOffsets  CSR rowOffsets（int32_t* 或 int64_t*，由 rowOffsetType 决定）
 /// \param reorder     输出: workspace 内 reorder[m] 缓冲区（int32_t*）
-/// \param tmpReorder  输出: workspace 内 tmpReorder[m] 缓冲区（归并排序临时缓冲）
-/// \param scratch     输出: workspace 内 scratch[m] 缓冲区（int32_t*）
-/// \param tmpScratch  输出: workspace 内 tmpScratch[m] 缓冲区（归并排序临时缓冲）
+/// \param tmpReorder  workspace 内 tmpReorder[m] 缓冲区（arch35 排序临时缓冲；arch22 保留）
+/// \param scratch     workspace 内 scratch[m] 缓冲区（arch35 精确 I32 行长缓存；arch22 保留）
+/// \param tmpScratch  workspace 内 tmpScratch[m] 缓冲区（arch35 行长归并临时区；arch22 保留）
 /// \param binEdge     输出: workspace 内 bin_edge[numBlocks+1] 缓冲区（int32_t*）
 /// \param m           矩阵行数
 /// \param numBlocks   block 数（用于计算 bin_edge）

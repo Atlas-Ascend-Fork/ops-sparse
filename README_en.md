@@ -44,7 +44,7 @@ Legend: `√` supported, `×` not currently supported. Columns are displayed by 
 | Operator | Representative Interface | arch22 | arch35 |
 |------|----------|:-----:|:----------:|
 | [SpMV](sparse/spmv/README_en.md) | `aclsparseSpMV` | √ | √ |
-| [SpMVOp](sparse/spmv_op/README_en.md) | `aclsparseSpMVOp` | × | √ |
+| [SpMVOp](sparse/spmv_op/README_en.md) | `aclsparseSpMVOp` | √ | √ |
 | [SpMM](sparse/spmm/README_en.md) | `aclsparseSpMM` | √ | √ |
 | [SpMMOp](sparse/spmm_op/README_en.md) | `aclsparseSpMMOp` | × | √ |
 | [CubeSpMM](sparse/cube_spmm/README_en.md) | `aclsparseCubeSpmm` | √ | × |

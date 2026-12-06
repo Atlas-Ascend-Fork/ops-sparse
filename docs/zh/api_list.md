@@ -2318,7 +2318,7 @@ SpMVOp 系列接口遵循 descriptor/plan 生命周期模式，调用顺序为�
 - `alg`（IN）：HOST，SpMVOp 算法类型。
 - `bufferSize`（OUT）：HOST，返回所需 workspace 字节数。
 
-**约束说明**：`matA` 必须为 CSR 格式，值类型必须为 FP32，列索引类型必须为 int32，行偏移类型可为 int32 或 int64。
+**约束说明**：`matA` 必须为 CSR 格式，已传入的 X/Y/Z 描述符必须与 A 使用同型 FP32、FP16 或 BF16 存储且 stride 为 1；X/Y/Z 描述符允许省略，数据指针允许延迟绑定。准备阶段只检查向量元数据。计算类型及 alpha/beta 仍为 FP32。列索引类型必须为 int32，行偏移类型可为 int32 或 int64。
 
 **返回值**：
 
@@ -2343,7 +2343,7 @@ aclsparseStatus_t aclsparseSpMVOp_createDescr(
     void *buffer);
 ```
 
-**功能**：创建 SpMVOp 内部描述符并执行预处理。ALG2 的预处理在 handle 关联的 stream 上异步执行排序和 bin_edge 负载均衡切分。
+**功能**：创建 SpMVOp 内部描述符并执行预处理。ALG2 在 handle 关联的 stream 上异步预处理：arch22 保留恒等行映射，按 `nnz + 行数` 前缀划分连续原始行区间；arch35 继续按行长降序排序并按 nnz 划分负载。
 
 **参数说明**：
 
@@ -2358,7 +2358,7 @@ aclsparseStatus_t aclsparseSpMVOp_createDescr(
 - `alg`（IN）：HOST，SpMVOp 算法类型。
 - `buffer`（IN）：DEVICE，workspace 缓冲区，由调用者先经 `aclsparseSpMVOp_bufferSize` 查询大小并分配。
 
-**约束说明**：ALG2 时 `buffer` 不可为 NULL，且其大小不得小于 `aclsparseSpMVOp_bufferSize` 返回值；`buffer` 必须在 descr 销毁前保持有效。
+**约束说明**：ALG2 时 `buffer` 不可为 NULL，且其大小不得小于 `aclsparseSpMVOp_bufferSize` 返回值；`buffer` 必须在 descr 销毁前保持有效。X/Y/Z 描述符可省略；已传入者须与 A 同型且 stride 为 1，校验在分配/启动预处理前完成。ALG2 执行须与此处预处理使用同一 stream，或由调用方通过 event wait/同步预处理 stream 显式建立跨流依赖。
 
 **返回值**：
 
@@ -2482,7 +2482,7 @@ aclsparseStatus_t aclsparseSpMVOp(
 - `vecY`（IN）：HOST，额外加法输入稠密向量描述符。
 - `vecZ`（IN/OUT）：HOST，输出稠密向量描述符，可与 vecY 共享 device values 实现 in-place。
 
-**约束说明**：仅支持 CSR 格式；`colIndType` 必须为 int32，`rowOffsetsType` 可为 int32 或 int64；FP32 是唯一支持的数据类型。
+**约束说明**：仅支持 CSR 格式；`colIndType` 必须为 int32，`rowOffsetsType` 可为 int32 或 int64；A/X/Y/Z 同型存储支持 FP32、FP16 和 BF16，alpha/beta 为 FP32。低精度数据加载后使用 FP32 运算，identity epilogue 后转换为 Z 的存储类型。ALG2 执行直接读取 createDescr 异步生成的 workspace；须与预处理使用同一 stream，跨流时由调用方显式 event wait 或同步预处理 stream，库不自动建立跨流依赖。arch22 与 arch35 的型号验证范围见[算子说明](../../sparse/spmv_op/README.md)。
 
 **返回值**：
 
@@ -3059,7 +3059,7 @@ SpMVOp 算法枚举：
 |--------|------|
 | `ACL_SPARSE_SPMVOP_ALG_DEFAULT` | 路由到 ALG1（= 0，无 workspace） |
 | `ACL_SPARSE_SPMVOP_ALG1` | host 侧静态行切分，无 workspace，支持原地更新 |
-| `ACL_SPARSE_SPMVOP_ALG2` | host 侧 merge sort + bin_edge 负载均衡，需 workspace |
+| `ACL_SPARSE_SPMVOP_ALG2` | 异步 device 预处理；arch22 恒等行映射和 nnz+行数连续分核，arch35 行长降序排序和 nnz 分核；需 workspace |
 
 ---
 

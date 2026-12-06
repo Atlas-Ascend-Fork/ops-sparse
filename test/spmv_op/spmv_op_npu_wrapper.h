@@ -1,5 +1,16 @@
 /**
+ * ----------------------------------------------------------------------------------------------------------
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
+ * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+ * CANN Open Software License Agreement Version 2.0 (the "License").
+ * Please refer to the License for details. You may not use this file except in compliance with the License.
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+ * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+ * See LICENSE in the root of the software repository for the full text of the License.
+ * ----------------------------------------------------------------------------------------------------------
+ */
+
+/**
  * SpMVOp NPU wrapper (uses RAII managers from test/frame/descriptor_manager.h).
  * Calls: SpMVOp_bufferSize / createDescr / createPlan / execute
  */
@@ -225,11 +236,6 @@ inline std::vector<float> SpMVOpNpuWrapper(
     const std::string& caseId)
 {
     const int64_t m = csr.rows, k = csr.cols, nnz = csr.nnz;
-
-    // Early exit for empty matrices
-    if (m <= 0) {
-        return std::vector<float>(m, 0.0f);
-    }
 
     // Prepare device buffers: CSR data, vectors, scalars, pointer mode
     auto bufs = PrepareSpMVOpBuffers(spHandle, csr, x, y, alpha, beta,

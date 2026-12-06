@@ -20,7 +20,7 @@ $$
 
 本算子对标 cuSPARSE `cusparseSpMVOp()` [EXPERIMENTAL]，主要特性：
 - **确定性（bit-wise 可重复）**：ALG1/ALG2 均保证
-- **高精度累加**：使用 Priest 双重补偿点积（FP32 累加精度等效 rtol ≤ 1e-6）
+- **FP32 运算**：arch35 保留 Priest 双重补偿点积；低精度存储在加载后提升到 FP32，epilogue 后转换到输出类型。arch22 使用其独立的补偿累加后端。
 - **支持异步执行**：全部 7 个 API 函数均异步返回
 - **支持未排序索引**
 - **支持值更新（ALG1）**：可在不重建 descr/plan 的情况下更新 CSR 值数组
@@ -41,7 +41,8 @@ $$
 
 | 产品系列 | 支持情况 |
 |---------|---------|
-| Ascend 950PR&950DT系列产品（arch35） | ✅ |
+| Ascend 950PR&950DT系列产品（arch35） | FP32 / FP16 / BF16 实现 |
+| Atlas A2 / A3系列产品（arch22） | FP32 / FP16 / BF16 实现 |
 
 ## 接口详情
 
@@ -83,7 +84,7 @@ aclsparseStatus_t aclsparseSpMVOp_bufferSize(
 | ALG1/DEFAULT | `bufferSize` 返回 0（无需 workspace） |
 | ALG2 | `bufferSize` 返回 header + reorder + tmpReorder + scratch + tmpScratch + bin_edge 六块总大小（按 64 字节对齐） |
 | matA 格式 | 必须为 CSR |
-| matA 值类型 | 必须为 FP32 |
+| matA 值类型 | FP32 (`ACL_FLOAT`)、FP16 (`ACL_FLOAT16`) 或 BF16 (`ACL_BF16`)；已传入的非空 X/Y/Z 描述符须与 A 同型且 stride 为 1，允许省略描述符或延迟绑定数据 |
 | colInd 类型 | 必须为 int32 |
 | rowOffsets 类型 | int32 或 int64 |
 
@@ -128,7 +129,9 @@ aclsparseStatus_t aclsparseSpMVOp_createDescr(
 |------|------|
 | ALG2 必需 buffer | ALG2 算法时 buffer 不可为 NULL，且 ≥ bufferSize 返回值 |
 | buffer 生命周期 | buffer 必须在 descr 销毁前保持有效 |
-| 异步 launch | 若 ALG2 预处理包含 kernel launch，将在 stream 上异步执行 |
+| 可选向量描述符 | X/Y/Z 可省略；已传入者须与 A 同型且 stride 为 1，校验先于预处理；此阶段不读取向量数据 |
+| 异步 launch | ALG2 预处理在 handle 关联的 stream 上异步执行 |
+| 预处理到执行的顺序 | ALG2 执行须使用预处理的同一 stream；跨流时由调用方通过 event wait 或同步预处理 stream 显式建立依赖，两种架构均适用 |
 
 ---
 
@@ -272,7 +275,50 @@ aclsparseStatus_t aclsparseSpMVOp(
 | alpha/beta 指针类型 | 由 `aclsparseSetPointerMode` 设置，HOST 时直接解引用，DEVICE 时从 Device 内存读 |
 | vecZ 别名 | vecZ 可与 vecY 共享 Device 内存（in-place 语义） |
 | 异步返回 | 调用后 kernel 入队到 handle 关联的 stream，函数立即返回 |
+| ALG2 workspace 依赖 | 执行读取 createDescr 异步产生的分区；与预处理同 stream，或由调用方显式建立跨流依赖，库不自动同步其他 stream |
 | 确定性 | ALG1/ALG2 均提供 bit-wise 可重复结果 |
+
+## 存储与计算类型
+
+A/X/Y/Z 采用相同的 FP32、FP16 或 BF16 存储类型；混合存储组合返回
+`ACL_SPARSE_STATUS_NOT_SUPPORTED`。`computeType` 和 alpha/beta 始终为 FP32
+(`ACL_FLOAT`)，包括 DEVICE pointer mode。累加及 `alpha * A * X + beta * Y`
+在 FP32 中完成，最后转换到 Z 的存储类型。FP16/BF16 输出采用最近偶数舍入。
+不支持转置或自定义 epilogue。
+
+Y 是独立只读输入；Z 可与 Y 使用同一数据地址。beta 为零时不读取 Y 的数据，
+Y descriptor 仍必需，其数据指针可为 NULL。DEVICE scalar 在设备上读取；
+调用者必须保证同 stream 生产依赖和标量存储生命周期。先等待 stream 上的操作
+完成，再销毁 plan、descr、workspace 和数据；plan 保留对 descr 的引用。
+ALG1 值更新指修改原 CSR values 缓冲内容，不承诺替换数据指针或结构。
+
+两后端分别验证精度和同配置的逐 bit 确定性，不承诺跨架构输出逐 bit 一致。
+
+## 构建与运行测试
+
+在对应设备加载 CANN 环境后，通过仓库入口构建并执行测试：
+
+```bash
+source /usr/local/Ascend/ascend-toolkit/latest/set_env.sh
+bash build.sh --soc=ascend950 --ops=spmv_op --run
+# arch22 设备使用 --soc=ascend910b 或 --soc=ascend910_93。
+```
+
+在包含 `spmv_op_test.csv` 的测试产物目录运行 `spmv_op_test`。
+使用 `--gtest_list_tests` 查看当前构建收集的用例，
+使用 `--gtest_output=json:correctness.json` 保存回归结果。
+可选性能采样需显式启用：
+
+```bash
+SPMV_OP_BENCHMARK=1 ./spmv_op_test --gtest_filter='SpMVOpBenchmark.*' \
+  --gtest_output=json:benchmark.json > benchmark.log 2>&1
+```
+
+Event 执行采样复用 plan 和输入，排除 H2D/D2H 与预处理；
+预处理、同步墙钟和首次使用耗时按各自范围单独记录。
+测量时记录实际芯片、SDK、编译器和源码/二进制版本；候选结果见对应 PR 描述。
+
+型号、SDK、实际构建和真机覆盖必须以候选交付记录为准；源码支持表不能代替验证结果。
 
 ## 支持的稀疏格式
 
@@ -292,6 +338,10 @@ aclsparseStatus_t aclsparseSpMVOp(
 | `ACL_SPARSE_SPMVOP_ALG_DEFAULT` | 默认算法，当前等同于 ALG1 |
 | `ACL_SPARSE_SPMVOP_ALG1` | 确定性算法；支持不重建 descr/plan 的情况下更新 CSR 值数组 |
 | `ACL_SPARSE_SPMVOP_ALG2` | 确定性算法；按 nnz 负载均衡切分，性能可能更高，但不支持值更新且需要更大 workspace |
+
+arch22 的 ALG2 根据 CSR 行偏移形成 `nnz + 行数` 的工作量前缀，划分连续的原始行区间；执行阶段按组连续读取 Y、写回 Z，并保留原 CSR 行内的补偿累加顺序。既有 workspace 布局不变，行映射元数据保留为恒等映射，临时区域继续预留。arch35 保留原有行长排序与分核实现。
+
+arch22 的宽矩阵 Gather 在有效列落于同一个 X 窗口时直接按原 CSR 位置收集；跨窗口仍按窗口合并数据，再按原 CSR 顺序累加。两条路径均保留尾块掩码。
 
 ## 返回值 / 错误码
 
@@ -412,3 +462,9 @@ int main() {
 }
 
 ```
+
+### Element strides and delayed CSR binding
+
+SpMVOp supports unit CSR row-offset/column/value strides and unit X/Y/Z strides only. Non-unit strides return NOT_SUPPORTED at bufferSize/createDescr and at execute for vector descriptors. Optional vector descriptors may remain null during bufferSize.
+
+ALG2 creation reads CSR row offsets asynchronously, so they must be bound when m > 0, including nnz == 0. Nonempty execution requires row offsets, column indices and values; missing data returns INVALID_VALUE before enqueue. SpMVOp descriptors capture the CSR pointers at creation: after binding or rebinding a source CSR descriptor, create a new SpMVOp descriptor/plan. Metadata-only bufferSize queries continue to allow delayed-bound CSR data.

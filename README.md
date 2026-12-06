@@ -44,7 +44,7 @@ git clone -b ${tag_version} https://gitcode.com/cann/ops-sparse.git
 | 算子 | 代表接口 | arch22 | arch35 |
 |------|----------|:-----:|:----------:|
 | [SpMV](sparse/spmv/README.md) | `aclsparseSpMV` | √ | √ |
-| [SpMVOp](sparse/spmv_op/README.md) | `aclsparseSpMVOp` | × | √ |
+| [SpMVOp](sparse/spmv_op/README.md) | `aclsparseSpMVOp` | √ | √ |
 | [SpMM](sparse/spmm/README.md) | `aclsparseSpMM` | √ | √ |
 | [SpMMOp](sparse/spmm_op/README.md) | `aclsparseSpMMOp` | × | √ |
 | [CubeSpMM](sparse/cube_spmm/README.md) | `aclsparseCubeSpmm` | √ | × |

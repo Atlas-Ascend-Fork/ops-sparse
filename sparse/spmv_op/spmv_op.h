@@ -16,10 +16,10 @@
  *
  * Workspace 布局统一由 SpmvOpWorkspaceLayout 计算，避免多处重复实现：
  *   [+0]            header (kSpmvOpReorderOffset 字节)
- *   [+reorder]      reorder[m]
- *   [+tmpReorder]   tmpReorder[m]       - 归并排序临时缓冲
- *   [+scratch]      scratch[m]          - 每行 nnz
- *   [+tmpScratch]   tmpScratch[m]       - 归并排序临时缓冲
+ *   [+reorder]      reorder[m]（arch22 恒等元数据，arch35 行长降序映射）
+ *   [+tmpReorder]   tmpReorder[m]       - arch35 排序临时区，arch22 保留
+ *   [+scratch]      scratch[m]          - arch35 可精确表示的 I32 行长缓存，arch22 保留
+ *   [+tmpScratch]   tmpScratch[m]       - arch35 缓存行长归并临时区，arch22 保留
  *   [+bin_edge]     bin_edge[numBlocks+1]
  */
 
@@ -57,10 +57,10 @@ inline struct aclsparseDnVecDescr *SpmvOpToVecInner(aclsparseConstDnVecDescr_t d
 /// ALG2 workspace 布局：统一计算所有偏移和总量。
 /// 布局（按 64 字节对齐）：
 ///   [+0]            header (kSpmvOpReorderOffset 字节)
-///   [+reorder]      reorder[m]
-///   [+tmpReorder]   tmpReorder[m]       - 归并排序临时缓冲
-///   [+scratch]      scratch[m]          - 每行 nnz
-///   [+tmpScratch]   tmpScratch[m]       - 归并排序临时缓冲
+///   [+reorder]      reorder[m]（arch22 恒等元数据，arch35 行长降序映射）
+///   [+tmpReorder]   tmpReorder[m]       - arch35 排序临时区，arch22 保留
+///   [+scratch]      scratch[m]          - arch35 可精确表示的 I32 行长缓存，arch22 保留
+///   [+tmpScratch]   tmpScratch[m]       - arch35 缓存行长归并临时区，arch22 保留
 ///   [+bin_edge]     bin_edge[numBlocks+1]
 struct SpmvOpWorkspaceLayout {
     size_t reorderOffset{0};

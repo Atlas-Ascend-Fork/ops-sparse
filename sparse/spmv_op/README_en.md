@@ -20,7 +20,7 @@ where:
 
 This operator targets the cuSPARSE `cusparseSpMVOp()` [EXPERIMENTAL]. Its main features:
 - **Deterministic (bit-wise repeatable)**: guaranteed by both ALG1/ALG2
-- **High-precision accumulation**: uses the Priest doubly compensated dot product (FP32 accumulation precision equivalent to rtol ≤ 1e-6)
+- **FP32 arithmetic**: arch35 retains Priest doubly compensated dot products. Low-precision storage is promoted to FP32 and converted after the epilogue. arch22 uses its independent compensated accumulation backend.
 - **Asynchronous execution support**: all 7 API functions return asynchronously
 - **Unsorted index support**
 - **Value update support (ALG1)**: updates the CSR value array without rebuilding descr/plan
@@ -41,7 +41,8 @@ This operator targets the cuSPARSE `cusparseSpMVOp()` [EXPERIMENTAL]. Its main f
 
 | Product Series | Support Status |
 |---------|---------|
-| Ascend 950PR&950DT products (arch35) | ✅ |
+| Ascend 950PR&950DT products (arch35) | FP32 / FP16 / BF16 implementations |
+| Atlas A2 / A3 products (arch22) | FP32 / FP16 / BF16 implementations |
 
 ## Interface Details
 
@@ -83,7 +84,7 @@ aclsparseStatus_t aclsparseSpMVOp_bufferSize(
 | ALG1/DEFAULT | `bufferSize` returns 0 (no workspace required) |
 | ALG2 | `bufferSize` returns the total size of the six blocks header + reorder + tmpReorder + scratch + tmpScratch + bin_edge (aligned to 64 bytes) |
 | matA format | Must be CSR |
-| matA value type | Must be FP32 |
+| matA value type | FP32 (`ACL_FLOAT`), FP16 (`ACL_FLOAT16`), or BF16 (`ACL_BF16`); supplied non-null X/Y/Z descriptors must match A and have unit stride; descriptors may be omitted or data bound later |
 | colInd type | Must be int32 |
 | rowOffsets type | int32 or int64 |
 
@@ -128,7 +129,9 @@ aclsparseStatus_t aclsparseSpMVOp_createDescr(
 |------|------|
 | Buffer required for ALG2 | For the ALG2 algorithm, buffer cannot be NULL and must be ≥ the value returned by bufferSize |
 | buffer lifecycle | buffer must remain valid until descr is destroyed |
-| Asynchronous launch | If the ALG2 preprocessing contains a kernel launch, it executes asynchronously on the stream |
+| Optional vector descriptors | X/Y/Z may be omitted; supplied descriptors must match A and have unit stride, checked before preprocessing; vector data is not read at this stage |
+| Asynchronous launch | ALG2 preprocessing executes asynchronously on the handle stream |
+| Preprocessing-to-execution order | For both architectures, ALG2 execution uses the preprocessing stream, or the caller establishes an event wait/synchronizes the preprocessing stream before cross-stream execution |
 
 ---
 
@@ -272,7 +275,54 @@ aclsparseStatus_t aclsparseSpMVOp(
 | alpha/beta pointer type | Set by `aclsparseSetPointerMode`; dereferenced directly for HOST, and read from Device memory for DEVICE |
 | vecZ alias | vecZ can share Device memory with vecY (in-place semantics) |
 | Asynchronous return | After the call, the kernel is enqueued to the stream associated with the handle, and the function returns immediately |
+| ALG2 workspace dependency | Execution reads the asynchronously generated createDescr partitions; use the same stream or an explicit caller-established cross-stream dependency; the library does not synchronize other streams automatically |
 | Determinism | Both ALG1/ALG2 provide bit-wise repeatable results |
+
+## Storage and computation types
+
+A/X/Y/Z use the same FP32, FP16, or BF16 storage type. Mixed storage returns
+`ACL_SPARSE_STATUS_NOT_SUPPORTED`. `computeType` and alpha/beta are always FP32
+(`ACL_FLOAT`), including DEVICE pointer mode. Accumulation and
+`alpha * A * X + beta * Y` use FP32, followed by conversion to Z storage.
+FP16/BF16 output uses round-to-nearest-even. Transpose and custom epilogues are unsupported.
+
+Y is a separate read-only input; Z may use the same data address. If beta is zero,
+Y data is not read; a Y descriptor is still required, but its data pointer may be NULL.
+DEVICE scalars are read on the device. The caller preserves same-stream producer
+ordering and scalar storage lifetime. Wait for stream work before destroying plan,
+descr, workspace, or data; plan retains a reference to descr. ALG1 value updates
+mean changing the contents of the existing CSR values buffer, not replacing data
+pointers or the structure.
+
+Precision and bit-wise repeatability are validated separately for each backend and
+configuration; cross-architecture bit-wise equality is not promised.
+
+## Building and running tests
+
+Load CANN on the corresponding device, then build/run through the repository entry:
+
+```bash
+source /usr/local/Ascend/ascend-toolkit/latest/set_env.sh
+bash build.sh --soc=ascend950 --ops=spmv_op --run
+# For arch22 use --soc=ascend910b or --soc=ascend910_93.
+```
+
+Run `spmv_op_test` from the test output directory containing `spmv_op_test.csv`.
+Use `--gtest_list_tests` to inspect the collected cases and
+`--gtest_output=json:correctness.json` to save results. Enable optional sampling explicitly:
+
+```bash
+SPMV_OP_BENCHMARK=1 ./spmv_op_test --gtest_filter='SpMVOpBenchmark.*' \
+  --gtest_output=json:benchmark.json > benchmark.log 2>&1
+```
+
+Event execution sampling reuses the plan and inputs and excludes H2D/D2H and
+preprocessing. Preprocessing, synchronized wall time, and first-use time are
+recorded separately. Record the actual chip, SDK, compiler, source and binary
+identity; candidate results are in the corresponding PR description.
+
+Product, SDK, build and device validation scope comes from the candidate delivery
+record; source support tables do not establish device validation.
 
 ## Supported sparse formats
 
@@ -292,6 +342,16 @@ aclsparseStatus_t aclsparseSpMVOp(
 | `ACL_SPARSE_SPMVOP_ALG_DEFAULT` | Default algorithm, currently equivalent to ALG1 |
 | `ACL_SPARSE_SPMVOP_ALG1` | Deterministic algorithm; supports updating the CSR value array without rebuilding descr/plan |
 | `ACL_SPARSE_SPMVOP_ALG2` | Deterministic algorithm; partitions by nnz load balancing, performance may be higher, but value updates are not supported and a larger workspace is required |
+
+arch22 ALG2 uses the CSR offsets to form an `nnz + row count` workload prefix and
+partitions contiguous original rows. Execution reads Y/writes Z in contiguous row
+groups while retaining the original CSR accumulation order. The workspace layout
+is unchanged, row mapping metadata remains identity, and temporary regions stay
+reserved. arch35 retains row-length sorting and nnz partitioning.
+
+arch22 wide-matrix Gather directly collects by original CSR positions when active
+columns lie in a single X window; multi-window inputs still merge by window and
+accumulate in original CSR order. Both paths retain tail masks.
 
 ## Return Values / Error Codes
 
@@ -412,3 +472,10 @@ int main() {
 }
 
 ```
+
+
+### Element strides and delayed CSR binding
+
+SpMVOp supports unit CSR row-offset/column/value strides and unit X/Y/Z strides only. Non-unit strides return NOT_SUPPORTED at bufferSize/createDescr and at execute for vector descriptors. Optional vector descriptors may remain null during bufferSize.
+
+ALG2 creation reads CSR row offsets asynchronously, so they must be bound when m > 0, including nnz == 0. Nonempty execution requires row offsets, column indices and values; missing data returns INVALID_VALUE before enqueue. SpMVOp descriptors capture the CSR pointers at creation: after binding or rebinding a source CSR descriptor, create a new SpMVOp descriptor/plan. Metadata-only bufferSize queries continue to allow delayed-bound CSR data.

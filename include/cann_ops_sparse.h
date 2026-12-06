@@ -74,10 +74,10 @@ typedef enum aclsparseSpMVOpAlg_t {
     // No workspace required. Supports updating matA's values (csrValues)
     // without rebuilding descr/plan.
     ACL_SPARSE_SPMVOP_ALG1,
-    // Deterministic algorithm; nnz-balanced load distribution via device-side
-    // reorder in createDescr. Requires workspace (see bufferSize).
-    // WARNING: in-place value updates (modifying csrValues after createDescr)
-    // invalidate the reorder/bin_edge tables; use ALG1 if in-place updates needed.
+    // Deterministic algorithm with asynchronous device preprocessing in createDescr.
+    // arch22: identity row map and contiguous ranges balanced by nnz + row count.
+    // arch35: descending row-length reorder and nnz-balanced ranges.
+    // Requires workspace (see bufferSize); use ALG1 for supported in-place value updates.
     // NOTE: ALG2 不提供运行时检测，用户需自行保证不在 ALG2 descr 上修改 csrValues。
     ACL_SPARSE_SPMVOP_ALG2
 } aclsparseSpMVOpAlg_t;
@@ -2420,7 +2420,8 @@ aclsparseStatus_t aclsparseXcoosortByColumn(aclsparseHandle_t handle, int m, int
 
 /**
  * @brief 获取 SpMVOp 所需 workspace 大小（字节数）。
- *        ALG1: 返回 0；ALG2: 返回 reorder 表 + bin_edge 表 + 对齐开销。
+ *        ALG1/DEFAULT 返回 0；ALG2 返回包含保留区域和对齐的 workspace 大小。
+ *        X/Y/Z 描述符可省略；已传入的描述符必须与 A 同型且 stride == 1。
  */
 aclsparseStatus_t aclsparseSpMVOp_bufferSize(aclsparseHandle_t handle, aclsparseOperation_t opA,
                                              aclsparseConstSpMatDescr_t matA, aclsparseConstDnVecDescr_t vecX,
@@ -2429,7 +2430,10 @@ aclsparseStatus_t aclsparseSpMVOp_bufferSize(aclsparseHandle_t handle, aclsparse
 
 /**
  * @brief 创建 SpMVOp 内部描述符并执行预处理。
- *        ALG2: 在 device 上通过 kernel 异步完成排序和 bin_edge 负载均衡切分。
+ *        ALG2 在 handle stream 上异步预处理：arch22 保留恒等行映射并按 nnz+行数
+ *        划分连续区间；arch35 按行长降序排序并按 nnz 分核。
+ *        X/Y/Z 描述符可省略；已传入者在预处理前校验同型和单位 stride。
+ *        执行须使用同一 stream，或由调用方在跨流时显式建立预处理到执行的依赖。
  *        buffer 由调用者在 bufferSize 后分配，保持有效直到 descr 销毁。
  */
 aclsparseStatus_t aclsparseSpMVOp_createDescr(aclsparseHandle_t handle, aclsparseSpMVOpDescr_t* descr,
@@ -2469,7 +2473,12 @@ aclsparseStatus_t aclsparseSpMVOp_setGlobalUserData(aclsparseHandle_t handle, ac
 
 /**
  * @brief 执行稀疏矩阵向量乘法：Z = alpha * A * X + beta * Y
- *        使用确定性累加（Priest 双重补偿求和）保证 bit-wise 可重复。
+ *        A/X/Y/Z 同型存储：FP32、FP16 或 BF16；computeType 和 alpha/beta 为 FP32。
+ *        arch35 使用 Priest 双重补偿，arch22 使用其独立的 FP32 补偿累加。
+ *        identity epilogue 后转换为 Z 存储类型，支持独立或相同地址的 Y/Z。
+ *        DEVICE 标量由设备在 handle stream 上异步读取。
+ *        ALG2 执行须与 createDescr 预处理使用同一 stream；跨流时由调用方通过
+ *        event wait 或同步预处理 stream 显式建立依赖，库不隐式同步其他 stream。
  */
 aclsparseStatus_t aclsparseSpMVOp(aclsparseHandle_t handle, aclsparseSpMVOpPlan_t plan, const void* alpha,
                                   const void* beta, aclsparseConstDnVecDescr_t vecX, aclsparseConstDnVecDescr_t vecY,

@@ -2316,7 +2316,7 @@ The SpMVOp API family follows the descriptor/plan lifecycle pattern, and the cal
 - `alg` (IN): HOST, the SpMVOp algorithm type.
 - `bufferSize` (OUT): HOST, returns the required number of workspace bytes.
 
-**Constraints**: `matA` must be in CSR format, the value type must be FP32, the column index type must be int32, and the row offset type can be int32 or int64.
+**Constraints**: `matA` must use CSR. Any supplied X/Y/Z descriptors must use the same FP32, FP16, or BF16 storage type as A and unit stride. X/Y/Z descriptors may be omitted and data pointers may be bound later; preparation checks vector metadata only. Computation and alpha/beta remain FP32. Column indices must be int32; row offsets may be int32 or int64.
 
 **Return Values**:
 
@@ -2341,7 +2341,7 @@ aclsparseStatus_t aclsparseSpMVOp_createDescr(
     void *buffer);
 ```
 
-**Function**: Creates an internal SpMVOp descriptor and performs preprocessing. For ALG2, preprocessing asynchronously performs sorting and bin_edge load-balancing partitioning on the stream associated with handle.
+**Function**: Creates an internal SpMVOp descriptor and performs asynchronous ALG2 preprocessing on the handle stream. arch22 retains an identity row mapping and partitions contiguous original rows using an `nnz + row count` prefix; arch35 sorts rows by descending row length and partitions the nnz workload.
 
 **Parameter Description**:
 
@@ -2356,7 +2356,7 @@ aclsparseStatus_t aclsparseSpMVOp_createDescr(
 - `alg` (IN): HOST, the SpMVOp algorithm type.
 - `buffer` (IN): DEVICE, the workspace buffer, for which the caller first queries the size through `aclsparseSpMVOp_bufferSize` and then allocates.
 
-**Constraints**: For ALG2, `buffer` cannot be NULL and its size cannot be smaller than the value returned by `aclsparseSpMVOp_bufferSize`; `buffer` must remain valid until descr is destroyed.
+**Constraints**: For ALG2, `buffer` cannot be NULL, must be at least the queried size, and must remain valid until descr is destroyed. X/Y/Z descriptors may be omitted; supplied descriptors must match A storage and have unit stride, checked before allocation or preprocessing launch. ALG2 execution must use the preprocessing stream, or the caller must establish a cross-stream dependency through an event wait or synchronization of the preprocessing stream.
 
 **Return Values**:
 
@@ -2480,7 +2480,7 @@ aclsparseStatus_t aclsparseSpMVOp(
 - `vecY` (IN): HOST, the input dense vector descriptor for the additional addition.
 - `vecZ` (IN/OUT): HOST, the output dense vector descriptor, which can share device values with vecY to implement in-place operations.
 
-**Constraints**: Only the CSR format is supported; `colIndType` must be int32, `rowOffsetsType` can be int32 or int64, and FP32 is the only supported data type.
+**Constraints**: Only CSR is supported; `colIndType` must be int32 and `rowOffsetsType` may be int32 or int64. A/X/Y/Z use matching FP32, FP16, or BF16 storage, with FP32 alpha/beta. Low-precision inputs are promoted for FP32 arithmetic and converted to Z storage after the identity epilogue. ALG2 reads workspace generated asynchronously by createDescr: use the same stream or explicitly establish an event wait/synchronize the preprocessing stream. The library does not establish cross-stream dependencies automatically. See the [operator documentation](../../sparse/spmv_op/README_en.md) for platform validation scope.
 
 **Return Values**:
 
@@ -3055,7 +3055,7 @@ SpMVOp algorithm enumeration:
 |--------|------|
 | `ACL_SPARSE_SPMVOP_ALG_DEFAULT` | Routes to ALG1 (= 0, no workspace) |
 | `ACL_SPARSE_SPMVOP_ALG1` | Host-side static row partitioning, no workspace, supports in-place updates |
-| `ACL_SPARSE_SPMVOP_ALG2` | Host-side merge sort + bin_edge load balancing, requires a workspace |
+| `ACL_SPARSE_SPMVOP_ALG2` | Asynchronous device preprocessing; arch22 uses identity mapping and contiguous nnz-plus-row-count partitions, while arch35 sorts by descending row length and partitions by nnz; requires workspace |
 
 ---
 
