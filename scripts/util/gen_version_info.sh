@@ -30,6 +30,6 @@ echo "Version=${run_pkg_version}" > "${gen_file_dir}/version.info"
 
 # custom_opp_compiler_version: 从 Ascend compiler 读取
 if [ -f "${ascend_install_dir}/compiler/version.info" ]; then
-  compiler_version=$({ grep "Version" -w "${ascend_install_dir}/compiler/version.info" || true; } | awk -F = '{print $2}')
+  compiler_version=$(awk -F '=' '$1 == "Version" { sub(/\r$/, "", $2); print $2; exit }' "${ascend_install_dir}/compiler/version.info")
   echo "custom_opp_compiler_version=${compiler_version}" >> "${gen_file_dir}/version.info"
 fi
