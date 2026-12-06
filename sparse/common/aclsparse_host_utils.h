@@ -89,10 +89,10 @@ static inline R CeilDiv(T1 a, T2 b)
     if (rb == 0) {
         return std::numeric_limits<R>::max();
     }
-    if (ra + rb - 1 < ra) {
-        return std::numeric_limits<R>::max();
+    if (ra == 0) {
+        return 0;
     }
-    return (ra + rb - 1) / rb;
+    return static_cast<R>((ra - 1) / rb + 1);
 }
 
 static inline uint32_t GetAivCoreCount()
