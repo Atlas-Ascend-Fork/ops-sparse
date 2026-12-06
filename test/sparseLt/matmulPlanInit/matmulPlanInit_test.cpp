@@ -28,6 +28,7 @@
 #include "matmulPlanInit_npu_wrapper.h"
 #include "matmulPlanInit_param.h"
 #include "sparse_test.h"
+#include "../../../sparseLt/shared/aclsparselt_internal.h"
 
 #include <gtest/gtest.h>
 
@@ -35,6 +36,36 @@
 #include <memory>
 #include <mutex>
 #include <string>
+
+TEST(MatmulWorkspaceLayout, TempCapAndFusedLayout)
+{
+    WsLayout layout{};
+    ASSERT_EQ(compute_ws_layout(16, 16, 16, 1, SPLT_DTYPE_FP32, 4, 256, layout),
+              ACL_SPARSE_STATUS_SUCCESS);
+    EXPECT_EQ(layout.tempOff, align_up(layout.aPrunedOff + 256 * SPLT_FP32_BYTES, SPLT_WS_ALIGN));
+    EXPECT_EQ(layout.totalBytes, layout.tempOff);
+    ASSERT_EQ(compute_ws_layout(32768, 32768, 16, 2, SPLT_DTYPE_FP32, 1, 256, layout),
+              ACL_SPARSE_STATUS_SUCCESS);
+    EXPECT_EQ(layout.totalBytes - layout.tempOff, int64_t{8} * 1024 * 1024 * 1024);
+    const WsLayout previous = layout;
+    EXPECT_EQ(compute_ws_layout(32768, 32769, 16, 2, SPLT_DTYPE_FP32, 1, 256, layout),
+              ACL_SPARSE_STATUS_INVALID_VALUE);
+    EXPECT_EQ(layout.totalBytes, previous.totalBytes);
+    EXPECT_EQ(layout.tempOff, previous.tempOff);
+}
+
+TEST(MatmulWorkspaceLayout, RejectUnrepresentableOffsets)
+{
+    WsLayout layout{};
+    EXPECT_EQ(compute_ws_layout(16, 16, 16, 1, SPLT_DTYPE_FP32, 1, INT64_MAX, layout),
+              ACL_SPARSE_STATUS_INVALID_VALUE);
+    EXPECT_EQ(compute_ws_layout(16, 16, 16, 0, SPLT_DTYPE_FP32, 1, 256, layout),
+              ACL_SPARSE_STATUS_INVALID_VALUE);
+    EXPECT_EQ(compute_ws_layout(0, 16, 16, 1, SPLT_DTYPE_FP32, 1, 256, layout),
+              ACL_SPARSE_STATUS_INVALID_VALUE);
+    EXPECT_EQ(compute_ws_layout(16, 16, 16, 1, SPLT_DTYPE_FP32, 1, -1, layout),
+              ACL_SPARSE_STATUS_INVALID_VALUE);
+}
 
 // ============================================================================
 // 全局 ACL 环境单例

@@ -21,4 +21,5 @@ endif()
 
 ops_sparse_add_gtest_tests(matmulPlanInit ${OPS_SPARSELT}
     NO_SRC_DIR
-    EXTRA_INCLUDES ${CMAKE_SOURCE_DIR}/sparseLt/matmul_plan ${CMAKE_SOURCE_DIR}/sparseLt/matmul_descriptor)
+    EXTRA_INCLUDES ${CMAKE_SOURCE_DIR}/sparseLt/matmul_plan ${CMAKE_SOURCE_DIR}/sparseLt/matmul_descriptor
+                   ${ASCEND_CANN_PACKAGE_PATH}/include/op_common)

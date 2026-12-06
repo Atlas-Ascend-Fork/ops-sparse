@@ -579,24 +579,53 @@ inline int64_t splt_apruned_span_elems(const aclsparseLtMatmulDescriptor* md,
         : static_cast<int64_t>(m) * static_cast<int64_t>(k);
 }
 
-inline WsLayout compute_ws_layout(int32_t m, int32_t n, int32_t k, int32_t splitK,
-                                  int32_t dataType, int32_t numBatches,
-                                  int64_t aPrunedSpanElems)
+inline aclsparseStatus_t compute_temp_bytes(int32_t m, int32_t n, int32_t splitK,
+                                           int32_t numBatches, int64_t& tempBytes)
 {
+    constexpr int64_t tempCap = int64_t{8} * 1024 * 1024 * 1024;
+    if (m <= 0 || n <= 0 || splitK <= 0) {
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    tempBytes = 0;
+    if (splitK == 1) { return ACL_SPARSE_STATUS_SUCCESS; }
+    int64_t bytes = SPLT_FP32_BYTES;
+    const int64_t factors[] = {splitK, m, n, numBatches > 0 ? numBatches : 1};
+    for (int64_t factor : factors) {
+        if (factor > tempCap / bytes) {
+            return ACL_SPARSE_STATUS_INVALID_VALUE;
+        }
+        bytes *= factor;
+    }
+    tempBytes = bytes;
+    return ACL_SPARSE_STATUS_SUCCESS;
+}
+
+inline aclsparseStatus_t compute_ws_layout(int32_t m, int32_t n, int32_t k, int32_t splitK,
+                                  int32_t dataType, int32_t numBatches,
+                                  int64_t aPrunedSpanElems, WsLayout& output)
+{
+    int64_t tempBytes = 0;
+    if (k <= 0 || aPrunedSpanElems < 0 ||
+        compute_temp_bytes(m, n, splitK, numBatches, tempBytes) != ACL_SPARSE_STATUS_SUCCESS) {
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
     // four-branch elemSize (FP32=4, INT8=1, INT32=4, FP16/BF16=2).
     const int64_t elemSize =
         (dataType == SPLT_DTYPE_FP32) ? SPLT_FP32_BYTES :
         (dataType == SPLT_DTYPE_INT8) ? SPLT_INT8_BYTES :
         (dataType == SPLT_DTYPE_INT32) ? SPLT_FP32_BYTES : SPLT_HALF_BYTES;  // FP16/BF16
-    // numBatches 至少为 1（防御性，fill_tiling_dims 保证 >= 1）
-    const int64_t batches = (numBatches > 0) ? static_cast<int64_t>(numBatches) : 1;
     WsLayout w;
     w.tilingOff = SPLT_WS_HEADER_BYTES;
     w.aPrunedOff = align_up(w.tilingOff + sizeof(AclsparseltTilingData), SPLT_WS_ALIGN);
     // (b) A_pruned 区容量 = aPrunedSpanElems（A-sparse 为稀疏侧物理跨度——
     // prune 输出保持描述符布局（含 padding），matA=null 回退时用户须先以
     // d_out=该区调用 SpMMAPrune 填充描述符布局；非 A-sparse 维持 m*k）。
-    w.tempOff = align_up(w.aPrunedOff + aPrunedSpanElems * elemSize, SPLT_WS_ALIGN);
+    int64_t prunedEnd = 0;
+    if (!checked_mul_add(aPrunedSpanElems, elemSize, w.aPrunedOff, prunedEnd) ||
+        prunedEnd > INT64_MAX - (SPLT_WS_ALIGN - 1)) {
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    w.tempOff = align_up(prunedEnd, SPLT_WS_ALIGN);
     // When splitK==1, the fused kernel path (SpltFusedMatmulCubeImpl +
     // SpltFusedEpilogueImpl) writes directly L0C->UB->GM, bypassing the temp
     // buffer entirely. Skip the temp_result allocation (splitK*m*n*4 bytes) to
@@ -604,13 +633,10 @@ inline WsLayout compute_ws_layout(int32_t m, int32_t n, int32_t k, int32_t split
     // (points past A_pruned) so td.tempResultOffset remains a valid offset, but
     // totalBytes stops at tempOff — the host never allocates or memsets temp.
     // The fused path never reads td.tempResultOffset, so this is safe.
-    if (splitK == 1) {
-        w.totalBytes = w.tempOff;
-    } else {
-        // temp buffer 须包含所有 batch 的部分和
-        w.totalBytes = align_up(w.tempOff + batches * static_cast<int64_t>(splitK) * static_cast<int64_t>(m) *
-                                static_cast<int64_t>(n) * SPLT_FP32_BYTES, SPLT_WS_ALIGN);
+    if (w.tempOff > INT64_MAX - tempBytes - (SPLT_WS_ALIGN - 1)) {
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
+    w.totalBytes = align_up(w.tempOff + tempBytes, SPLT_WS_ALIGN);
     // A_pruned buffer is always allocated here because compute_ws_layout
     // runs at tiling compute time, before the caller invokes aclsparseLtMatmul (where
     // matA is provided). When the Matmul caller passes a non-null matA (already
@@ -620,7 +646,8 @@ inline WsLayout compute_ws_layout(int32_t m, int32_t n, int32_t k, int32_t split
     // unknown until Matmul. The wasted memory is m*k*sizeof(T), modest relative
     // to the temp buffer (splitK*m*n*4) that is already saved by D7 when
     // splitK==1.
-    return w;
+    output = w;
+    return ACL_SPARSE_STATUS_SUCCESS;
 }
 
 // Copy host TilingData to device workspace[tilingOff].

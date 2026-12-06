@@ -70,8 +70,9 @@ inline int64_t WhiteboxWsBytes(int32_t m, int32_t n, int32_t k, int32_t effSplit
                                int32_t dataTypeCode, int32_t numBatches,
                                int64_t aPrunedSpanElems)
 {
-    const WsLayout w = compute_ws_layout(m, n, k, effSplitK, dataTypeCode, numBatches,
-                                         aPrunedSpanElems);
+    WsLayout w{};
+    if (compute_ws_layout(m, n, k, effSplitK, dataTypeCode, numBatches,
+                          aPrunedSpanElems, w) != ACL_SPARSE_STATUS_SUCCESS) { return -1; }
     return w.totalBytes;
 }
 // aPruned 区偏移（B3：matA=nullptr 回退 ws+aPrunedOffset，剪枝目标偏移白盒求取）。
@@ -79,8 +80,9 @@ inline int64_t WhiteboxAPrunedOffset(int32_t m, int32_t n, int32_t k, int32_t ef
                                      int32_t dataTypeCode, int32_t numBatches,
                                      int64_t aPrunedSpanElems)
 {
-    const WsLayout w = compute_ws_layout(m, n, k, effSplitK, dataTypeCode, numBatches,
-                                         aPrunedSpanElems);
+    WsLayout w{};
+    if (compute_ws_layout(m, n, k, effSplitK, dataTypeCode, numBatches,
+                          aPrunedSpanElems, w) != ACL_SPARSE_STATUS_SUCCESS) { return -1; }
     return w.aPrunedOff;
 }
 

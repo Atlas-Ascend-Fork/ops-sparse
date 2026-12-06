@@ -652,9 +652,13 @@ static aclsparseStatus_t validate_workspace_sufficiency(
     // 活读 numBatches（与 fill_matmul_tiling_fields / kernel batch 循环同源）。
     const int32_t liveBatches = (md->matA != nullptr && md->matA->numBatches > 0)
         ? md->matA->numBatches : 1;
-    const WsLayout wsl = compute_ws_layout(md_m(md), md_n(md), md_k(md),
+    WsLayout wsl{};
+    const aclsparseStatus_t status = compute_ws_layout(md_m(md), md_n(md), md_k(md),
                                            baseTd->splitK, baseTd->dataType, liveBatches,
-                                           splt_apruned_span_elems(md, md_m(md), md_k(md)));
+                                           splt_apruned_span_elems(md, md_m(md), md_k(md)), wsl);
+    if (status != ACL_SPARSE_STATUS_SUCCESS) {
+        return status;
+    }
     if (static_cast<int64_t>(wsl.totalBytes) > static_cast<int64_t>(planWorkspaceSize)) {
         OP_LOGE(kSparseLtLogTag,
                 "Matmul: workspace insufficient under live state: need=%lld bytes "
@@ -894,17 +898,12 @@ static aclsparseStatus_t launch_matmul_kernels(const MatmulLaunchArgs& args, acl
         // block anchoring the workspace temp-region usage — same caliber as
         // the allocation side compute_ws_layout, whose tempBytes is the
         // splitK*m*n*batches footprint measured in SPLT_FP32_BYTES units).
-        const size_t numBatches = static_cast<size_t>(args.td.numBatches > 0 ? args.td.numBatches : 1);
-        const size_t tempBytes = static_cast<size_t>(args.td.splitK) *
-                                 static_cast<size_t>(args.td.m) *
-                                 static_cast<size_t>(args.td.n) *
-                                 numBatches * SPLT_FP32_BYTES;
-        // Guard against unreasonable allocation (cap at 8 GiB temp buffer).
-        constexpr size_t SPLT_TEMP_BYTES_CAP = static_cast<size_t>(8) * 1024 * 1024 * 1024;
-        if (tempBytes > SPLT_TEMP_BYTES_CAP) {
-            OP_LOGE(kSparseLtLogTag, "Matmul: temp buffer overflow, tempBytes=%zu > cap=%zu",
-                    tempBytes, SPLT_TEMP_BYTES_CAP);
-            return ACL_SPARSE_STATUS_INVALID_VALUE;
+        int64_t tempBytes = 0;
+        const aclsparseStatus_t status = compute_temp_bytes(args.td.m, args.td.n, args.td.splitK,
+                                                            args.td.numBatches, tempBytes);
+        if (status != ACL_SPARSE_STATUS_SUCCESS) {
+            OP_LOGE(kSparseLtLogTag, "Matmul: temp buffer exceeds the 8 GiB limit");
+            return status;
         }
     }
     splt_matmul_kernel_launch(reinterpret_cast<GM_ADDR>(args.aPruned),
