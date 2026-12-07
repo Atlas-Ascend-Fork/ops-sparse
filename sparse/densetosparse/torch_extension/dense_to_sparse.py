@@ -65,6 +65,7 @@ def _check_dense(t: torch.Tensor, dim: int = 2) -> None:
 def _dense_operand(t: torch.Tensor) -> torch.Tensor:
     # Column-major 2-D storages feed the COL order directly; anything else
     # non-contiguous is copied on device.
+    t = t.resolve_conj().resolve_neg()
     if t.is_contiguous():
         return t
     st = t.stride()
@@ -195,11 +196,12 @@ def _to_sparse_sparse_dim(self: torch.Tensor, sparse_dim: int,
 
 def _to_sparse_layout(self: torch.Tensor, layout=None, blocksize=None,
                        dense_dim: Optional[int] = None) -> torch.Tensor:
+    if blocksize is not None and layout in (
+            None, torch.sparse_coo, torch.sparse_csr, torch.sparse_csc):
+        raise RuntimeError(
+            "aclsparseDenseToSparse(ATen): blocksize requires a BSR "
+            "layout")
     if layout is None or layout == torch.sparse_coo:
-        if blocksize is not None:
-            raise RuntimeError(
-                "aclsparseDenseToSparse(ATen): blocksize requires a BSR "
-                "layout")
         dense_dim = 0 if dense_dim is None else dense_dim
         return _to_coo(self, self.dim() - dense_dim, dense_dim)
     if layout == torch.sparse_csr:
