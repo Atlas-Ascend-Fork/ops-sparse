@@ -82,11 +82,12 @@ inline bool ReadMtxEntry(std::istream& file, const MtxHeader& header, CooElem& e
         return false;
     }
     float value = 1.0f;
-    if (header.field != "pattern" && !(entry >> value)) {
-        if (!header.field.empty()) {
+    if (header.field != "pattern") {
+        entry >> std::ws;
+        // Only an omitted headerless value defaults to one.
+        if (!(header.field.empty() && entry.eof()) && !(entry >> value)) {
             return false;
         }
-        value = 1.0f; // Legacy headerless input permits omitted values.
     }
     elem = {row - 1, col - 1, aclsparse::Float32ToFloat16Bits(value)};
     return true;

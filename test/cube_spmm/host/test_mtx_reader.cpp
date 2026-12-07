@@ -90,6 +90,8 @@ static void CheckSupportedInputs(const Check& check)
 template <typename Check>
 static void CheckEntryCountsAndInvalidInputs(const Check& check)
 {
+    check("invalid headerless value", "2 2 1\n2 1 missing\n", 0, 0, {}, false);
+    check("omitted headerless value", "2 2 1\n2 1   \n", 2, 2, {{1, 0, 1}});
     check("entry after zero count",
           "%%MatrixMarket matrix coordinate real general\n"
           "2 2 0\n1 1 7\n",
