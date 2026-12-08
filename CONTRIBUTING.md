@@ -156,7 +156,7 @@ sparse/${operator}/                            # 算子源码目录
     └── ${operator}.h                       # 算子内部头文件
 
 test/${operator}/                           # 算子测试目录
-├── CMakeLists.txt                          # 测试编译配置，调用 ops_sparse_add_test()
+├── CMakeLists.txt                          # 测试目标的编译配置
 ├── README.md                               # 可选，测试说明：测试入口、运行命令、复现步骤、平台支持情况
 └── ${arch_dir}/                            # 面向特定架构的测试
     └── ${operator}_test.cpp                # 测试主文件
@@ -170,7 +170,7 @@ test/${operator}/                           # 算子测试目录
 >   - `arch20`：Ascend 310P（NPU 架构 `dav-2002`）
 > - 算子源码目录（`sparse/`）下**无需**提供 `CMakeLists.txt`，由 `sparse/CMakeLists.txt` 自动收集。
 > - 算子说明文档 `README.md` 放置在**算子源码目录**（`sparse/${operator}/README.md`），承载算子语义、接口、参数约束与支持的稀疏格式；测试与复现说明放置在**测试目录**（`test/${operator}/README.md`），承载测试入口、运行命令与复现步骤。两者职责不同，**现有算子 README 无需搬迁**。
-> - 测试目录（`test/`）下**必须**提供 `CMakeLists.txt`，调用 `ops_sparse_add_test()` 注册测试可执行文件。
+> - 测试目录（`test/`）下**必须**提供 `CMakeLists.txt` 注册测试目标。
 > - 目录结构详细说明参考 [目录结构说明](docs/zh/install/dir_structure.md)。
 
 ### 多架构并存规则
@@ -187,27 +187,35 @@ test/${operator}/                           # 算子测试目录
 
 1. Host/Kernel 实现放入 `sparse/${operator}/${arch_dir}/`，不要在算子根目录与多个 `${arch_dir}/` 下同时放置同名入口文件，否则会产生符号冲突。
 2. 同一算子在不同芯片上的实现，分别维护在各自的 `${arch_dir}/` 目录（如 910B 的 `arch22/`、Ascend 950PR&950DT系列产品的 `arch35/`）。
-3. 测试文件放入 `test/${operator}/${arch_dir}/${operator}_test.cpp`，与 `sparse/${operator}/${arch_dir}/` 一一对应；`CMakeLists.txt` 调用 `ops_sparse_add_test()`，按 `SOC_ARCH_DIRS` 自动选择当前 SOC 的测试源文件，无匹配则跳过。
+3. 将各架构的测试源码放入 `test/${operator}/${arch_dir}/`。在算子的测试 `CMakeLists.txt` 中为目标 SOC 选择相应的源码。
 
-**测试 CMakeLists 示例**：
+对于像 `cube_spmm` 这样只有单一架构入口的简单测试目标，可使用 `cmake/test.cmake` 中的 `ops_sparse_add_test`：
 
 ```cmake
-ops_sparse_add_test(spmm ${OPS_SPARSE})
+ops_sparse_add_test(cube_spmm ${OPS_SPARSE})
 ```
 
-**具体示例**（`spmm`：当前实现面向 Ascend 950PR&950DT系列产品，位于 `arch35/`）：
+当同一算子需要在不同架构使用不同注册方式（如 arch22 手写 `add_executable`、arch35 用 `ops_sparse_add_gtest_tests`）时，应在算子测试 `CMakeLists.txt` 中按架构分支处理，不要强行套用这个封装。
+
+**SpMM 示例（部分文件）**
+
+SpMM 的两个架构使用不同的测试入口和目录布局。arch35 的 GoogleTest 目标由 `cmake/test.cmake` 中的 `ops_sparse_add_gtest_tests` 注册。
+
+`test/spmm/CMakeLists.txt` 在 arch22 上使用 `add_executable(spmm_test ...)`，在 arch35 上使用 `ops_sparse_add_gtest_tests(spmm ${OPS_SPARSE})` 并添加其余测试源码。
 
 ```text
 sparse/spmm/
-└── arch35/
-    ├── spmm_host.cpp
-    ├── spmm_kernel.cpp
-    ├── spmm.h
-    ├── spmm_csr_mat.h
-    └── spmm_csr_mat.cpp
+├── arch22/                 # 目录名沿用 arch22 现有布局 kernels/
+│   ├── spmm_host.cpp
+│   └── kernels/spmm_kernel.h
+└── arch35/                 # 目录名沿用 arch35 现有布局 kernel/
+    ├── host/spmm_host.cpp
+    ├── host/spmm_csr_mat.h
+    ├── host/spmm_csr_mat.cpp
+    └── kernel/spmm_kernel.cpp
 
 test/spmm/
-├── CMakeLists.txt                  # ops_sparse_add_test(spmm ${OPS_SPARSE})
-└── arch35/
-    └── spmm_test.cpp
+├── CMakeLists.txt
+├── arch22/spmm_test.cpp
+└── arch35/spmm_test.cpp
 ```

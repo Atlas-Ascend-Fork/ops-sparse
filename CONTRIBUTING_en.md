@@ -156,7 +156,7 @@ sparse/${operator}/                            # Operator source directory
     └── ${operator}.h                       # Operator internal header file
 
 test/${operator}/                           # Operator test directory
-├── CMakeLists.txt                          # Test build configuration, calling ops_sparse_add_test()
+├── CMakeLists.txt                          # Test target build configuration
 ├── README.md                               # Optional, test description: test entry, run commands, reproduction steps, platform support
 └── ${arch_dir}/                            # Architecture-specific tests
     └── ${operator}_test.cpp                # Main test file
@@ -170,7 +170,7 @@ test/${operator}/                           # Operator test directory
 >   - `arch20`: Ascend 310P (NPU architecture `dav-2002`)
 > - A `CMakeLists.txt` is **not required** under the operator source directory (`sparse/`); it is collected automatically by `sparse/CMakeLists.txt`.
 > - The operator description document `README.md` is placed in the **operator source directory** (`sparse/${operator}/README.md`), carrying the operator semantics, interfaces, parameter constraints, and supported sparse formats; the test and reproduction instructions are placed in the **test directory** (`test/${operator}/README.md`), carrying the test entry, run commands, and reproduction steps. The two have different responsibilities, and **existing operator READMEs do not need to be relocated**.
-> - A `CMakeLists.txt` **must** be provided in the test directory (`test/`), calling `ops_sparse_add_test()` to register the test executable.
+> - The test directory (`test/`) **must** provide a `CMakeLists.txt` that registers the test target.
 > - For a detailed description of the directory structure, see the [Directory structure description](docs/en/install/dir_structure.md).
 
 ### Multi-architecture coexistence rules
@@ -187,27 +187,35 @@ This repository adopts the **multi-architecture coexistence** model: the impleme
 
 1. Host/kernel implementations go into `sparse/${operator}/${arch_dir}/`; do not place same-named entry files simultaneously in the operator root directory and multiple `${arch_dir}/` directories, otherwise symbol conflicts will occur.
 2. The implementations of the same operator on different chips are maintained separately in their own `${arch_dir}/` directories (such as `arch22/` for 910B and `arch35/` for the Ascend 950PR&950DT products).
-3. Test files go into `test/${operator}/${arch_dir}/${operator}_test.cpp`, corresponding one-to-one with `sparse/${operator}/${arch_dir}/`; `CMakeLists.txt` calls `ops_sparse_add_test()` and automatically selects the current SOC's test sources by `SOC_ARCH_DIRS`, skipping when there is no match.
+3. Place architecture-specific tests in `test/${operator}/${arch_dir}/`. Select the sources for the target SOC in the operator's test `CMakeLists.txt`.
 
-**Test CMakeLists example**:
+For a simple test target with a single architecture entry such as `cube_spmm`, use `ops_sparse_add_test` from `cmake/test.cmake`:
 
 ```cmake
-ops_sparse_add_test(spmm ${OPS_SPARSE})
+ops_sparse_add_test(cube_spmm ${OPS_SPARSE})
 ```
 
-**Concrete example** (`spmm`: the current implementation targets the Ascend 950PR&950DT products and is located in `arch35/`):
+When one operator needs different registration per architecture (for example `add_executable` on arch22 and `ops_sparse_add_gtest_tests` on arch35), branch on the architecture in the operator's test `CMakeLists.txt` instead of forcing this wrapper.
+
+**SpMM example (selected files)**
+
+The two SpMM architectures use different test entry points and directory layouts. The `ops_sparse_add_gtest_tests` helper in `cmake/test.cmake` registers the arch35 GoogleTest target.
+
+`test/spmm/CMakeLists.txt` uses `add_executable(spmm_test ...)` for arch22. For arch35 it calls `ops_sparse_add_gtest_tests(spmm ${OPS_SPARSE})` and adds the remaining test sources.
 
 ```text
 sparse/spmm/
-└── arch35/
-    ├── spmm_host.cpp
-    ├── spmm_kernel.cpp
-    ├── spmm.h
-    ├── spmm_csr_mat.h
-    └── spmm_csr_mat.cpp
+├── arch22/                 # keeps the existing arch22 layout: kernels/
+│   ├── spmm_host.cpp
+│   └── kernels/spmm_kernel.h
+└── arch35/                 # keeps the existing arch35 layout: kernel/
+    ├── host/spmm_host.cpp
+    ├── host/spmm_csr_mat.h
+    ├── host/spmm_csr_mat.cpp
+    └── kernel/spmm_kernel.cpp
 
 test/spmm/
-├── CMakeLists.txt                  # ops_sparse_add_test(spmm ${OPS_SPARSE})
-└── arch35/
-    └── spmm_test.cpp
+├── CMakeLists.txt
+├── arch22/spmm_test.cpp
+└── arch35/spmm_test.cpp
 ```
