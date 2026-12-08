@@ -32,6 +32,136 @@ uninstall_package() {
   bash "${INSTALL}" --uninstall --quiet --install-path="${TARGET}" >/dev/null
 }
 
+check_payload_directory_conflict() (
+  local relative="$1" kind="$2" collision external
+  cp -r "${PKG}" "${TEST_DIR}/payload-${kind}-${relative##*/}"
+  PKG="${TEST_DIR}/payload-${kind}-${relative##*/}"
+  INSTALL="${PKG}/share/info/ops_sparse/install.sh"
+  TARGET="${TEST_DIR}/target-${kind}-${relative##*/}"
+  printf 'v1\n' > "${INSTALL%/*}/version.info"
+  install_package
+  printf 'new library\n' > "${PKG}/lib64/libops_sparse.so"
+  printf 'new header\n' > "${PKG}/include/cann_ops_sparse.h"
+  printf 'new kernel\n' > "${PKG}/lib64/cube_spmm_1d_kernels/owned.o"
+  printf 'v2\n' > "${INSTALL%/*}/version.info"
+  collision="${TARGET}/cann/${relative}"
+  rm -- "${collision}"
+  if [ "${kind}" = symlink ]; then
+    external="${TEST_DIR}/external-${relative##*/}"
+    mkdir "${external}"
+    printf 'external\n' > "${external}/keep"
+    ln -s "${external}" "${collision}"
+    if [ ! -L "${collision}" ]; then
+      echo 'Skipped payload symlink conflict because this filesystem creates link copies'
+      return 0
+    fi
+  else
+    mkdir "${collision}"
+  fi
+  if install_package; then
+    echo "Upgrade accepted a directory in place of ${relative}" >&2
+    exit 1
+  fi
+  [ -d "${collision}" ]
+  [ ! -e "${collision}/${relative##*/}" ]
+  if [ "${kind}" = symlink ]; then
+    grep -Fxq 'external' "${external}/keep"
+    [ "$(find "${external}" -mindepth 1 -maxdepth 1 | wc -l)" -eq 1 ]
+  fi
+  if [ "${relative}" != lib64/libops_sparse.so ]; then
+    grep -Fxq 'library' "${TARGET}/cann/lib64/libops_sparse.so"
+  fi
+  if [ "${relative}" != include/cann_ops_sparse.h ]; then
+    grep -Fxq 'header' "${TARGET}/cann/include/cann_ops_sparse.h"
+  fi
+  grep -Fxq 'kernel' "${TARGET}/cann/lib64/cube_spmm_1d_kernels/owned.o"
+  grep -Fxq 'v1' "${TARGET}/cann/share/info/ops_sparse/version.info"
+)
+
+for relative in lib64/libops_sparse.so include/cann_ops_sparse.h; do
+  check_payload_directory_conflict "${relative}" directory
+  check_payload_directory_conflict "${relative}" symlink
+done
+
+# Reject known metadata conflicts before overwriting an installed payload.
+(
+  cp -r "${PKG}" "${TEST_DIR}/upgrade-package"
+  PKG="${TEST_DIR}/upgrade-package"
+  INSTALL="${PKG}/share/info/ops_sparse/install.sh"
+  TARGET="${TEST_DIR}/upgrade-target"
+  info="${TARGET}/cann/share/info/ops_sparse"
+  printf 'v1\n' > "${INSTALL%/*}/version.info"
+  install_package
+  printf 'local\n' > "${info}/.keep"
+  printf 'package\n' > "${INSTALL%/*}/.keep"
+  printf 'new library\n' > "${PKG}/lib64/libops_sparse.so"
+  printf 'new header\n' > "${PKG}/include/cann_ops_sparse.h"
+  printf 'new kernel\n' > "${PKG}/lib64/cube_spmm_1d_kernels/owned.o"
+  printf 'v2\n' > "${INSTALL%/*}/version.info"
+  rm -- "${info}/version.info"
+  mkdir -- "${info}/version.info"
+  chmod a-w "${info}"
+  check_permissions=no
+  [ -w "${info}" ] || check_permissions=yes
+  if install_package; then
+    echo 'Upgrade accepted a directory in place of version.info' >&2
+    exit 1
+  fi
+  grep -Fxq 'library' "${TARGET}/cann/lib64/libops_sparse.so"
+  grep -Fxq 'header' "${TARGET}/cann/include/cann_ops_sparse.h"
+  grep -Fxq 'kernel' "${TARGET}/cann/lib64/cube_spmm_1d_kernels/owned.o"
+  [ -d "${info}/version.info" ]
+  if [ "${check_permissions}" = yes ]; then
+    [ ! -w "${info}" ]
+  else
+    echo 'Skipped metadata permission check because write permissions are not enforced'
+  fi
+  chmod u+w "${info}"
+  rmdir -- "${info}/version.info"
+  printf 'v1\n' > "${info}/version.info"
+
+  # A copy which writes a metadata file and then fails must report failure.
+  real_cp=$(command -v cp)
+  mkdir "${TEST_DIR}/fault-tools"
+  cat > "${TEST_DIR}/fault-tools/cp" <<'CP_WRAPPER'
+#!/bin/bash
+for argument in "$@"; do
+  case "${argument}" in
+    */share/info/ops_sparse/version.info)
+      "${REAL_CP}" -f -- "${argument}" "${@: -1}"
+      exit 1
+      ;;
+  esac
+done
+exec "${REAL_CP}" "$@"
+CP_WRAPPER
+  chmod +x "${TEST_DIR}/fault-tools/cp"
+  chmod a-w "${info}"
+  if PATH="${TEST_DIR}/fault-tools:${PATH}" REAL_CP="${real_cp}" \
+      bash "${INSTALL}" --install --quiet --install-path="${TARGET}" > "${TEST_DIR}/metadata-failure.log"; then
+    echo 'Upgrade accepted a partially failed metadata copy' >&2
+    exit 1
+  fi
+  grep -Fq 'Failed to install package metadata' "${TEST_DIR}/metadata-failure.log"
+  if grep -Fq 'installed successfully' "${TEST_DIR}/metadata-failure.log"; then
+    echo 'Failed metadata copy was reported as successful' >&2
+    exit 1
+  fi
+  if [ "${check_permissions}" = yes ]; then
+    [ ! -w "${info}" ]
+  fi
+  chmod u+w "${info}"
+  grep -Fxq 'v2' "${info}/version.info"
+  chmod a-w "${info}/version.info"
+  printf 'v3\n' > "${INSTALL%/*}/version.info"
+  install_package
+  grep -Fxq 'v3' "${info}/version.info"
+  grep -Fxq 'local' "${info}/.keep"
+  cmp "${PKG}/lib64/libops_sparse.so" "${TARGET}/cann/lib64/libops_sparse.so"
+  cmp "${PKG}/include/cann_ops_sparse.h" "${TARGET}/cann/include/cann_ops_sparse.h"
+  cmp "${PKG}/lib64/cube_spmm_1d_kernels/owned.o" "${TARGET}/cann/lib64/cube_spmm_1d_kernels/owned.o"
+)
+
 # Preserve pre-existing objects and nested content through install and reinstall.
 mkdir -p "${KERNELS}/third-party"
 printf 'sentinel\n' > "${KERNELS}/sentinel.o"

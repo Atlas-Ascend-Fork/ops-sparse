@@ -330,6 +330,18 @@ uninstall_kernel_objects() {
   rmdir -- "${destination}" 2>/dev/null || true
 }
 
+validate_install_destinations() {
+  local destination="$1" source
+  shift
+  for source in "$@"; do
+    [ -f "${source}" ] || continue
+    if [ -d "${destination}/${source##*/}" ]; then
+      logandprint "[ERROR]: File destination is a directory: ${destination}/${source##*/}"
+      return 1
+    fi
+  done
+}
+
 do_install() {
   local target_dir
   target_dir=$(get_target_version_dir)
@@ -386,6 +398,14 @@ do_install() {
   prepare_kernel_install "${src_lib64}/cube_spmm_1d_kernels" \
     "${real_lib64}/cube_spmm_1d_kernels" "${target_info}/cube_spmm_1d_kernels.list"
 
+  # Detect file-to-directory collisions before replacing installed binaries.
+  if ! validate_install_destinations "${real_lib64}" "${src_lib64}"/*.so ||
+     ! validate_install_destinations "${real_include}" "${src_include}"/*.h ||
+     ! validate_install_destinations "${target_info}" "${src_info}"/*; then
+    restore_permissions
+    return 1
+  fi
+
   # 复制 .so 文件，若未找到则报错
   so_count=0
   for f in "${src_lib64}"/*.so; do
@@ -407,7 +427,11 @@ do_install() {
 
   # 复制 version.info 等
   if [ -d "${src_info}" ]; then
-    cp -rf "${src_info}"/* "${target_info}/" 2>/dev/null || true
+    if ! cp -rf -- "${src_info}"/* "${target_info}/"; then
+      restore_permissions
+      logandprint "[ERROR]: Failed to install package metadata in ${target_info}."
+      return 1
+    fi
   fi
 
   install_kernel_objects "${src_lib64}/cube_spmm_1d_kernels" \
