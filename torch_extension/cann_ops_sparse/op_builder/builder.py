@@ -164,8 +164,13 @@ class OpBuilder(ABC):
                 "native C++ wrapper source is missing for {}: {}".format(self.name, ", ".join(missing))
             )
 
-        ops_sparse_library = os.path.join(self._ops_sparse_lib_dir, "libops_sparse.so")
-        if not os.path.isfile(ops_sparse_library):
+        # A missing library may be installed between load attempts. Recheck
+        # the initialized candidates in order so validation and linking agree.
+        for directory in self._ops_sparse_lib_candidates:
+            if os.path.isfile(os.path.join(directory, "libops_sparse.so")):
+                self._ops_sparse_lib_dir = directory
+                break
+        else:
             raise RuntimeError(
                 "libops_sparse.so was not found. Searched directories: {}. Install the ops-sparse run package "
                 "under ASCEND_HOME_PATH, or set OPS_SPARSE_LIB_DIR to its directory".format(

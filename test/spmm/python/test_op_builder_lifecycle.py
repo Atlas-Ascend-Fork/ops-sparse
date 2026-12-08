@@ -150,6 +150,35 @@ class OpBuilderLifecycleTest(unittest.TestCase):
                 self.assertLess(message.index(str(standard)), message.index(str(architecture)))
                 jit_load.assert_not_called()
 
+    def test_retry_discovers_library_installed_in_another_candidate(self):
+        for configured, installed in ((False, "arch"), (True, "root"), (True, "arch")):
+            with self.subTest(configured=configured, installed=installed):
+                self.check_retry_after_library_installation(configured, installed)
+
+    def check_retry_after_library_installation(self, configured, installed):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            directories = {"root": root / "lib64", "arch": root / "aarch64-linux" / "lib64",
+                           "explicit": root / "custom" / "lib64"}
+            native = types.SimpleNamespace()
+            with fake_builder_environment(native) as (builder, jit_load), \
+                    patch.dict(os.environ, {"ASCEND_HOME_PATH": tmp, "OPS_SPARSE_LIB_DIR":
+                                            str(directories.get("explicit")) if configured else ""}), \
+                    patch("platform.machine", return_value="aarch64"), \
+                    patch("os.path.isfile", side_effect=wrapper_source_or_library_exists):
+                instance = builder("retry-installed-library")
+                with self.assertRaisesRegex(RuntimeError, "libops_sparse.so was not found"):
+                    instance.load()
+                jit_load.assert_not_called()
+                directory = directories.get(installed)
+                self.assertIsNotNone(directory)
+                directory.mkdir(parents=True)
+                (directory / "libops_sparse.so").touch()
+                self.assertIs(instance.load(), native)
+                self.assertIs(instance.load(), native)
+                jit_load.assert_called_once()
+                self.assertIn(str(directory), jit_load.call_args.kwargs["extra_ldflags"][0])
+
     def test_retry_reports_the_initialized_search_scope(self):
         with tempfile.TemporaryDirectory() as tmp, \
                 fake_builder_environment(types.SimpleNamespace()) as (builder, jit_load), \
