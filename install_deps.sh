@@ -29,6 +29,31 @@ run_command() {
     fi
 }
 
+# source 必须在当前 shell 执行；run_command 用命令替换捕获输出，会在子 shell 中 source，
+# 激活脚本设置的 PATH 等环境变量随即丢失（RHEL7 的 rh-python38 enable 与 macOS 的
+# python@3.10 PATH 都依赖该行为）。
+source_environment() {
+    local script="$1"
+    echo "Executing command: source $script"
+    if [[ ! -f "$script" ]]; then
+        echo "Error: activation script not found: $script" >&2
+        return 1
+    fi
+    # 激活脚本可能引用未定义变量，source 期间临时关闭 nounset（与 pre_smoke.sh 的
+    # CANN 环境脚本处理一致），source 后恢复。
+    set +u
+    local exit_code=0
+    # shellcheck disable=SC1090
+    source "$script" || exit_code=$?
+    set -u
+    if [ "$exit_code" -ne 0 ]; then
+        echo -e "\nCommand execution failed!"
+        echo -e "\nFailed command: source $script"
+        echo -e "\nExit code: $exit_code"
+        exit $exit_code
+    fi
+}
+
 version_ge() {
     # Version comparison, format: xx.xx.xx
     IFS='.' read -r -a curr_arr <<< "$1"
@@ -213,7 +238,7 @@ install_python() {
             if grep -q "release 7" /etc/redhat-release; then
                 run_command sudo $PKG_MANAGER install -y centos-release-scl
                 run_command sudo $PKG_MANAGER install -y rh-python38 rh-python38-python-devel
-                run_command source /opt/rh/rh-python38/enable
+                source_environment /opt/rh/rh-python38/enable
                 echo "Need to execute 'source /opt/rh/rh-python38/enable' to activate python3.8"
             else
                 run_command sudo $PKG_MANAGER install -y python3 python3-pip python3-devel
@@ -221,8 +246,15 @@ install_python() {
             ;;
         macos)
             run_command brew install python@3.10
-            echo 'export PATH="/usr/local/opt/python@3.10/bin:$PATH"' >> ~/.zshrc
-            run_command source ~/.zshrc
+            # Do not source ~/.zshrc from this bash script: zsh-only syntax would
+            # fail and abort the installer. Export PATH for this process and make
+            # the shell profile entry idempotent instead.
+            export PATH="/usr/local/opt/python@3.10/bin:$PATH"
+            local zshrc_line
+            zshrc_line='export PATH="/usr/local/opt/python@3.10/bin:$PATH"'
+            if ! grep -Fqx "$zshrc_line" ~/.zshrc 2>/dev/null; then
+                echo "$zshrc_line" >> ~/.zshrc
+            fi
             ;;
         euler)
             run_command sudo $PKG_MANAGER install -y python3 python3-pip python3-devel
