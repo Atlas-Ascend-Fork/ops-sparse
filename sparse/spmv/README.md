@@ -37,11 +37,12 @@ aclsparseStatus_t aclsparseSpMVGetBufferSize(aclsparseHandle_t handle, aclsparse
 #### 功能说明
 
 - 精确返回执行所需 workspace 字节数：
-  - 一般情形返回 0；
-  - **arch22：转置（opA=TRANSPOSE）且为 FP32 计算（输出 FP32/FP16/BF16）时返回 `groups * roundUp(cols, 8) * 2 * sizeof(float)`**（groups = min(AIV 核数, max(rows, 1))）：该路径在 workspace 中以 double-single（hi/lo 双平面）确定性累加、末尾与 beta*y0 双字结合后单次舍入写回（16bit 输出经 Cast 最近舍入（平局取偶，RNE）转换，舍入中点按双字低位修正），保证消减场景精度与跨核确定性；
-  - **arch22：转置且输出为 COMPLEX64 时返回 `groups * roundUp(2*cols, 8) * 2 * sizeof(float)`**（交错 float2，同理）；
+  - **arch22：连续、非转置的向量路径一般返回 0**，非连续布局可能需要打包和散写的 workspace；
+  - **arch22：转置（opA=TRANSPOSE）且为 FP32 计算（输出 FP32/FP16/BF16）时，累加区基础大小为 `groups * roundUp(cols, 8) * 2 * sizeof(float)`**：该路径在 workspace 中以 double-single（hi/lo 双平面）确定性累加、末尾与 beta*y0 双字结合后单次舍入写回（16bit 输出经 Cast 最近舍入（平局取偶，RNE）转换，舍入中点按双字低位修正），保证消减场景精度与跨核确定性；
+  - **arch22：转置且计算和输出均为 COMPLEX64 时，累加区基础大小为 `groups * roundUp(2*cols, 8) * 2 * sizeof(float)`**（交错 float2，同理）；
+  - 上述转置公式中，rows > 0 时 `groups = min(AIV 核数, rows)`，rows = 0 且输出非空时 groups 为 AIV 核数；输出长度为 0 时查询返回 0。非连续布局还会增加打包区域和对齐空间，必须使用查询返回的总字节数；
   - **arch35（Ascend 950PR&950DT系列产品）：始终返回非零大小**，包含 192 字节头部和 base 归一化行偏移；转置路径还包含稳定 CSR-to-CSC 元数据（列偏移、行索引和原 CSR value 下标）与累加区，各区域按 64 字节对齐。调用方负责按返回字节数分配 Device 内存，不能硬编码旧大小。
-  - **arch22：`ACL_SPARSE_SPMV_CSR_ALG_CUBE` 返回分段求和所需的 workspace 大小**（gather 乘积区 + 块内推测扫描结果区）；空矩阵（`nnz == 0`）回退到向量版实现，返回 0。
+  - **arch22：`ACL_SPARSE_SPMV_CSR_ALG_CUBE` 返回分段求和所需的 workspace 大小**（gather 乘积区 + 块内推测扫描结果区）；`nnz == 0` 时回退到向量路径，workspace 以查询结果为准。
 - 只做空指针与参数校验（arch35 仅检查描述符元数据，允许 CSR 或 x/y 数据指针尚未绑定），不产生 Host<->Device 数据同步。
 
 ### aclsparseSpMVPreprocess
@@ -78,31 +79,32 @@ aclsparseStatus_t aclsparseSpMV(aclsparseHandle_t handle, aclsparseOperation_t o
 |--------|----------|---------|------|
 | handle | 输入 | aclsparseHandle_t | ops-sparse 库上下文句柄，须先调用 `aclsparseSetStream` 绑定 stream，Host 内存 |
 | opA | 输入 | aclsparseOperation_t | 稀疏矩阵 A 的操作类型：arch22 支持 `ACL_SPARSE_OP_NON_TRANSPOSE` / `ACL_SPARSE_OP_TRANSPOSE`，不支持共轭转置；arch35 另支持 `ACL_SPARSE_OP_CONJUGATE_TRANSPOSE`，Host 内存 |
-| alpha | 输入 | const void* | 标量 alpha 指针，类型须与 computeType 匹配（complex64 时按交错 float2 传实/虚部）。arch22 当前仅支持 Host pointer mode；arch35 内存位置由 `aclsparseSetPointerMode` 控制，支持 Host/Device 内存 |
+| alpha | 输入 | const void* | 标量 alpha 指针，类型须与 computeType 匹配（complex64 时按交错 float2 传实/虚部）。arch22 和 arch35 均由 `aclsparseSetPointerMode` 指定 Host 或 Device 内存 |
 | matA | 输入 | aclsparseConstSpMatDescr_t | 稀疏矩阵 A 的描述符，仅支持 CSR 格式；arch22 索引 I32、base 0/1，Host 内存 |
 | vecX | 输入 | aclsparseConstDnVecDescr_t | 输入稠密向量 x 的描述符，Host 内存 |
 | beta | 输入 | const void* | 标量 beta 指针，类型须与 computeType 匹配。pointer mode 同 alpha；beta=0 时不读取 y 的原始值 |
 | vecY | 输入/输出 | aclsparseDnVecDescr_t | 输入/输出稠密向量 y 的描述符，原地更新，Host 内存 |
 | computeType | 输入 | aclDataType | 计算精度类型：arch22 支持 `ACL_INT32` / `ACL_FLOAT` / `ACL_COMPLEX64`；arch35 支持 `ACL_FLOAT` / `ACL_INT32` / `ACL_COMPLEX64` |
 | alg | 输入 | aclsparseSpMVAlg_t | 算法类型，随产品不同：arch22（Atlas A2系列产品、Atlas A3系列产品）支持 `ACL_SPARSE_SPMV_ALG_DEFAULT` / `ACL_SPARSE_SPMV_CSR_ALG1` / `ACL_SPARSE_SPMV_CSR_ALG2`（向量单元实现）与 `ACL_SPARSE_SPMV_CSR_ALG_CUBE`（cube 段求和实现）；arch35（Ascend 950PR&950DT系列产品）支持 `ACL_SPARSE_SPMV_ALG_DEFAULT` / `ACL_SPARSE_SPMV_CSR_ALG1` / `ACL_SPARSE_SPMV_CSR_ALG2` |
-| externalBuffer | 输入 | void* | workspace，大小按 GetBufferSize 返回值分配；返回 0 时传 nullptr（arch22 转置确定性累加、arch22 cube 算法时必须分配；arch35 始终需要非空、64 字节对齐的 buffer，Device 内存） |
+| externalBuffer | 输入 | void* | Device workspace，按 GetBufferSize 返回值分配；返回 0 时可传 nullptr。arch22 非退化的连续 CUBE 路径，以及非退化的 FP32 计算（输出 FP32/FP16/BF16）或 COMPLEX64 计算并输出 COMPLEX64 的转置路径，均需要 workspace。需要时应按查询值提供外部 Device buffer，或使用容量充足的 handle workspace；未提供外部缓冲区且 handle workspace 容量不足时会报错。空矩阵或非连续布局回退时按实际查询结果处理。arch35 始终需要非空、64 字节对齐的 buffer |
 
 #### 约束说明（arch22：Atlas A2系列产品、Atlas A3系列产品）
 
-- handle 不可为 nullptr，且须先调用 `aclsparseSetStream` 设置 stream；计算在调用方 stream 上异步执行
+- handle 不可为 nullptr，且须先调用 `aclsparseSetStream` 设置 stream；计算任务提交到调用方 stream 异步运行，Device pointer mode 在提交计算前有下述同步
 - matA、vecX、vecY 不可为 nullptr；alpha、beta 不可为 nullptr
+- 仅就 arch22 的标量读取而言，Device pointer mode 在提交计算前先同步 handle 的 stream，再同步将 alpha 和 beta 拷回 Host，这一步会阻塞调用线程；Host pointer mode 直接读取标量。
 - matA 仅支持 CSR 格式（`ACL_SPARSE_FORMAT_CSR`）；CSC/COO 返回 `ACL_SPARSE_STATUS_NOT_SUPPORTED`
 - matA 的行偏移和列索引类型必须均为 `ACL_SPARSE_INDEX_32I`；`ACL_SPARSE_INDEX_64I` 返回 `ACL_SPARSE_STATUS_NOT_SUPPORTED`
 - 索引基址支持 `ACL_SPARSE_INDEX_BASE_ZERO` 和 `ACL_SPARSE_INDEX_BASE_ONE`
 - `ACL_SPARSE_SPMV_CSR_ALG_CUBE`（cube 段求和）额外约束：opA 须为 `ACL_SPARSE_OP_NON_TRANSPOSE`，索引基址须为 `ACL_SPARSE_INDEX_BASE_ZERO`，computeType 与 vecY 值类型均为 `ACL_FLOAT`，matA / vecX 值类型为 `ACL_FLOAT` 或 `ACL_FLOAT16`（fp16 输入时 cube 以 fp32 累加、输出 fp32）；最长行须不超过 UB 容量上界。由于归约顺序不同，其结果与默认算法可能存在浮点误差差异；退化输入（空矩阵等）自动回退到向量版实现
 - 支持动态 M/K/nnz、空行、长尾行（单行非零元数不受 UB 容量限制，行内分块循环处理）、nnz=0/1 等边界输入
 - **重复坐标与有序性约束**：同一行内允许出现重复列坐标，重复项按数学语义累加（与 cuSPARSE 一致）；列索引不要求有序、不要求唯一
-- 输入 A/X 只读，Y 原地更新；不发生 CPU 侧计算与无谓的 Host 同步
+- 输入 A/X 只读，Y 原地更新；标量读取遵循上述 pointer mode 同步约定
 - 维度匹配：
   - 非转置模式：vecX 大小 >= A.cols，vecY 大小 >= A.rows
   - 转置模式：vecX 大小 >= A.rows，vecY 大小 >= A.cols
 - vecX 的值类型须与 matA 的值类型一致
-- 描述符元素步长固定按 1 处理（不读取 `aclsparseCsrSetStrides` / `aclsparseDnVecSetStride` 设置的 stride）
+- CSR 和 X/Y 支持正的元素步长，详见下文「Atlas A2系列产品、Atlas A3系列产品：CSR 与向量元素步长」
 - 未声明的格式/类型组合返回 `ACL_SPARSE_STATUS_NOT_SUPPORTED`
 
 #### 约束说明（arch35：Ascend 950PR&950DT系列产品）
@@ -131,7 +133,7 @@ aclsparseStatus_t aclsparseSpMV(aclsparseHandle_t handle, aclsparseOperation_t o
 - `aclsparseCreateCsr` 和 `aclsparseCreateDnVec` 创建的描述符默认元素步长为 1；通过
   `aclsparseCsrSetStrides` 和 `aclsparseDnVecSetStride` 可原生描述正步长非连续 Tensor
 - CSR rowOffsets、colInd、values 以及 vecX、vecY 的 stride 均按元素计数且必须大于 0；vecY 按其 stride 原位读写，间隙元素不会被覆盖
-- 非连续 stride 当前仅在 Ascend 950PR&950DT系列产品路径生效；Atlas A2系列产品、Atlas A3系列产品路径仅支持默认步长 1
+- Atlas A2系列产品、Atlas A3系列产品的非连续布局按下文的打包和散写路径执行
 - 调用方负责保证 CSR 内容合法：rowOffsets 必须从 base 开始、以 NNZ+base 结束且单调非降，colInd 必须全部位于
   `[base, cols+base)`。SpMV 和 Preprocess 不同步回读 Device 数据，也不承诺返回内容校验错误
 - INT8→INT32 路径对完整的 `alpha * dot(A, x) + beta * y` 做最终 INT32 饱和，保留正负项抵消；
@@ -203,7 +205,7 @@ aclsparseSpMV(handle, op, alpha, matA, vecX, beta, vecY, computeType, alg, works
 具体编译、三阶段调用和自测命令请参考 [SPMV 测试说明](../../test/spmv/README.md)；通用工程构建方式见
 [编译与运行样例](../../docs/zh/develop/compile_and_run_example.md)。
 
-非连续 Tensor（arch35）在创建普通描述符后设置元素步长，SpMV 三阶段接口保持不变：
+非连续 Tensor 在创建普通描述符后设置元素步长，SpMV 三阶段接口保持不变。重新查询 workspace 后，再按对应架构的约定执行预处理和计算：
 
 ```cpp
 aclsparseCsrSetStrides(matA, rowOffsetsStride, colIndStride, valuesStride);
@@ -211,8 +213,8 @@ aclsparseDnVecSetStride(vecX, xStride);
 aclsparseDnVecSetStride(vecY, yStride);
 ```
 
-未调用 stride 设置接口时保持兼容行为，所有步长均为 1。更新 CSR 指针或 stride 后，转置路径必须重新调用
-`aclsparseSpMVPreprocess`。
+未调用 stride 设置接口时，所有步长均为 1。arch22 的非连续向量路径会在每次执行时重新打包。
+arch35 转置路径中，修改 CSR 指针或步长后，若要使用预处理结果，必须重新调用 `aclsparseSpMVPreprocess`；使用原地址原地修改 CSR 行偏移或列索引内容时也必须重新预处理。arch22 转置路径不缓存转置索引；连续 CUBE 的最长行缓存按下文约定处理。
 
 ## Python/ATen 接口
 
@@ -223,15 +225,15 @@ ops-sparse 同时交付 Python/torch 层适配（`sparse/spmv/torch_extension/`�
 - INT8 输入输出 INT32，其余输出 dtype 与输入一致；int64 索引在 NPU 上自动转 int32。
 - 适配层校验参数、dtype、shape、layout、stride 与 device，异常与 stream 异步语义与 PyTorch 对齐。
 
-workspace 由调用方持有，`aclsparseSpMV` 只在其上排队异步任务、不做 stream 同步；
-因此复用同一块 buffer 前需自行保证前一次 SpMV 已完成。
+调用方传入的 workspace 由调用方持有。SpMV 在 stream 上异步提交对 workspace 的操作，
+复用或释放同一块 buffer 前须保证前一次 SpMV 已完成。此规则不影响上文所述 arch22 Device 标量读取前的同步。
 
-- Atlas A2系列产品、Atlas A3系列产品 `ACL_SPARSE_SPMV_ALG_DEFAULT`（向量版）：所有中间量都在 UB 内，返回 0，
-  `externalBuffer` 可传 `nullptr`。
+- Atlas A2系列产品、Atlas A3系列产品 `ACL_SPARSE_SPMV_ALG_DEFAULT`（向量版）：连续、非转置路径一般返回 0，
+  `externalBuffer` 可传 `nullptr`。非连续布局和转置路径可能需要 workspace，应使用实际查询结果。
 - Atlas A2系列产品、Atlas A3系列产品 `ACL_SPARSE_SPMV_CSR_ALG_CUBE`：返回分段求和所需的 workspace 大小（gather 乘积区 +
   块内推测扫描结果区）。调用方须按该大小申请显存，并作为 `aclsparseSpMV` 的
   `externalBuffer` 传入；未提供时回退到句柄上的 workspace（容量不足则报错）。
-  空矩阵（`nnz == 0`）会回退到向量版实现，返回 0。
+  `nnz == 0` 时回退到向量路径，workspace 以查询结果为准。
 
 ## Ascend 950PR&950DT系列产品能力和调用约定
 
