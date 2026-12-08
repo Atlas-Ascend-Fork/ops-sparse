@@ -60,11 +60,16 @@ def repository_root(explicit_files):
 
 def staged_entries(root):
     result = subprocess.run(
-        [git_executable(), "diff", "--cached", "--no-renames", "--raw", "--no-abbrev", "-z", "--diff-filter=ACM"],
+        [git_executable(), "diff", "--cached", "--no-renames", "--raw", "--no-abbrev", "-z", "--diff-filter=ACMT"],
         cwd=str(root), stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
     records = result.stdout.split(b"\0")
-    return [(os.fsdecode(records[index + 1]), records[index].split()[3].decode("ascii"))
-            for index in range(0, len(records) - 1, 2)]
+    entries = []
+    for index in range(0, len(records) - 1, 2):
+        _, mode, _, blob, _ = records[index].split()
+        if mode not in (b"100644", b"100755"):
+            continue
+        entries.append((os.fsdecode(records[index + 1]), blob.decode("ascii")))
+    return entries
 
 
 def collect_files(root, arguments, snapshot=None):
