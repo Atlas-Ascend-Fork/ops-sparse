@@ -27,11 +27,14 @@ def read_source(relative):
 
 
 def read_catalog():
-    pattern = (r'\{Make(Workspace|Direct|Fusion)Tiling\((\d+),(\d+),(\d+),(\d+),'
-               r'"[^"]+"\),(\d+),(true|false),(true|false),(true|false)\}')
+    pattern = r"""
+        \{\s*Make(Workspace|Direct|Fusion)Tiling\s*\(\s*
+        (\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*"[^"]+"\s*\)\s*,
+        \s*(\d+)\s*,\s*(true|false)\s*,\s*(true|false)\s*,\s*(true|false)\s*\}
+    """
     catalog = {}
     for _, nt, kt, pack, key, panel, ub, l0c, direct in re.findall(
-            pattern, read_source("internal/spmm_1d_catalog.h")):
+            pattern, read_source("internal/spmm_1d_catalog.h"), flags=re.VERBOSE):
         key = int(key)
         require(key not in catalog, f"duplicate catalog key {key}")
         catalog[key] = dict(nt=int(nt), kt=int(kt), pack=int(pack), panel=int(panel),
