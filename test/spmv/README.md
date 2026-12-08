@@ -27,16 +27,24 @@ source /usr/local/Ascend/cann/set_env.sh
 bash build.sh --ops=spmv --run
 ```
 
-> 注：`build.sh` 默认 Debug 构建（内核性能偏低）。复测性能请显式使用 Release：
+> 注：`build.sh` 默认 Release 构建。需要调试内核时显式使用 Debug：
 >
 > ```bash
-> CMAKE_BUILD_TYPE=Release bash build.sh --ops=spmv --run
+> CMAKE_BUILD_TYPE=Debug bash build.sh --ops=spmv --run
 > ```
 
-执行结果末尾输出汇总，全部用例通过说明精度对比成功：
+执行结果末尾输出汇总（`Passed`/`Skipped`/`Failed` 统计的是测试可执行目标数，
+单个目标内的用例数见其自身输出），全部用例通过说明精度对比成功：
 
 ```txt
-[PASS] spmv_test: 365/365 cases passed, pass rate 100%
+[PASS] spmv_test
+
+========================================
+Test Summary:
+  Passed:  1 - spmv_test
+  Skipped: 0 -
+  Failed:  0 -
+========================================
 ```
 
 设置 `SPARSE_TEST_PRESMOKE=1` 可将随机用例的 shape 缩小 4 倍做预冒烟（自带固定数组的

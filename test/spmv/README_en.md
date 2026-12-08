@@ -27,16 +27,24 @@ Build and run the arch22 C++ UT in the repository root directory:
 bash build.sh --ops=spmv --run
 ```
 
-> Note: `build.sh` builds Debug by default (the kernel performance is low). To re-measure performance, explicitly use Release:
+> Note: `build.sh` builds Release by default. To debug the kernel, explicitly use Debug:
 >
 > ```bash
-> CMAKE_BUILD_TYPE=Release bash build.sh --ops=spmv --run
+> CMAKE_BUILD_TYPE=Debug bash build.sh --ops=spmv --run
 > ```
 
-The end of the execution result outputs a summary; all test cases passing means the accuracy comparison succeeded:
+The end of the execution result outputs a summary (`Passed`/`Skipped`/`Failed` count test
+executables; each executable reports its own case count); all test cases passing means the accuracy comparison succeeded:
 
 ```txt
-[PASS] spmv_test: 365/365 cases passed, pass rate 100%
+[PASS] spmv_test
+
+========================================
+Test Summary:
+  Passed:  1 - spmv_test
+  Skipped: 0 -
+  Failed:  0 -
+========================================
 ```
 
 Setting `SPARSE_TEST_PRESMOKE=1` shrinks the shapes of the random test cases by 4 times for a pre-smoke test (the regression test cases with built-in fixed arrays are not scaled).

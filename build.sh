@@ -384,7 +384,11 @@ if [ "${RUN_TEST}" == "ON" ]; then
     echo "========================================"
     echo "Test Summary:"
     echo "  Passed:  ${#PASSED_OPS[@]} - ${PASSED_OPS[*]}"
-    echo "  Skipped: ${#SKIPPED_OPS[@]} - ${SKIPPED_OPS[*]} (not supported on ${SOC_VERSION})"
+    skipped_detail=""
+    if [ ${#SKIPPED_OPS[@]} -gt 0 ]; then
+        skipped_detail=" (not supported on ${SOC_VERSION})"
+    fi
+    echo "  Skipped: ${#SKIPPED_OPS[@]} - ${SKIPPED_OPS[*]}${skipped_detail}"
     echo "  Failed:  ${#FAILED_OPS[@]} - ${FAILED_OPS[*]}"
     echo "========================================"
 
