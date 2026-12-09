@@ -24,7 +24,30 @@ function(ops_sparse_configure_extensions target)
     endforeach()
 endfunction()
 
+function(_ops_sparse_drop_legacy_tool_cache tool)
+    # Older revisions cached find_program() results in OPS_SPARSE_<TOOL>.
+    # Those entries are discovery output, not user overrides: keeping them would
+    # hide a linker/compiler newly provided by the SDK. An explicit -D override
+    # has a different cache help string, so it is preserved. Entries edited
+    # through ccmake/cmake-gui keep the find_program() help string, so their
+    # MODIFIED marker must win over the help-string heuristic.
+    get_property(_cached CACHE ${tool} PROPERTY VALUE SET)
+    if(NOT _cached)
+        return()
+    endif()
+    get_property(_modified CACHE ${tool} PROPERTY MODIFIED)
+    if(_modified)
+        return()
+    endif()
+    get_property(_help CACHE ${tool} PROPERTY HELPSTRING)
+    if(_help STREQUAL "Path to a program.")
+        unset(${tool} CACHE)
+    endif()
+endfunction()
+
 function(ops_sparse_find_cce_tools compiler linker)
+    _ops_sparse_drop_legacy_tool_cache(OPS_SPARSE_CCEC)
+    _ops_sparse_drop_legacy_tool_cache(OPS_SPARSE_LLD)
     get_filename_component(asc_bin "${CMAKE_ASC_COMPILER}" DIRECTORY)
     get_filename_component(lld_bin "${CMAKE_ASC_LLD_LINKER}" DIRECTORY)
     set(tool_hints "${asc_bin}" "${lld_bin}"
@@ -32,15 +55,24 @@ function(ops_sparse_find_cce_tools compiler linker)
         "${ASCEND_CANN_PACKAGE_PATH}/${CMAKE_SYSTEM_PROCESSOR}-linux/ccec_compiler/bin"
         "${ASCEND_CANN_PACKAGE_PATH}/compiler/ccec_compiler/bin"
         "${ASCEND_CANN_PACKAGE_PATH}/compiler/bin")
-    # Keep the legacy ccec driver when supplied; newer packages expose bisheng.
-    find_program(OPS_SPARSE_CCEC NAMES ccec HINTS ${tool_hints} NO_DEFAULT_PATH)
-    if(NOT OPS_SPARSE_CCEC AND EXISTS "${CMAKE_ASC_COMPILER}")
-        set(OPS_SPARSE_CCEC "${CMAKE_ASC_COMPILER}")
+    # Cache user overrides only. Discover SDK tools afresh for each configuration.
+    # Explicit -D values win; discovery output from older revisions is dropped by
+    # _ops_sparse_drop_legacy_tool_cache so a new SDK tool is not masked.
+    if(NOT OPS_SPARSE_CCEC)
+        find_program(_ops_sparse_ccec NAMES ccec HINTS ${tool_hints} NO_DEFAULT_PATH)
+        set(OPS_SPARSE_CCEC "${_ops_sparse_ccec}")
+        unset(_ops_sparse_ccec CACHE)
+        # Keep the legacy ccec driver when supplied; newer packages expose bisheng.
+        if(NOT OPS_SPARSE_CCEC AND EXISTS "${CMAKE_ASC_COMPILER}")
+            set(OPS_SPARSE_CCEC "${CMAKE_ASC_COMPILER}")
+        endif()
     endif()
-    if(EXISTS "${CMAKE_ASC_LLD_LINKER}")
+    if(NOT OPS_SPARSE_LLD AND EXISTS "${CMAKE_ASC_LLD_LINKER}")
         set(OPS_SPARSE_LLD "${CMAKE_ASC_LLD_LINKER}")
-    else()
-        find_program(OPS_SPARSE_LLD NAMES ld.lld HINTS ${tool_hints} NO_DEFAULT_PATH)
+    elseif(NOT OPS_SPARSE_LLD)
+        find_program(_ops_sparse_lld NAMES ld.lld HINTS ${tool_hints} NO_DEFAULT_PATH)
+        set(OPS_SPARSE_LLD "${_ops_sparse_lld}")
+        unset(_ops_sparse_lld CACHE)
     endif()
     if(NOT OPS_SPARSE_CCEC OR NOT OPS_SPARSE_LLD)
         message(FATAL_ERROR "CCE mixed kernels require a CANN ccec/bisheng driver and ld.lld")
