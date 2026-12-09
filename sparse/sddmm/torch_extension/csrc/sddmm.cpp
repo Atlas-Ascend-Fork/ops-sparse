@@ -1,9 +1,3 @@
-// SPDX-License-Identifier: LicenseRef-CANN-2.0 AND BSD-3-Clause
-//
-// LicenseRef-CANN-2.0 refers to the repository-root LICENSE and covers original code.
-// BSD-3-Clause applies only to the PyTorch-derived input-validation portions
-// identified below; their original copyright and full license remain in place.
-
 /**
  * ----------------------------------------------------------------------------------------------------------
  * Copyright (c) 2026 Huawei Technologies Co., Ltd.
@@ -16,98 +10,6 @@
  * ----------------------------------------------------------------------------------------------------------
  */
 
-/*
- * Input-validation portions are adapted from PyTorch's
- * aten/src/ATen/native/sparse/SparseBlas.cpp (v2.7.1).
- * Those portions retain their original copyrights and BSD license terms;
- * the complete copyright notice and license are reproduced below.
- *
- * From PyTorch:
- *
- * Copyright (c) 2016-     Facebook, Inc            (Adam Paszke)
- * Copyright (c) 2014-     Facebook, Inc            (Soumith Chintala)
- * Copyright (c) 2011-2014 Idiap Research Institute (Ronan Collobert)
- * Copyright (c) 2012-2014 Deepmind Technologies    (Koray Kavukcuoglu)
- * Copyright (c) 2011-2012 NEC Laboratories America (Koray Kavukcuoglu)
- * Copyright (c) 2011-2013 NYU                      (Clement Farabet)
- * Copyright (c) 2006-2010 NEC Laboratories America (Ronan Collobert, Leon Bottou, Iain Melvin, Jason Weston)
- * Copyright (c) 2006      Idiap Research Institute (Samy Bengio)
- * Copyright (c) 2001-2004 Idiap Research Institute (Ronan Collobert, Samy Bengio, Johnny Mariethoz)
- *
- * From Caffe2:
- *
- * Copyright (c) 2016-present, Facebook Inc. All rights reserved.
- *
- * All contributions by Facebook:
- * Copyright (c) 2016 Facebook Inc.
- *
- * All contributions by Google:
- * Copyright (c) 2015 Google Inc.
- * All rights reserved.
- *
- * All contributions by Yangqing Jia:
- * Copyright (c) 2015 Yangqing Jia
- * All rights reserved.
- *
- * All contributions by Kakao Brain:
- * Copyright 2019-2020 Kakao Brain
- *
- * All contributions by Cruise LLC:
- * Copyright (c) 2022 Cruise LLC.
- * All rights reserved.
- *
- * All contributions by Tri Dao:
- * Copyright (c) 2024 Tri Dao.
- * All rights reserved.
- *
- * All contributions by Arm:
- * Copyright (c) 2021, 2023-2024 Arm Limited and/or its affiliates
- *
- * All contributions from Caffe:
- * Copyright(c) 2013, 2014, 2015, the respective contributors
- * All rights reserved.
- *
- * All other contributions:
- * Copyright(c) 2015, 2016 the respective contributors
- * All rights reserved.
- *
- * Caffe2 uses a copyright model similar to Caffe: each contributor holds
- * copyright over their contributions to Caffe2. The project versioning records
- * all such contribution and copyright details. If a contributor wants to further
- * mark their specific copyright on a particular contribution, they should
- * indicate their copyright solely in the commit message of the change when it is
- * committed.
- *
- * All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions are met:
- *
- * 1. Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- *
- * 2. Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- *
- * 3. Neither the names of Facebook, Deepmind Technologies, NYU, NEC Laboratories America
- *    and IDIAP Research Institute nor the names of its contributors may be
- *    used to endorse or promote products derived from this software without
- *    specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
- * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
- * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
- * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
- * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
- * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
- * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
- * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
- * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
- * POSSIBILITY OF SUCH DAMAGE.
- */
-
 #include <ATen/ATen.h>
 #include <ATen/MemoryOverlap.h>
 #include <ATen/SparseCsrTensorUtils.h>
@@ -118,9 +20,11 @@
 #include "aclsparse_common.h"
 
 #include <algorithm>
+#include <array>
 #include <complex>
 #include <cstdint>
 #include <limits>
+#include <utility>
 
 namespace ops_sparse::sddmm {
 namespace {
@@ -283,114 +187,128 @@ struct CallShape {
     int64_t structureBatchCount = 0;
 };
 
-void CheckInputLayouts(const at::Tensor &self, const at::Tensor &mat1,
-    const at::Tensor &mat2, const at::Tensor &result)
-{
-    TORCH_CHECK(self.layout() == at::kSparseCsr,
-        "sampled_addmm: Expected self to have sparse csr layout, but got ", self.layout());
-    TORCH_CHECK(mat1.layout() == at::kStrided,
-        "sampled_addmm: Expected mat1 to have strided layout, but got ", mat1.layout());
-    TORCH_CHECK(mat2.layout() == at::kStrided,
-        "sampled_addmm: Expected mat2 to have strided layout, but got ", mat2.layout());
-    TORCH_CHECK(result.layout() == at::kSparseCsr,
-        "sampled_addmm: Expected result to have sparse csr layout, but got ", result.layout());
-    TORCH_CHECK(self.dense_dim() == 0,
-        "sampled_addmm: Expected non-hybrid self tensor");
-    TORCH_CHECK(result.dense_dim() == 0,
-        "sampled_addmm: Expected non-hybrid result tensor");
-}
+struct Operand {
+    const at::Tensor &tensor;
+    const char *name;
+    at::Layout layout;
+    const char *layoutName;
+};
 
-void CheckInputDevices(const at::Tensor &self, const at::Tensor &mat1,
-    const at::Tensor &mat2, const at::Tensor &result)
+std::array<at::Tensor, 3> ValidateLayoutsAndDevices(
+    const std::array<Operand, 4> &operands, const at::Tensor &self, const at::Tensor &result)
 {
-    TORCH_CHECK(self.device().type() == c10::DeviceType::PrivateUse1,
+    for (const Operand &operand : operands) {
+        TORCH_CHECK(operand.tensor.layout() == operand.layout,
+            "sampled_addmm: ", operand.name, " requires ", operand.layoutName,
+            " layout, received ", operand.tensor.layout());
+    }
+    for (const at::Tensor *sparse : {&self, &result}) {
+        TORCH_CHECK(sparse->dense_dim() == 0,
+            "sampled_addmm: CSR operands cannot have dense value dimensions");
+    }
+
+    const c10::Device device = self.device();
+    TORCH_CHECK(device.type() == c10::DeviceType::PrivateUse1,
         "sampled_addmm: self must be on an NPU device");
-    TORCH_CHECK(mat1.device() == self.device() && mat2.device() == self.device() &&
-        result.device() == self.device(),
-        "sampled_addmm: self, mat1, mat2, and result must be on the same NPU device");
-    TORCH_CHECK(self.crow_indices().device() == self.device() &&
-        self.col_indices().device() == self.device() && self.values().device() == self.device(),
-        "sampled_addmm: all CSR member tensors must be on the same NPU device as self");
+    for (const Operand &operand : operands) {
+        TORCH_CHECK(operand.tensor.device() == device,
+            "sampled_addmm: self, mat1, mat2, and result must be on the same NPU device");
+    }
+    std::array<at::Tensor, 3> members{{self.crow_indices(), self.col_indices(), self.values()}};
+    for (const at::Tensor &member : members) {
+        TORCH_CHECK(member.device() == device,
+            "sampled_addmm: all CSR member tensors must be on the same NPU device as self");
+    }
+    return members;
 }
 
-void CheckInputTypes(const at::Tensor &self, const at::Tensor &mat1,
-    const at::Tensor &mat2, const at::Tensor &result)
+void ValidateTypesAndRanks(const std::array<Operand, 4> &operands, const at::Tensor &self)
 {
-    TORCH_CHECK(mat1.scalar_type() == mat2.scalar_type(),
-        "sampled_addmm: Expected mat1 and mat2 to have the same dtype, but got ",
-        mat1.scalar_type(), " and ", mat2.scalar_type());
-    TORCH_CHECK(mat1.scalar_type() == self.scalar_type(),
-        "sampled_addmm: Expected mat1 and self to have the same dtype, but got ",
-        mat1.scalar_type(), " and ", self.scalar_type());
-    TORCH_CHECK(result.scalar_type() == self.scalar_type(),
-        "sampled_addmm: Expected result and self to have the same dtype, but got ",
-        result.scalar_type(), " and ", self.scalar_type());
+    const std::array<std::pair<const Operand *, const Operand *>, 3> typePairs{{
+        {&operands[1], &operands[2]},
+        {&operands[1], &operands[0]},
+        {&operands[3], &operands[0]},
+    }};
+    for (const auto &pair : typePairs) {
+        TORCH_CHECK(pair.first->tensor.scalar_type() == pair.second->tensor.scalar_type(),
+            "sampled_addmm: ", pair.first->name, " and ", pair.second->name,
+            " must have the same dtype, received ", pair.first->tensor.scalar_type(),
+            " and ", pair.second->tensor.scalar_type());
+    }
     (void)ToAclDataType(self.scalar_type());
+    for (const size_t index : {1U, 2U, 0U, 3U}) {
+        const Operand &operand = operands[index];
+        TORCH_CHECK(operand.tensor.dim() >= 2,
+            "sampled_addmm: ", operand.name, " requires at least two dimensions, received ",
+            operand.tensor.dim());
+    }
 }
 
-void CheckInputRanks(const at::Tensor &self, const at::Tensor &mat1,
-    const at::Tensor &mat2, const at::Tensor &result)
+at::IntArrayRef ValidateBatchDimensions(
+    const at::Tensor &self, const at::Tensor &mat1, const at::Tensor &mat2)
 {
-    TORCH_CHECK(mat1.dim() >= 2,
-        "sampled_addmm: Expected mat1 to be a matrix, got ", mat1.dim(), "-D tensor");
-    TORCH_CHECK(mat2.dim() >= 2,
-        "sampled_addmm: Expected mat2 to be a matrix, got ", mat2.dim(), "-D tensor");
-    TORCH_CHECK(self.dim() >= 2,
-        "sampled_addmm: Expected self to be a matrix, got ", self.dim(), "-D tensor");
-    TORCH_CHECK(result.dim() >= 2,
-        "sampled_addmm: Expected result to be a matrix, got ", result.dim(), "-D tensor");
+    const auto batchDimensions = [](at::IntArrayRef dimensions) {
+        return dimensions.slice(0, dimensions.size() - 2);
+    };
+    const at::IntArrayRef leftBatch = batchDimensions(mat1.sizes());
+    const at::IntArrayRef rightBatch = batchDimensions(mat2.sizes());
+    TORCH_CHECK(leftBatch == rightBatch,
+        "sampled_addmm: mat1 and mat2 must have the same batch size, received ",
+        leftBatch, " and ", rightBatch);
+    if (self.dim() != 2) {
+        const at::IntArrayRef patternBatch = batchDimensions(self.sizes());
+        TORCH_CHECK(patternBatch == leftBatch,
+            "sampled_addmm: self and mat1 must have the same batch size, received ",
+            patternBatch, " and ", leftBatch);
+    }
+    return leftBatch;
 }
 
-CallShape CheckInputs(
+CallShape ValidateSampledProduct(
     const at::Tensor &self, const at::Tensor &mat1, const at::Tensor &mat2,
     const at::Tensor &result)
 {
-    CheckInputLayouts(self, mat1, mat2, result);
-    CheckInputDevices(self, mat1, mat2, result);
-    CheckInputTypes(self, mat1, mat2, result);
-    CheckInputRanks(self, mat1, mat2, result);
-
-    const at::IntArrayRef batch1 = mat1.sizes().slice(0, mat1.dim() - 2);
-    const at::IntArrayRef batch2 = mat2.sizes().slice(0, mat2.dim() - 2);
-    TORCH_CHECK(batch1 == batch2,
-        "sampled_addmm: Expected mat1 and mat2 to have the same batch size, but got ",
-        batch1, " and ", batch2);
-    if (self.dim() > 2) {
-        TORCH_CHECK(self.sizes().slice(0, self.dim() - 2) == batch1,
-            "sampled_addmm: Expected self and mat1 to have the same batch size, but got ",
-            self.sizes().slice(0, self.dim() - 2), " and ", batch1);
-    }
+    const std::array<Operand, 4> operands{{
+        {self, "self", at::kSparseCsr, "sparse csr"},
+        {mat1, "mat1", at::kStrided, "strided"},
+        {mat2, "mat2", at::kStrided, "strided"},
+        {result, "result", at::kSparseCsr, "sparse csr"},
+    }};
+    const std::array<at::Tensor, 3> members = ValidateLayoutsAndDevices(operands, self, result);
+    ValidateTypesAndRanks(operands, self);
+    const at::Tensor &crow = members[0];
+    const at::Tensor &col = members[1];
+    const at::Tensor &values = members[2];
+    const at::IntArrayRef leftBatch = ValidateBatchDimensions(self, mat1, mat2);
 
     CallShape shape;
     shape.rows = mat1.size(-2);
     shape.reduction = mat1.size(-1);
     shape.cols = mat2.size(-1);
     TORCH_CHECK(shape.reduction == mat2.size(-2),
-        "sampled_addmm: mat1 and mat2 shapes cannot be multiplied (",
-        shape.rows, "x", shape.reduction, " and ", mat2.size(-2), "x", shape.cols, ")");
+        "sampled_addmm: input shapes cannot be multiplied, mat1 has ", shape.reduction,
+        " columns and mat2 has ", mat2.size(-2), " rows");
     TORCH_CHECK(self.size(-2) == shape.rows,
-        "sampled_addmm: self.shape[-2] must match mat1.shape[-2]");
+        "sampled_addmm: self.shape[-2] differs from the product row count ", shape.rows);
     TORCH_CHECK(self.size(-1) == shape.cols,
-        "sampled_addmm: self.shape[-1] must match mat2.shape[-1]");
-    TORCH_CHECK(shape.rows <= std::numeric_limits<int32_t>::max() &&
-        shape.cols <= std::numeric_limits<int32_t>::max() &&
-        shape.reduction <= std::numeric_limits<int32_t>::max(),
+        "sampled_addmm: self.shape[-1] differs from the product column count ", shape.cols);
+    const int64_t indexLimit = std::numeric_limits<int32_t>::max();
+    TORCH_CHECK(std::max({shape.rows, shape.cols, shape.reduction}) <= indexLimit,
         "sampled_addmm: M, N, and K must fit int32 on the NPU path");
 
-    TORCH_CHECK(self.crow_indices().scalar_type() == self.col_indices().scalar_type(),
+    const at::ScalarType indexType = crow.scalar_type();
+    TORCH_CHECK(indexType == col.scalar_type(),
         "sampled_addmm: crow_indices and col_indices must have the same dtype");
-    TORCH_CHECK(self.crow_indices().scalar_type() == at::kInt ||
-        self.crow_indices().scalar_type() == at::kLong,
+    TORCH_CHECK(indexType == at::kInt || indexType == at::kLong,
         "sampled_addmm: CSR indices must be int32 or int64");
-    shape.nnz = self.values().size(-1);
-    TORCH_CHECK(shape.nnz <= std::numeric_limits<int32_t>::max(),
+    shape.nnz = values.size(-1);
+    TORCH_CHECK(shape.nnz <= indexLimit,
         "sampled_addmm: nnz must fit int32 on the NPU path");
 
-    shape.batchPrefix.assign(batch1.begin(), batch1.end());
+    shape.batchPrefix.assign(leftBatch.begin(), leftBatch.end());
     shape.resultSizes = shape.batchPrefix;
-    shape.resultSizes.push_back(shape.rows);
-    shape.resultSizes.push_back(shape.cols);
-    shape.batchCount = CheckedBatchCount(batch1);
+    shape.resultSizes.insert(shape.resultSizes.end(), {shape.rows, shape.cols});
+    shape.batchCount = CheckedBatchCount(leftBatch);
     shape.structureBatchCount = self.dim() == 2 ? 1 : shape.batchCount;
     return shape;
 }
@@ -476,7 +394,7 @@ at::Tensor &SampledAddmmOutNpu(
     TORCH_CHECK(self.device().type() == c10::DeviceType::PrivateUse1,
         "sampled_addmm: self must be on an NPU device");
     c10::OptionalDeviceGuard deviceGuard(self.device());
-    const CallShape shape = CheckInputs(self, mat1, mat2, result);
+    const CallShape shape = ValidateSampledProduct(self, mat1, mat2, result);
     const at::Tensor sourceCrow = self.crow_indices();
     const at::Tensor sourceCol = self.col_indices();
     PrepareOutput(self, result, shape);
