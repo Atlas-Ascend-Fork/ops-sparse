@@ -70,6 +70,17 @@ protected:
     }
 };
 
+// Helper: generate one input CSR, honoring the CSV empty-row probability.  The
+// generic makeSparseCsr() helper has no empty-row knob, so using it here silently
+// dropped empty_row_prob_a/b and the emptyRow cases did not contain empty rows.
+static CsrMatrix GenerateInputCsr(const CsrGeam2TestParam &p, double sparsity,
+                                  double emptyRowProb, uint32_t seed) {
+    SparseFillGenerator gen(seed);
+    gen.setSparsity(sparsity);
+    gen.setEmptyRowProb(emptyRowProb);
+    return gen.generateCsr(p.m, p.n);
+}
+
 // Helper: Prepare input CSR matrices A and B for a parameterized test case.
 static std::pair<CsrMatrix, CsrMatrix> PrepareTestInputs(const CsrGeam2TestParam &p) {
     CsrMatrix csrA_0, csrB_0;
@@ -77,8 +88,8 @@ static std::pair<CsrMatrix, CsrMatrix> PrepareTestInputs(const CsrGeam2TestParam
         csrA_0 = makeDiagCsr(p.m);
         csrB_0 = makeDiagCsr(p.m);
     } else {
-        csrA_0 = makeSparseCsr(p.m, p.n, p.sparsity_a, p.seed_a);
-        csrB_0 = makeSparseCsr(p.m, p.n, p.sparsity_b, p.seed_b);
+        csrA_0 = GenerateInputCsr(p, p.sparsity_a, p.empty_row_prob_a, p.seed_a);
+        csrB_0 = GenerateInputCsr(p, p.sparsity_b, p.empty_row_prob_b, p.seed_b);
     }
     return {PrepareCsr(csrA_0, p.index_base_a), PrepareCsr(csrB_0, p.index_base_b)};
 }
