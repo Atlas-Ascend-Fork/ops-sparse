@@ -487,11 +487,13 @@ do_uninstall() {
   uninstall_kernel_objects "${real_lib64}/cube_spmm_1d_kernels" \
     "${target_info}/cube_spmm_1d_kernels.list"
 
-  if [ -d "${real_lib64}" ]; then
-    rm -f "${real_lib64}"/libops_sparse*.so 2>/dev/null || true
+  if [ -d "${real_lib64}" ] && ! rm -f -- "${real_lib64}"/libops_sparse*.so; then
+    logandprint "[ERROR]: Failed to remove ops_sparse libraries from ${real_lib64}."
+    return 1
   fi
-  if [ -d "${real_include}" ]; then
-    rm -f "${real_include}"/cann_ops_sparse*.h 2>/dev/null || true
+  if [ -d "${real_include}" ] && ! rm -f -- "${real_include}"/cann_ops_sparse*.h; then
+    logandprint "[ERROR]: Failed to remove ops_sparse headers from ${real_include}."
+    return 1
   fi
   if [ -d "${target_info}" ]; then
     rm -rf "${target_info}"
