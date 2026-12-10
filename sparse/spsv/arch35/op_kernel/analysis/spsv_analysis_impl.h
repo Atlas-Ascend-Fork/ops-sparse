@@ -123,21 +123,18 @@ template <typename PermT>
 __simt_callee__ inline int32_t SpsvBuildLevelHistogram(__gm__ PermT* diagPtr, __gm__ int32_t* levelPtr, int64_t m)
 {
     int32_t numLevels = 0;
-    for (int64_t i = 0; i < m; i++) {
-        if (static_cast<int32_t>(diagPtr[i]) > numLevels) {
-            numLevels = static_cast<int32_t>(diagPtr[i]);
-        }
+    for (int64_t i = 0; i < m; ++i) {
+        int32_t lvl = static_cast<int32_t>(diagPtr[i]);
+        if (lvl > numLevels)
+            numLevels = lvl;
     }
-    numLevels += 1;
-    for (int32_t k = 0; k <= numLevels; k++) {
+    ++numLevels;
+    for (int32_t k = 0; k <= numLevels; ++k)
         levelPtr[k] = 0;
-    }
-    for (int64_t i = 0; i < m; i++) {
+    for (int64_t i = 0; i < m; ++i)
         levelPtr[static_cast<int32_t>(diagPtr[i]) + 1]++;
-    }
-    for (int32_t k = 0; k < numLevels; k++) {
+    for (int32_t k = 0; k < numLevels; ++k)
         levelPtr[k + 1] += levelPtr[k];
-    }
     return numLevels;
 }
 template <typename RowPtrT, typename ColIndT>
