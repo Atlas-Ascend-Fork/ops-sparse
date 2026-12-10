@@ -44,7 +44,7 @@ struct SpmmFp32RegBaseSharedState : SpmmRegBaseTensorState {
     event_t accumulatorMte3ToVector_;
     event_t accumulatorVectorToMte3_;
 
-    __aicore__ inline void RunTasks()
+    __aicore__ inline void Process()
     {
         const SpmmRegBaseTaskRange range =
             GetSpmmRegBaseTaskRange(td_.cube_group_count, tileCount_);
@@ -52,6 +52,30 @@ struct SpmmFp32RegBaseSharedState : SpmmRegBaseTensorState {
             static_cast<Derived *>(this)->ProcessTile(
                 task / tileCount_, task % tileCount_);
         }
+    }
+
+    __aicore__ inline void InitEvents()
+    {
+        rowMetaMte2ToVector_ = static_cast<event_t>(pipe_.FetchEventID(HardEvent::MTE2_V));
+        rowIdsMte2ToScalar_ = static_cast<event_t>(pipe_.FetchEventID(HardEvent::MTE2_S));
+        accumulatorMte3ToVector_ = static_cast<event_t>(pipe_.FetchEventID(HardEvent::MTE3_V));
+        accumulatorVectorToMte3_ = static_cast<event_t>(pipe_.FetchEventID(HardEvent::V_MTE3));
+    }
+
+    __aicore__ inline void LoadTileMetadata(
+        const SpmmFp32Degree2BatchMeta &batch, LocalTensor<int32_t> &rowMeta,
+        LocalTensor<int32_t> &rowIds)
+    {
+        DataCopyPadExtParams<int32_t> noPad{false, 0, 0, 0};
+        DataCopyExtParams metaCopy{1,
+            static_cast<uint32_t>(batch.row_count * 2 * sizeof(int32_t)), 0, 0, 0};
+        DataCopyPad(rowMeta, rowMeta_[static_cast<uint64_t>(batch.row_meta_begin) * 2],
+            metaCopy, noPad);
+        SetFlag<HardEvent::MTE2_V>(rowMetaMte2ToVector_);
+        DataCopyExtParams idCopy{1,
+            static_cast<uint32_t>(batch.row_count * sizeof(int32_t)), 0, 0, 0};
+        DataCopyPad(rowIds, rowIds_[batch.row_meta_begin], idCopy, noPad);
+        SetFlag<HardEvent::MTE2_S>(rowIdsMte2ToScalar_);
     }
 
     __aicore__ inline void FinishTile(LocalTensor<float> &accumulator,
@@ -64,21 +88,6 @@ struct SpmmFp32RegBaseSharedState : SpmmRegBaseTensorState {
         valueQueue_.FreeTensor(packed);
     }
 };
-
-__aicore__ inline void InitializeSpmmFp32RegBaseEvents(
-    TPipe &pipe, event_t *rowMetaMte2ToVector,
-    event_t *rowIdsMte2ToScalar, event_t *accumulatorMte3ToVector,
-    event_t *accumulatorVectorToMte3)
-{
-    *rowMetaMte2ToVector = static_cast<event_t>(
-        pipe.FetchEventID(HardEvent::MTE2_V));
-    *rowIdsMte2ToScalar = static_cast<event_t>(
-        pipe.FetchEventID(HardEvent::MTE2_S));
-    *accumulatorMte3ToVector = static_cast<event_t>(
-        pipe.FetchEventID(HardEvent::MTE3_V));
-    *accumulatorVectorToMte3 = static_cast<event_t>(
-        pipe.FetchEventID(HardEvent::V_MTE3));
-}
 
 __simt_vf__ __aicore__ __launch_bounds__(kMaxSimtThreadsPerBlock) inline void
 SpmmFp32RegBaseFallback(
@@ -460,15 +469,22 @@ __simd_vf__ inline void SpmmFp32RegMac(
             LoadAlign(
                 sum,
                 accumulator + row * TileN + column);
+            // Group degree-64 operands to keep VF register spills within the stack limit.
+            constexpr uint16_t operandsPerGroup = StructuralDegree == SPMM_FP32_DEGREE64_DEGREE ?
+                4 : StructuralDegree;
+            constexpr uint16_t groupCount = StructuralDegree / operandsPerGroup;
+#pragma nounroll
+            for (uint16_t group = 0; group < groupCount; ++group) {
 #pragma unroll
-            for (int32_t ordinal = 0;
-                 ordinal < StructuralDegree; ++ordinal) {
-                LoadAlign<float, LoadDist::DIST_BRC_B32>(
-                    scalar, packedValues + row * StructuralDegree + ordinal);
-                LoadAlign(
-                    dense,
-                    window + (localStart + ordinal) * TileN + column);
-                MulAddDst(sum, dense, scalar, mask);
+                for (uint16_t lane = 0; lane < operandsPerGroup; ++lane) {
+                    const int32_t ordinal = group * operandsPerGroup + lane;
+                    LoadAlign<float, LoadDist::DIST_BRC_B32>(
+                        scalar, packedValues + row * StructuralDegree + ordinal);
+                    LoadAlign(
+                        dense,
+                        window + (localStart + ordinal) * TileN + column);
+                    MulAddDst(sum, dense, scalar, mask);
+                }
             }
             StoreAlign<float, StoreDist::DIST_NORM_B32>(
                 accumulator + row * TileN + column,
@@ -515,30 +531,10 @@ public:
             SPMM_FP32_DEGREE2_ROWS * 2 * sizeof(int32_t));
         pipe_.InitBuffer(rowIdsBuffer_,
             SPMM_FP32_DEGREE2_ROWS * sizeof(int32_t));
-        InitializeSpmmFp32RegBaseEvents(
-            pipe_, &rowMetaMte2ToVector_, &rowIdsMte2ToScalar_,
-            &accumulatorMte3ToVector_, &accumulatorVectorToMte3_);
-    }
-
-    __aicore__ inline void Process()
-    {
-        RunTasks();
+        InitEvents();
     }
 
 private:
-    __aicore__ inline void LoadTileMetadata(
-        const SpmmFp32Degree2BatchMeta &batch, LocalTensor<int32_t> &rowMeta,
-        LocalTensor<int32_t> &rowIds)
-    {
-        DataCopyPadExtParams<int32_t> noPad{false, 0, 0, 0};
-        DataCopyExtParams metaCopy{1, static_cast<uint32_t>(batch.row_count * 2 * sizeof(int32_t)), 0, 0, 0};
-        DataCopyPad(rowMeta, rowMeta_[static_cast<uint64_t>(batch.row_meta_begin) * 2], metaCopy, noPad);
-        SetFlag<HardEvent::MTE2_V>(rowMetaMte2ToVector_);
-        DataCopyExtParams idCopy{1, static_cast<uint32_t>(batch.row_count * sizeof(int32_t)), 0, 0, 0};
-        DataCopyPad(rowIds, rowIds_[batch.row_meta_begin], idCopy, noPad);
-        SetFlag<HardEvent::MTE2_S>(rowIdsMte2ToScalar_);
-    }
-
     __aicore__ inline void QueueTileValues(
         const SpmmFp32Degree2BatchMeta &batch, LocalTensor<float> &packed)
     {
@@ -696,16 +692,9 @@ public:
             Rows * 2 * sizeof(int32_t));
         this->pipe_.InitBuffer(this->rowIdsBuffer_,
             Rows * sizeof(int32_t));
-        InitializeSpmmFp32RegBaseEvents(
-            this->pipe_, &this->rowMetaMte2ToVector_, &this->rowIdsMte2ToScalar_,
-            &this->accumulatorMte3ToVector_, &this->accumulatorVectorToMte3_);
+        this->InitEvents();
         metadataVectorToMte2_ = static_cast<event_t>(
             this->pipe_.FetchEventID(HardEvent::V_MTE2));
-    }
-
-    __aicore__ inline void Process()
-    {
-        this->RunTasks();
     }
 
 private:
@@ -721,25 +710,6 @@ private:
             batch.row_count > 0 && batch.row_count <= Rows &&
             batch.row_meta_begin >= 0 && batch.window_rows > 0 &&
             batch.window_rows <= WindowRows;
-    }
-
-    __aicore__ inline void LoadTileMetadata(
-        const SpmmFp32Degree2BatchMeta &batch, LocalTensor<int32_t> &rowMeta,
-        LocalTensor<int32_t> &rowIds)
-    {
-        DataCopyPadExtParams<int32_t> noPad{false, 0, 0, 0};
-        DataCopyExtParams metaCopy{1,
-            static_cast<uint32_t>(batch.row_count * 2 * sizeof(int32_t)),
-            0, 0, 0};
-        DataCopyPad(rowMeta,
-            this->rowMeta_[static_cast<uint64_t>(batch.row_meta_begin) * 2],
-            metaCopy, noPad);
-        SetFlag<HardEvent::MTE2_V>(this->rowMetaMte2ToVector_);
-        DataCopyExtParams idCopy{1,
-            static_cast<uint32_t>(batch.row_count * sizeof(int32_t)),
-            0, 0, 0};
-        DataCopyPad(rowIds, this->rowIds_[batch.row_meta_begin], idCopy, noPad);
-        SetFlag<HardEvent::MTE2_S>(this->rowIdsMte2ToScalar_);
     }
 
     __aicore__ inline void QueueTileValues(
@@ -801,20 +771,6 @@ private:
         this->bQueue_.EnQue(window);
     }
 
-    __aicore__ inline void ComputeTile(
-        const SpmmFp32Degree2BatchMeta &batch, LocalTensor<float> &accumulator,
-        LocalTensor<float> &window, LocalTensor<float> &packed,
-        LocalTensor<int32_t> &rowMeta, int32_t tileElements)
-    {
-        SpmmFp32RegMac<StructuralDegree, TileN>(
-            reinterpret_cast<__ubuf__ float *>(accumulator.GetPhyAddr()),
-            reinterpret_cast<__ubuf__ float *>(window.GetPhyAddr()),
-            reinterpret_cast<__ubuf__ float *>(packed.GetPhyAddr()),
-            reinterpret_cast<__ubuf__ int32_t *>(rowMeta.GetPhyAddr()),
-            static_cast<uint16_t>(batch.row_count),
-            static_cast<uint16_t>(tileElements));
-    }
-
     __aicore__ inline void StoreTileOutput(
         const SpmmFp32Degree2BatchMeta &batch, LocalTensor<int32_t> &rowIds,
         LocalTensor<float> &accumulator, int32_t tileBegin,
@@ -836,7 +792,7 @@ private:
     {
         LocalTensor<int32_t> rowMeta = this->rowMetaBuffer_.template Get<int32_t>();
         LocalTensor<int32_t> rowIds = this->rowIdsBuffer_.template Get<int32_t>();
-        LoadTileMetadata(batch, rowMeta, rowIds);
+        this->LoadTileMetadata(batch, rowMeta, rowIds);
         DataCopyPadExtParams<float> noPad{false, 0, 0, 0};
         LocalTensor<float> packed = this->valueQueue_.template AllocTensor<float>();
         QueueTileValues(batch, packed, noPad);
@@ -851,7 +807,13 @@ private:
             wrapHighStart, wrapLowRows, wrapHighRows, noPad);
         window = this->bQueue_.template DeQue<float>();
         accumulator = this->accumulatorQueue_.template DeQue<float>();
-        ComputeTile(batch, accumulator, window, packed, rowMeta, tileElements);
+        SpmmFp32RegMac<StructuralDegree, TileN>(
+            reinterpret_cast<__ubuf__ float *>(accumulator.GetPhyAddr()),
+            reinterpret_cast<__ubuf__ float *>(window.GetPhyAddr()),
+            reinterpret_cast<__ubuf__ float *>(packed.GetPhyAddr()),
+            reinterpret_cast<__ubuf__ int32_t *>(rowMeta.GetPhyAddr()),
+            static_cast<uint16_t>(batch.row_count),
+            static_cast<uint16_t>(tileElements));
         // Keep the next task's metadata DMA behind this VF's TBuf reads.
         SetFlag<HardEvent::V_MTE2>(metadataVectorToMte2_);
         WaitFlag<HardEvent::V_MTE2>(metadataVectorToMte2_);
