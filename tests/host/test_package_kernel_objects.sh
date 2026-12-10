@@ -22,6 +22,7 @@ mkdir -p "${PKG}/lib64/cube_spmm_1d_kernels" "${PKG}/include" "$(dirname "${INST
 cp "${ROOT}/scripts/package/install.sh" "${INSTALL}"
 printf 'library\n' > "${PKG}/lib64/libops_sparse.so"
 printf 'header\n' > "${PKG}/include/cann_ops_sparse.h"
+printf 'header\n' > "${PKG}/include/cann_ops_sparseLt.h"
 printf 'kernel\n' > "${PKG}/lib64/cube_spmm_1d_kernels/owned.o"
 
 install_package() {
@@ -31,6 +32,26 @@ install_package() {
 uninstall_package() {
   bash "${INSTALL}" --uninstall --quiet --install-path="${TARGET}" >/dev/null
 }
+
+# Validate the required install payload before touching an older installation.
+for required in lib64/libops_sparse.so include/cann_ops_sparse.h include/cann_ops_sparseLt.h; do
+  (
+    pkg_copy="${TEST_DIR}/incomplete-${required##*/}"
+    cp -R "${PKG}" "${pkg_copy}"
+    rm "${pkg_copy}/${required}"
+    printf 'optional library\n' > "${pkg_copy}/lib64/libops_sparseLt.so"
+    INSTALL="${pkg_copy}/share/info/ops_sparse/install.sh"
+    TARGET="${pkg_copy}-target"
+    mkdir -p "${TARGET}/cann/lib64"
+    printf 'old library\n' > "${TARGET}/cann/lib64/libops_sparse.so"
+    if install_package; then
+      echo "Install succeeded without ${required}" >&2
+      exit 1
+    fi
+    grep -Fxq 'old library' "${TARGET}/cann/lib64/libops_sparse.so"
+    [ ! -e "${TARGET}/cann/lib64/libops_sparseLt.so" ]
+  )
+done
 
 check_payload_directory_conflict() (
   local relative="$1" kind="$2" collision external

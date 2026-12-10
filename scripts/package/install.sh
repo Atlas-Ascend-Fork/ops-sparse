@@ -355,10 +355,13 @@ do_install() {
   local src_include="${RUN_PKG_ROOT}/include"
   local src_info="${RUN_PKG_ROOT}/share/info/${OPP_PLATFORM_DIR}"
 
-  if [ ! -d "${src_lib64}" ] || [ ! -d "${src_include}" ]; then
-    logandprint "[ERROR]: ERR_NO:${FILE_NOT_EXIST}; Run package is incomplete."
-    exit 1
-  fi
+  local required_file
+  for required_file in "${src_lib64}/libops_sparse.so" "${src_include}/cann_ops_sparse.h" "${src_include}/cann_ops_sparseLt.h"; do
+    if [ ! -f "${required_file}" ]; then
+      logandprint "[ERROR]: ERR_NO:${FILE_NOT_EXIST}; Run package is missing ${required_file}."
+      return 1
+    fi
+  done
 
   if [ "${IS_QUIET}" != "y" ]; then
     logandprint "[INFO]: Installing ops_sparse to ${target_dir}"
@@ -406,7 +409,7 @@ do_install() {
     return 1
   fi
 
-  # 复制 .so 文件，若未找到则报错
+  # 复制已验证的主库以及可选的动态库
   so_count=0
   for f in "${src_lib64}"/*.so; do
     if [ -f "$f" ]; then
@@ -414,11 +417,6 @@ do_install() {
       so_count=$((so_count + 1))
     fi
   done
-  if [ ${so_count} -eq 0 ]; then
-    restore_permissions
-    logandprint "[ERROR]: No .so files found in run package (expected in ${src_lib64})."
-    exit 1
-  fi
 
   # 复制头文件
   for f in "${src_include}"/*.h; do
