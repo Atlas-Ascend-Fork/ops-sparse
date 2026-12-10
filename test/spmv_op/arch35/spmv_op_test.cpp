@@ -14,6 +14,7 @@
 #include "../../../sparse/spmv_op/spmv_op_tiling_data.h"
 #include "../spmv_op_tests.h"
 #include "spmv_op_preprocess_tests.h"
+#include "spmv_op_exceptional_tests.h"
 
 // SIMT device-mode scalar addresses must remain naturally aligned in tiling.
 static_assert(offsetof(SpmvOpTilingData, alphaPtr) % alignof(uint64_t) == 0);

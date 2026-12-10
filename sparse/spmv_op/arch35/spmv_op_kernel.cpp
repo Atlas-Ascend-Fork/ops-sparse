@@ -156,6 +156,21 @@ __aicore__ __simt_callee__ inline void PriestDotProduct(
     outLo = dotLo;
 }
 
+template <typename RowT>
+__aicore__ __simt_callee__ inline float SpmvOpFp32ExceptionalDot(
+    __gm__ const int32_t *colInd, __gm__ const float *values,
+    __gm__ const float *xVec, RowT rowStart, RowT rowEnd, int32_t indexBase)
+{
+    float sum = 0.0f;
+    for (RowT p = rowStart; p < rowEnd; ++p) {
+        const int32_t col = colInd[p] - indexBase;
+        // Round the product before adding: fusion would change Inf propagation.
+        const volatile float product = values[p] * xVec[col];
+        sum = sum + product;
+    }
+    return sum;
+}
+
 // SIMT VF 计算函数：Z = alpha * A * X + beta * Y，含 Priest 双重补偿求和。
 //
 // 模板参数：
@@ -196,6 +211,15 @@ SpmvOpSimtCompute(
         float dotHi = 0.0f, dotMd = 0.0f, dotLo = 0.0f;
         PriestDotProduct(rowOffsets, colInd, values, xVec, rStart, rEnd, indexBase,
                          dotHi, dotMd, dotLo);
+        if constexpr (std::is_same_v<ValT, float>) {
+            if (!SpmvOpSimtFinite(dotHi) || !SpmvOpSimtFinite(dotMd) || !SpmvOpSimtFinite(dotLo)) {
+                // Error-free transforms require finite intermediates. Keep the
+                // finite hot loop unchanged; replay exceptional rows in CSR order.
+                dotHi = SpmvOpFp32ExceptionalDot(colInd, values, xVec, rStart, rEnd, indexBase);
+                dotMd = 0.0f;
+                dotLo = 0.0f;
+            }
+        }
         const float yVal = (beta == 0.0f) ? 0.0f : static_cast<float>(yVec[outRow]);
 
         // 最终合并: z = alpha * (dotHi + dotMd + dotLo) + beta * yVal
