@@ -238,7 +238,6 @@ set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/sparse/cgtsv2/arch35/cgtsv2_kern
 set_property(SOURCE
     ${CMAKE_CURRENT_SOURCE_DIR}/sparse/spsv/arch35/op_kernel/spsv_kernel.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/sparse/spsv/arch35/op_kernel/spsv_complex_dyadic_recovery.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/sparse/spsv/arch35/op_kernel/spsv_complex_rational_recovery.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/sparse/spsv/arch35/op_kernel/spsv_float_prefix_certificate.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/sparse/spsv/arch35/op_kernel/spsv_complex_wide_primary.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/sparse/spsv/arch35/op_kernel/spsv_real_scaled_primary.cpp

@@ -57,10 +57,6 @@ void spsv_solve_kernel_do(GM_ADDR rowPtr, GM_ADDR colInd, GM_ADDR values, GM_ADD
 void spsv_complex_dyadic_recovery_kernel_do(GM_ADDR rowPtr, GM_ADDR colInd, GM_ADDR values, GM_ADDR vecX, GM_ADDR vecY,
                                             GM_ADDR workspace, const SpsvTilingData& tiling, void* stream);
 
-void spsv_complex_rational_recovery_kernel_do(GM_ADDR rowPtr, GM_ADDR colInd, GM_ADDR values, GM_ADDR vecX,
-                                              GM_ADDR vecY, GM_ADDR workspace, const SpsvTilingData& tiling,
-                                              void* stream);
-
 void spsv_update_values_kernel_do(GM_ADDR newValues, GM_ADDR workspace, uint32_t numBlocks,
                                   const SpsvTilingData& tiling, void* stream);
 

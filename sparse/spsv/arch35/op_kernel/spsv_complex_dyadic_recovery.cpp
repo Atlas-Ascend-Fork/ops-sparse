@@ -92,7 +92,7 @@ __simt_vf__ __aicore__ __launch_bounds__(32) inline void SpsvComplexDyadicRecove
     bool remaining = SpsvComplexDyadicRetry(rowPtr, colInd, values, rhs, diagPtr, alpha, m,
                                                           forward, nonUnit, vecY, yWide, rowPrep, digits);
     // The classifier and dyadic arena consume the original risk vector.
-    // Publish an explicit continuation token for the next same-stream kernel;
+    // Publish an explicit continuation token for the following CRT call;
     // no dyadic exponent or validity word is interpreted as a certificate.
     *scratch.continuation = remaining ? 1 : 0;
     asc_threadfence();
@@ -106,7 +106,7 @@ extern "C" __schedmode__(1) __global__ __aicore__
                                              GM_ADDR yWide, GM_ADDR diagPtr, GM_ADDR workspace, int64_t m,
                                              int32_t forward, int32_t nonUnit, float alphaReal, float alphaImag,
                                              uint64_t alphaDevicePtr, uint32_t riskBlocks, int32_t fusedPrimary,
-                                             int64_t levelPtrOffset, int64_t levelRowOffset, int32_t fusedRational)
+                                             int64_t levelPtrOffset, int64_t levelRowOffset)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIV_1_0);
     if (SpsvComplexPrimaryCompleted(workspace, m)) {
@@ -136,13 +136,13 @@ extern "C" __schedmode__(1) __global__ __aicore__
                                            (__gm__ const SpsvComplex64*)vecX, (__gm__ SpsvComplex64*)vecY,
                                            (__gm__ float*)yWide, (__gm__ const int32_t*)diagPtr, alpha, m,
                                            forward != 0, nonUnit != 0, static_cast<int32_t>(scanRiskBlocks));
-    if (fusedRational != 0) {
-        asc_vf_call<SpsvComplexRationalRecoveryBody>(
-            dim3{32, 1, 1}, (__gm__ const int32_t*)rowPtr, (__gm__ const int32_t*)colInd,
-            (__gm__ const SpsvComplex64*)values, (__gm__ const SpsvComplex64*)vecX, (__gm__ SpsvComplex64*)vecY,
-            (__gm__ float*)yWide, (__gm__ const int32_t*)diagPtr, alpha, m, forward != 0, nonUnit != 0,
-            static_cast<int32_t>(scanRiskBlocks));
-    }
+    // The dyadic pass fences its continuation token; CRT refreshes the arena
+    // before consuming it, including for tiny matrices with cached schedules.
+    asc_vf_call<SpsvComplexRationalRecoveryBody>(
+        dim3{32, 1, 1}, (__gm__ const int32_t*)rowPtr, (__gm__ const int32_t*)colInd,
+        (__gm__ const SpsvComplex64*)values, (__gm__ const SpsvComplex64*)vecX, (__gm__ SpsvComplex64*)vecY,
+        (__gm__ float*)yWide, (__gm__ const int32_t*)diagPtr, alpha, m, forward != 0, nonUnit != 0,
+        static_cast<int32_t>(scanRiskBlocks));
 }
 
 void spsv_complex_wide_primary_do(GM_ADDR, GM_ADDR, GM_ADDR, GM_ADDR, GM_ADDR, GM_ADDR, const SpsvTilingData&,
@@ -166,10 +166,6 @@ void spsv_complex_dyadic_recovery_kernel_do(GM_ADDR rowPtr, GM_ADDR colInd, GM_A
     if (wideLevels && tiling.numBlocks > 0U && tiling.numBlocks < recoveryBlocks) {
         recoveryBlocks = tiling.numBlocks;
     }
-    // Ordinary matrices share one recovery launch. Tiny known schedules keep
-    // the separately compiled CRT entry; pending analysis must retain an exact
-    // continuation in the current launch until its actual schedule is known.
-    bool fuseRational = tiling.m >= 128 || tiling.numLevels == 0;
     uint32_t riskBlocks = tiling.numBlocks > recoveryBlocks ? tiling.numBlocks : recoveryBlocks;
     bool widePrimary =
         tiling.m >= 1024 && (tiling.nnz / tiling.m >= 13 ||
@@ -182,10 +178,5 @@ void spsv_complex_dyadic_recovery_kernel_do(GM_ADDR rowPtr, GM_ADDR colInd, GM_A
         rowPtr, colInd, values, vecX, vecY, workspace + tiling.yWideOffset, workspace + tiling.diagPtrOffset, workspace,
         tiling.m, static_cast<int32_t>((tiling.fillMode == 0) == (tiling.opA == 0)),
         static_cast<int32_t>(tiling.diagType == 0), tiling.alpha, tiling.alphaImag, tiling.alphaDevicePtr, riskBlocks,
-        static_cast<int32_t>(!widePrimary), tiling.levelPtrOffset, tiling.levelRowOffset,
-        static_cast<int32_t>(fuseRational));
-    if (!fuseRational) {
-        spsv_complex_rational_recovery_kernel_do(rowPtr, colInd, values, vecX, vecY, workspace, tiling,
-                                                 stream);
-    }
+        static_cast<int32_t>(!widePrimary), tiling.levelPtrOffset, tiling.levelRowOffset);
 }
