@@ -149,6 +149,11 @@
 | [aclsparseXcscsort_bufferSizeExt](#aclsparsexcscsort_buffersizeext) | 获取CSC排序缓冲区大小 |
 | [aclsparseXcscsort](#aclsparsexcscsort) | CSC格式按列稳定排序 |
 | [aclsparseXcoo2csr](../../sparse/coo2csr/README.md#aclsparsexcoo2csr) | 将 COO 行索引转换为 CSR 行指针 |
+| [aclsparseSpGEAM_createDescr](../../sparse/spgeam/README.md) | 创建 Ascend 950 CSR 稀疏加法的三阶段描述符 |
+| [aclsparseSpGEAM_destroyDescr](../../sparse/spgeam/README.md) | 销毁 SpGEAM 描述符 |
+| [aclsparseSpGEAM_bufferSize](../../sparse/spgeam/README.md) | 查询 SpGEAM 工作区字节数 |
+| [aclsparseSpGEAM_nnz](../../sparse/spgeam/README.md) | 写入 C 的 CSR 行偏移并更新 nnz |
+| [aclsparseSpGEAM](../../sparse/spgeam/README.md) | 归并排序列索引并计算带权稀疏和 |
 | [aclsparseSpGEMMCreateDescr](../../sparse/spgemm/README.md) | 创建跨阶段复用的 SpGEMM 描述符 |
 | [aclsparseSpGEMMWorkEstimation](../../sparse/spgemm/README.md#aclsparsespgemmworkestimation) | 查询/执行 SpGEMM 工作量统计（逐行及总中间乘积数） |
 | [aclsparseSpGEMMGetNumProducts](../../sparse/spgemm/README.md#aclsparsespgemmgetnumproducts) | 查询 WorkEstimation 得到的中间乘积总数 |

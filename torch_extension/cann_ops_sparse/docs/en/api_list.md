@@ -18,6 +18,7 @@ invocation.
 | `Tensor.to_dense` | `aten::_to_dense` | `SparseCsrPrivateUse1` / `SparsePrivateUse1` | sparse2dense | [sparse2dense.md](sparse2dense.md) |
 | `Tensor.to_sparse` / `Tensor.to_sparse_csr` / `Tensor.to_sparse_csc` / `Tensor.to_sparse_bsr` | `aten::_to_sparse` / `aten::_to_sparse.sparse_dim` / `aten::_to_sparse_csr` / `aten::_to_sparse_csc` / `aten::_to_sparse_bsr` | `PrivateUse1` | densetosparse | - |
 | `torch.mv` | `aten::mv` | `SparseCsrPrivateUse1` | spmv | [spmv.md](spmv.md) |
+| `torch.add` / `Tensor.add_` | `aten::add.Tensor` / `aten::add.out` / `aten::add_.Tensor` | `SparseCsrPrivateUse1` | spgeam | [spgeam.md](spgeam.md) |
 
 The repository currently provides both the SpMM and SpGEMM execution capabilities, and the common routing selects one of them according to the input layout.
 The out overload of SpGEMM is not yet implemented, and a call reports an explicit error.

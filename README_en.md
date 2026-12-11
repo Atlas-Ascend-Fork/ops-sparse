@@ -51,6 +51,7 @@ Legend: `√` supported, `×` not currently supported. Columns are displayed by 
 | [CubeSpMM 1D](sparse/cube_spmm_1d/README_en.md) | `aclsparseCubeSpmm1dExecute` | √ | × |
 | [SDDMM](sparse/sddmm/README_en.md) | `aclsparseSDDMM` | √ | √ |
 | [SpGEMM](sparse/spgemm/README_en.md) | `aclsparseSpGEMM` | √ | √ |
+| [SpGEAM](sparse/spgeam/README_en.md) | `aclsparseSpGEAM` | × | √ |
 | [SpSM](sparse/spsm/README_en.md) | `aclsparseSpSM` | √ | √ |
 | [SpSV](sparse/spsv/README_en.md) | `aclsparseSpSV_solve` | √ | √ |
 | [SpVV](sparse/spvv/README_en.md) | `aclsparseSpvv` | √ | × |

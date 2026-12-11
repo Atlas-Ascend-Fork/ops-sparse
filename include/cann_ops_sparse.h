@@ -42,6 +42,7 @@ struct aclsparseDnMatDescr;
 struct aclsparseCubeSpmmMatDescr;
 struct aclsparseSpVecDescr;
 struct aclsparseSpSMDescr;
+struct aclsparseSpGEAMDescr;
 struct aclsparseSpGEMMDescr;
 
 typedef struct aclsparseContext* aclsparseHandle_t;
@@ -51,6 +52,7 @@ typedef struct aclsparseDnMatDescr* aclsparseDnMatDescr_t;
 typedef struct aclsparseCubeSpmmMatDescr* aclsparseCubeSpmmMatDescr_t;
 typedef struct aclsparseSpVecDescr* aclsparseSpVecDescr_t;
 typedef struct aclsparseSpSMDescr* aclsparseSpSMDescr_t;
+typedef struct aclsparseSpGEAMDescr* aclsparseSpGEAMDescr_t;
 typedef struct aclsparseSpGEMMDescr* aclsparseSpGEMMDescr_t;
 
 typedef struct aclsparseSpMatDescr const* aclsparseConstSpMatDescr_t;
@@ -107,6 +109,11 @@ typedef enum aclsparseSpMMAlg_t {
     ACL_SPARSE_SPMM_CSR_ALG3 = 4,
     // ACL_SPARSE_SPMM_COO_ALG1,  // Reserved: COO support (V2).
 } aclsparseSpMMAlg_t;
+
+typedef enum aclsparseSpGEAMAlg_t {
+    ACL_SPARSE_SPGEAM_ALG_DEFAULT = 0,
+    ACL_SPARSE_SPGEAM_ALG1 = 1
+} aclsparseSpGEAMAlg_t;
 
 // Algorithm selection for the multi-stage sparse matrix-matrix product.
 // DEFAULT and ALG1 use the deterministic full-product workspace path. ALG2
@@ -3111,6 +3118,31 @@ aclsparseStatus_t aclsparseIcsr2gebsr(aclsparseHandle_t handle, aclsparseDirecti
                                       const int* csrColIndA, const aclsparseMatDescr_t descrC, int* bsrValC,
                                       int* bsrRowPtrC, int* bsrColIndC, int rowBlockDim, int colBlockDim,
                                       void* pBuffer);
+
+/** @brief Reusable three-stage CSR addition descriptor (Ascend 950). */
+aclsparseStatus_t aclsparseSpGEAM_createDescr(aclsparseSpGEAMDescr_t* descr);
+aclsparseStatus_t aclsparseSpGEAM_destroyDescr(aclsparseSpGEAMDescr_t descr);
+
+/** @brief Query external device workspace bytes. Pass host alpha and beta. */
+aclsparseStatus_t aclsparseSpGEAM_bufferSize(
+    aclsparseHandle_t handle, aclsparseOperation_t opA, aclsparseOperation_t opB,
+    const void* alpha, aclsparseConstSpMatDescr_t matA, const void* beta, aclsparseConstSpMatDescr_t matB,
+    aclsparseSpMatDescr_t matC, aclDataType computeType, aclsparseSpGEAMAlg_t alg,
+    aclsparseSpGEAMDescr_t spgeamDescr, size_t* bufferSize);
+
+/** @brief Write C row offsets and publish nnz to the C descriptor on return. */
+aclsparseStatus_t aclsparseSpGEAM_nnz(
+    aclsparseHandle_t handle, aclsparseOperation_t opA, aclsparseOperation_t opB,
+    const void* alpha, aclsparseConstSpMatDescr_t matA, const void* beta, aclsparseConstSpMatDescr_t matB,
+    aclsparseSpMatDescr_t matC, aclDataType computeType, aclsparseSpGEAMAlg_t alg,
+    aclsparseSpGEAMDescr_t spgeamDescr, void* externalBuffer);
+
+/** @brief Enqueue sorted C columns and values using the preceding nnz result. */
+aclsparseStatus_t aclsparseSpGEAM(
+    aclsparseHandle_t handle, aclsparseOperation_t opA, aclsparseOperation_t opB,
+    const void* alpha, aclsparseConstSpMatDescr_t matA, const void* beta, aclsparseConstSpMatDescr_t matB,
+    aclsparseSpMatDescr_t matC, aclDataType computeType, aclsparseSpGEAMAlg_t alg,
+    aclsparseSpGEAMDescr_t spgeamDescr, void* externalBuffer);
 
 /**
  * @brief Create/destroy a reusable descriptor for multi-stage CSR SpGEMM.

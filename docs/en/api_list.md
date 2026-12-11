@@ -149,6 +149,11 @@ For the platform-level operator coverage table, see [README · Operator Support]
 | [aclsparseXcscsort_bufferSizeExt](#aclsparsexcscsort_buffersizeext) | Gets the CSC sorting buffer size |
 | [aclsparseXcscsort](#aclsparsexcscsort) | Stable sorting by column in CSC format |
 | [aclsparseXcoo2csr](../../sparse/coo2csr/README_en.md#aclsparsexcoo2csr) | Converts COO row indices to CSR row pointers |
+| [aclsparseSpGEAM_createDescr](../../sparse/spgeam/README_en.md) | Creates a three-stage descriptor for Ascend 950 CSR sparse matrix addition |
+| [aclsparseSpGEAM_destroyDescr](../../sparse/spgeam/README_en.md) | Destroys an SpGEAM descriptor |
+| [aclsparseSpGEAM_bufferSize](../../sparse/spgeam/README_en.md) | Queries the SpGEAM workspace size in bytes |
+| [aclsparseSpGEAM_nnz](../../sparse/spgeam/README_en.md) | Writes the CSR row offsets of C and updates nnz |
+| [aclsparseSpGEAM](../../sparse/spgeam/README_en.md) | Merges sorted column indices and computes the weighted sparse sum |
 | [aclsparseSpGEMMCreateDescr](../../sparse/spgemm/README_en.md) | Creates an SpGEMM descriptor that is reused across stages |
 | [aclsparseSpGEMMWorkEstimation](../../sparse/spgemm/README_en.md#aclsparsespgemmworkestimation) | Queries or performs SpGEMM work estimation (per-row and total intermediate product counts) |
 | [aclsparseSpGEMMGetNumProducts](../../sparse/spgemm/README_en.md#aclsparsespgemmgetnumproducts) | Queries the total number of intermediate products obtained by WorkEstimation |

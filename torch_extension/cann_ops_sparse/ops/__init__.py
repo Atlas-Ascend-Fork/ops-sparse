@@ -20,6 +20,7 @@ from .matmul.registration import register_aten
 TORCH_NPU_SPARSE_FACADE_APIS = {}
 MATMUL_REGISTRY = MatmulRegistry()
 _has_matmul_capabilities = False
+_spgeam_module = None
 
 
 def _collect_facade_apis(operator_module):
@@ -48,6 +49,8 @@ for _category in sorted(os.listdir(os.path.dirname(__file__))):
             continue
         _operator_module = importlib.import_module("{}.{}.{}".format(__name__, _category, _op_name))
         _collect_facade_apis(_operator_module)
+        if hasattr(_operator_module, "register_aten_spgeam"):
+            _spgeam_module = _operator_module
         for _capability in getattr(_operator_module, "MATMUL_CAPABILITIES", ()):
             MATMUL_REGISTRY.register(_capability)
             _has_matmul_capabilities = True
@@ -57,7 +60,14 @@ if _has_matmul_capabilities:
         if _name in TORCH_NPU_SPARSE_FACADE_APIS:
             raise RuntimeError("matrix fa\u00e7ade APIs must be declared by the shared framework")
         TORCH_NPU_SPARSE_FACADE_APIS[_name] = _function
-    _MATMUL_LIBRARY = register_aten(MATMUL_REGISTRY)
+    _MATMUL_LIBRARY = register_aten(
+        MATMUL_REGISTRY,
+        csr_add_out=getattr(_spgeam_module, "spgeam_add_out", None) if _spgeam_module is not None else None,
+        csr_add_inplace=getattr(_spgeam_module, "spgeam_add_inplace", None) if _spgeam_module is not None else None,
+    )
+
+if _spgeam_module is not None:
+    _spgeam_module.register_aten_spgeam()
 
 try:
     del _category, _category_path, _op_name, _op_path, _operator_module

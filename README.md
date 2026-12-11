@@ -51,6 +51,7 @@ git clone -b ${tag_version} https://gitcode.com/cann/ops-sparse.git
 | [CubeSpMM 1D](sparse/cube_spmm_1d/README.md) | `aclsparseCubeSpmm1dExecute` | √ | × |
 | [SDDMM](sparse/sddmm/README.md) | `aclsparseSDDMM` | √ | √ |
 | [SpGEMM](sparse/spgemm/README.md) | `aclsparseSpGEMM` | √ | √ |
+| [SpGEAM](sparse/spgeam/README.md) | `aclsparseSpGEAM` | × | √ |
 | [SpSM](sparse/spsm/README.md) | `aclsparseSpSM` | √ | √ |
 | [SpSV](sparse/spsv/README.md) | `aclsparseSpSV_solve` | √ | √ |
 | [SpVV](sparse/spvv/README.md) | `aclsparseSpvv` | √ | × |
