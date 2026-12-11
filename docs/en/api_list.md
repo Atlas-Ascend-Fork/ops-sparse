@@ -181,6 +181,8 @@ For the platform-level operator coverage table, see [README · Operator Support]
 | [aclsparseSgpsvInterleavedBatch_bufferSizeExt](../../sparse/gpsv_interleaved_batch/README_en.md#aclsparsesgpsvinterleavedbatch_buffersizeext) | Queries the workspace size required by aclsparseSgpsvInterleavedBatch |
 | [aclsparseScsrgeam2](../../sparse/csrgeam2/README_en.md#aclsparsescsrgeam2) | Weighted sum of two sparse matrices C=alpha*A+beta*B (CSR, FP32) |
 | [aclsparseScsrgeam2_bufferSizeExt](../../sparse/csrgeam2/README_en.md#aclsparsescsrgeam2_buffersizeext) | Queries the workspace size required by aclsparseScsrgeam2 |
+| [aclsparseCcsrgeam2](../../sparse/csrgeam2/README_en.md#aclsparseccsrgeam2) | Weighted sum of two sparse matrices C=alpha*A+beta*B (CSR, complex64) |
+| [aclsparseCcsrgeam2_bufferSizeExt](../../sparse/csrgeam2/README_en.md#aclsparseccsrgeam2_buffersizeext) | Queries the workspace size required by aclsparseCcsrgeam2 |
 | [aclsparseXcsrgeam2Nnz](../../sparse/csrgeam2/README_en.md#aclsparsexcsrgeam2nnz) | Computes the output nnz of csrgeam2 and writes it back to csrRowPtrC/nnzTotal |
 | [aclsparseScsr2gebsr](../../sparse/csr2gebsr/README_en.md#aclsparsescsr2gebsr) | Converts CSR to GEBSR (FP32) |
 | [aclsparseScsr2gebsr_bufferSize](../../sparse/csr2gebsr/README_en.md#aclsparsescsr2gebsr_buffersize) | Queries the workspace size required by aclsparseScsr2gebsr |

@@ -10,3 +10,7 @@
 
 # aclsparseScsrgeam2 GTest tests
 ops_sparse_add_gtest_tests(csrgeam2 ${OPS_SPARSE} WARN_ON_MISSING_SRC EIGEN)
+
+if(TARGET csrgeam2_test AND "arch35" IN_LIST SOC_ARCH_DIRS)
+    target_sources(csrgeam2_test PRIVATE arch35/ccsrgeam2_test.cpp arch35/ccsrgeam2_short_row_test.cpp)
+endif()

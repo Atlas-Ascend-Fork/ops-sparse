@@ -181,6 +181,8 @@
 | [aclsparseSgpsvInterleavedBatch_bufferSizeExt](../../sparse/gpsv_interleaved_batch/README.md#aclsparsesgpsvinterleavedbatch_buffersizeext) | 查询 aclsparseSgpsvInterleavedBatch 所需工作区大小 |
 | [aclsparseScsrgeam2](../../sparse/csrgeam2/README.md#aclsparsescsrgeam2) | 两稀疏矩阵加权求和 C=alpha*A+beta*B（CSR，FP32） |
 | [aclsparseScsrgeam2_bufferSizeExt](../../sparse/csrgeam2/README.md#aclsparsescsrgeam2_buffersizeext) | 查询 aclsparseScsrgeam2 所需工作区大小 |
+| [aclsparseCcsrgeam2](../../sparse/csrgeam2/README.md#aclsparseccsrgeam2) | 两稀疏矩阵加权求和 C=alpha*A+beta*B（CSR，complex64） |
+| [aclsparseCcsrgeam2_bufferSizeExt](../../sparse/csrgeam2/README.md#aclsparseccsrgeam2_buffersizeext) | 查询 aclsparseCcsrgeam2 所需工作区大小 |
 | [aclsparseXcsrgeam2Nnz](../../sparse/csrgeam2/README.md#aclsparsexcsrgeam2nnz) | 计算 csrgeam2 输出 nnz 并写回 csrRowPtrC/nnzTotal |
 | [aclsparseScsr2gebsr](../../sparse/csr2gebsr/README.md#aclsparsescsr2gebsr) | CSR 转 GEBSR（FP32） |
 | [aclsparseScsr2gebsr_bufferSize](../../sparse/csr2gebsr/README.md#aclsparsescsr2gebsr_buffersize) | 查询 aclsparseScsr2gebsr 所需工作区大小 |

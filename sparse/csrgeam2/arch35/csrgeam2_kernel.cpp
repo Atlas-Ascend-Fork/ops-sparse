@@ -12,293 +12,277 @@
 
 /*!
  * \file csrgeam2_kernel.cpp
- * \brief csrgeam2 kernel 实现（SIMT，仅 arch35 可用）。
- *
- * 三层结构（参考 nnz_kernel.cpp 的 class-based 混合编程模式）：
- *   Layer 1: __simt_vf__ 计算函数（线程级并行，grid-stride loop）
- *   Layer 2: __global__ 调度器（读 tiling → asc_vf_call 分发）
- *   Layer 3: _kernel_do 启动器（<<<>>> 语法）
- *
- * 三个 kernel：
- *   Kernel 1 (Nnz):        逐行双指针归并计数 → nnzPerRow
- *   Kernel 2 (Compute):    逐行双指针归并计算 → csrColIndC + csrValC
- *   Kernel 3 (Prefix Sum): device 侧 exclusive prefix sum → rowPtrC + nnzC
+ * \brief csrgeam2 核心共享与 FP32 kernel 实现（Nnz / FP32 Compute / PrefixSum / Fill，仅 arch35 可用）。
  */
 
-#include <cstdint>
-#include "kernel_operator.h"
-#include "simt_api/asc_simt.h"
-#include "csrgeam2_kernel.h"
-
-// ===========================================================================
-// Common helpers (shared across Kernel 1 / Kernel 2)
-// ===========================================================================
-
-// Row iterator: holds the current row index and 0-based A/B bound offsets.
-// Populated by Csrgeam2LoadRow() to avoid duplicating row-bound reads across
-// the Nnz and Compute VF functions.
-struct Csrgeam2RowIter {
-    int32_t r;    // actual row index (rowStart + row)
-    int32_t pA;   // A row start (0-based)
-    int32_t qA;   // A row end   (0-based)
-    int32_t pB;   // B row start (0-based)
-    int32_t qB;   // B row end   (0-based)
-};
-
-// Fetch A/B row bounds for a given (rowStart + row) and convert to 0-based.
-// Marked __simt_callee__ so it can be called from __simt_vf__ functions.
-__simt_callee__ __aicore__ inline Csrgeam2RowIter Csrgeam2LoadRow(
-    __gm__ const int32_t *rowPtrA,
-    __gm__ const int32_t *rowPtrB,
-    int32_t rowStart, int32_t row,
-    int32_t baseA, int32_t baseB)
-{
-    Csrgeam2RowIter it;
-    it.r = rowStart + row;
-    it.pA = rowPtrA[it.r] - baseA;
-    it.qA = rowPtrA[it.r + 1] - baseA;
-    it.pB = rowPtrB[it.r] - baseB;
-    it.qB = rowPtrB[it.r + 1] - baseB;
-    return it;
-}
-
-// Common dispatcher base: encapsulates block-id-to-row-range mapping and
-// SIMT thread-count computation, shared by NnzDispatcher and ComputeDispatcher.
-struct Csrgeam2DispatcherBase {
-    int32_t m_{0};
-    uint32_t rowsPerBlock_{0};
-
-    // Compute the [rowStart, rowEnd) range for this core and the aligned
-    // SIMT thread count.  Called inside Process() of each derived dispatcher.
-    __aicore__ inline void ComputeRowRangeAndThreads(
-        int32_t &rowStart, int32_t &rowEnd, uint32_t &simtThreadNum)
-    {
-        int32_t outerId = static_cast<int32_t>(AscendC::GetBlockIdx());
-        rowStart = outerId * static_cast<int32_t>(rowsPerBlock_);
-        rowEnd = rowStart + static_cast<int32_t>(rowsPerBlock_);
-        if (rowEnd > m_) {
-            rowEnd = m_;
-        }
-        int32_t coreRangeLen = rowEnd - rowStart;
-
-        // SIMT thread count: clamp to core range, round up to warp multiple
-        simtThreadNum = kCsrgeam2MaxThreadsPerBlock;
-        if (static_cast<uint32_t>(coreRangeLen) < simtThreadNum) {
-            simtThreadNum = static_cast<uint32_t>(coreRangeLen);
-        }
-        // Defensive: ComputeBlockSplits guarantees useBlocks <= ceil(m/maxThreadsPerBlock),
-        // so the last core's range is >= 1 row. Guard retained for safety (#26).
-        if (simtThreadNum == 0) {
-            simtThreadNum = 1;
-        }
-        simtThreadNum = (simtThreadNum + kCsrgeam2WarpSize - 1u) & ~(kCsrgeam2WarpSize - 1u);
-    }
-};
+#include "ccsrgeam2_kernel_common.h"
 
 // ===========================================================================
 // Kernel 1: Nnz 计数
 // ===========================================================================
 
-// SIMT VF 计算函数 - 逐行双指针归并计数 A∪B 的非零元个数
-//
-// 参数说明：
-//   rowStart, rowEnd: 本 core 负责的行范围（由 dispatcher 根据 GetBlockIdx() 计算）
-//   threadsPerCore:   本 core 的 SIMT 线程数（用于 grid-stride 步长）
-//
-__simt_vf__ __aicore__ __launch_bounds__(kCsrgeam2MaxThreadsPerBlock) inline void
+__simt_vf__ __aicore__ __launch_bounds__(kCsrgeam2WideThreadsPerBlock) inline void
 Csrgeam2NnzSimtCompute(
-    __gm__ const int32_t *rowPtrA,
-    __gm__ const int32_t *colIndA,
-    __gm__ const int32_t *rowPtrB,
-    __gm__ const int32_t *colIndB,
-    __gm__ int32_t *nnzPerRow,
-    int32_t baseA, int32_t baseB,
-    int32_t rowStart, int32_t rowEnd,
-    int32_t threadsPerCore)
+    __gm__ const int32_t *rowPtrA, __gm__ const int32_t *colIndA,
+    __gm__ const int32_t *rowPtrB, __gm__ const int32_t *colIndB, __gm__ int32_t *localPrefix,
+    int32_t baseA, int32_t baseB, uint32_t rows, uint32_t span, uint32_t block, uint32_t threads, uint32_t cooperative)
 {
-    const int32_t rangeLen = rowEnd - rowStart;
-
-    for (int32_t row = static_cast<int32_t>(threadIdx.x);
-         row < rangeLen;
-         row += threadsPerCore) {
-        Csrgeam2RowIter it = Csrgeam2LoadRow(rowPtrA, rowPtrB, rowStart, row, baseA, baseB);
-
-        int32_t count = 0;
-        // 双指针有序归并
-        while (it.pA < it.qA && it.pB < it.qB) {
-            int32_t colA0 = colIndA[it.pA] - baseA;
-            int32_t colB0 = colIndB[it.pB] - baseB;
-            if (colA0 < colB0) {
-                it.pA++;
-            } else if (colA0 > colB0) {
-                it.pB++;
-            } else {
-                // 列索引相同：A 和 B 都有此位置，归并为 1
-                it.pA++;
-                it.pB++;
+    const uint32_t lane = threadIdx.x % kCsrgeam2WarpSize;
+    const uint32_t segment = block * (threads / kCsrgeam2WarpSize) + threadIdx.x / kCsrgeam2WarpSize;
+    const uint32_t begin = segment * span;
+    const uint32_t end = begin + span < rows ? begin + span : rows;
+    int32_t carry = 0;
+    if (cooperative != 0) {
+        for (uint32_t r = begin; r < end; ++r) {
+            const auto row = Csrgeam2LoadRow(rowPtrA, rowPtrB, 0, static_cast<int32_t>(r), baseA, baseB);
+            int32_t count = Csrgeam2CountPairedRow(row, colIndA, colIndB, baseA, baseB, lane);
+            if (count < 0) {
+                const auto slice = Csrgeam2Partition(row, colIndA, colIndB, baseA, baseB, lane, false);
+                const int32_t partial = Csrgeam2CountRow(slice, colIndA, colIndB, baseA, baseB);
+                const int32_t prefix = Csrgeam2WarpScan(partial, lane);
+                count = asc_shfl(prefix, kCsrgeam2WarpSize - 1);
             }
-            count++;
+            carry += count;
+            if (lane == 0) {
+                localPrefix[r] = carry;
+            }
         }
-        // 残余元素
-        count += (it.qA - it.pA) + (it.qB - it.pB);
-        nnzPerRow[it.r] = count;
+        return;
+    }
+    for (uint32_t tile = begin; tile < end; tile += kCsrgeam2WarpSize) {
+        const uint32_t row = tile + lane;
+        int32_t count = 0;
+        if (row < end) {
+            auto it = Csrgeam2LoadRow(rowPtrA, rowPtrB, 0, static_cast<int32_t>(row), baseA, baseB);
+            count = Csrgeam2CountRow(it, colIndA, colIndB, baseA, baseB);
+        }
+        const int32_t prefix = Csrgeam2WarpScan(count, lane);
+        if (row < end) {
+            localPrefix[row] = carry + prefix;
+        }
+        carry += asc_shfl(prefix, kCsrgeam2WarpSize - 1);
     }
 }
 
-// SIMD 侧封装类：管理 GM 指针 + 调用 asc_vf_call
-class Csrgeam2NnzDispatcher : public Csrgeam2DispatcherBase {
-public:
-    __aicore__ inline void Init(
-        GM_ADDR gmRowPtrA, GM_ADDR gmColIndA,
-        GM_ADDR gmRowPtrB, GM_ADDR gmColIndB,
-        GM_ADDR gmNnzPerRow,
-        const Csrgeam2NnzTilingData *tiling)
-    {
-        rowPtrA_ = (__gm__ const int32_t *)gmRowPtrA;
-        colIndA_ = (__gm__ const int32_t *)gmColIndA;
-        rowPtrB_ = (__gm__ const int32_t *)gmRowPtrB;
-        colIndB_ = (__gm__ const int32_t *)gmColIndB;
-        nnzPerRow_ = (__gm__ int32_t *)gmNnzPerRow;
-        m_ = tiling->m;
-        baseA_ = tiling->baseA;
-        baseB_ = tiling->baseB;
-        rowsPerBlock_ = tiling->rowsPerBlock;
+__simt_vf__ __aicore__ __launch_bounds__(kCsrgeam2WideThreadsPerBlock) inline void Csrgeam2CheckedWarpCount(
+    __gm__ const int32_t *rowA, __gm__ const int32_t *colA, __gm__ const int32_t *rowB,
+    __gm__ const int32_t *colB, __gm__ int32_t *prefix, int32_t m, int32_t n, int32_t nnzA, int32_t nnzB,
+    int32_t baseA, int32_t baseB, uint32_t span, uint32_t block)
+{
+    const uint32_t lane = threadIdx.x % kCsrgeam2WarpSize;
+    const uint32_t warpsPerBlock = kCsrgeam2WideThreadsPerBlock / kCsrgeam2WarpSize;
+    const uint32_t segment = block * warpsPerBlock + threadIdx.x / kCsrgeam2WarpSize;
+    const uint32_t begin = segment * span;
+    const uint32_t end = begin + span < uint32_t(m) ? begin + span : uint32_t(m);
+    if (begin >= end) {
+        return;
     }
-
-    __aicore__ inline void Process()
-    {
-        int32_t rowStart{};
-        int32_t rowEnd{};
-        uint32_t simtThreadNum{};
-        ComputeRowRangeAndThreads(rowStart, rowEnd, simtThreadNum);
-
-        asc_vf_call<Csrgeam2NnzSimtCompute>(
-            dim3{simtThreadNum},
-            rowPtrA_, colIndA_, rowPtrB_, colIndB_, nnzPerRow_,
-            baseA_, baseB_,
-            rowStart, rowEnd,
-            static_cast<int32_t>(simtThreadNum));
+    bool invalid = rowA[0] != baseA || rowB[0] != baseB || int64_t(rowA[m]) - baseA != nnzA ||
+                   int64_t(rowB[m]) - baseB != nnzB;
+    uint32_t carry = 0;
+    for (uint32_t r = begin; r < end && !invalid; ++r) {
+        const int32_t count = Csrgeam2CheckedRowCount(rowA, colA, rowB, colB, r, n, nnzA, nnzB, baseA, baseB, lane);
+        if (count < 0) {
+            invalid = true;
+            break;
+        }
+        carry += count;
+        if (lane == 0) {
+            prefix[r] = int32_t(carry);
+        }
     }
+    if (invalid) {
+        for (uint32_t r = begin + lane; r < end; r += kCsrgeam2WarpSize) {
+            prefix[r] = -1;
+        }
+    }
+}
 
-private:
-    __gm__ const int32_t *rowPtrA_{nullptr};
-    __gm__ const int32_t *colIndA_{nullptr};
-    __gm__ const int32_t *rowPtrB_{nullptr};
-    __gm__ const int32_t *colIndB_{nullptr};
-    __gm__ int32_t *nnzPerRow_{nullptr};
-    int32_t baseA_{0};
-    int32_t baseB_{0};
-};
+__simt_callee__ inline void Csrgeam2ResolveHeavyThreadCounts(
+    uint32_t pending, uint32_t r, uint32_t lane,
+    __gm__ const int32_t *__restrict__ rowA, __gm__ const int32_t *__restrict__ colA,
+    __gm__ const int32_t *__restrict__ rowB, __gm__ const int32_t *__restrict__ colB,
+    int32_t n, int32_t nnzA, int32_t nnzB, int32_t baseA, int32_t baseB, int32_t &count, bool &rowBad)
+{
+    while (pending) {
+        const uint32_t owner = __builtin_ctz(pending);
+        pending &= pending - 1;
+        const uint32_t hr = asc_shfl(r, owner);
+        const int32_t hc = Csrgeam2CheckedRowCount(rowA, colA, rowB, colB, hr, n, nnzA, nnzB, baseA, baseB, lane);
+        if (lane == owner) {
+            if (hc < 0) {
+                rowBad = true;
+            } else {
+                count = hc;
+            }
+        }
+    }
+}
 
-// __global__ 调度器（Kernel 1）
+__simt_callee__ __attribute__((always_inline)) inline uint32_t Csrgeam2CountCheckedLightRow(
+    __gm__ const int32_t *__restrict__ rowA, __gm__ const int32_t *__restrict__ colA,
+    __gm__ const int32_t *__restrict__ rowB, __gm__ const int32_t *__restrict__ colB,
+    uint32_t r, int32_t n, int32_t nnzA, int32_t nnzB, int32_t baseA, int32_t baseB,
+    bool &rowBad, bool &heavy)
+{
+    Csrgeam2CheckedRange a{};
+    Csrgeam2CheckedRange b{};
+    if (!Csrgeam2ReadRange(rowA, r, baseA, nnzA, a) || !Csrgeam2ReadRange(rowB, r, baseB, nnzB, b)) {
+        rowBad = true;
+        return 0u;
+    }
+    const uint32_t la = a.end - a.begin;
+    const uint32_t lb = b.end - b.begin;
+    if (la == 0 && lb == 0) {
+        return 0u;
+    }
+    if (la == 1 && lb == 0) {
+        const int64_t ca = int64_t(colA[a.begin]) - baseA;
+        rowBad = ca < 0 || ca >= n;
+        return 1u;
+    }
+    if (la == 0 && lb == 1) {
+        const int64_t cb = int64_t(colB[b.begin]) - baseB;
+        rowBad = cb < 0 || cb >= n;
+        return 1u;
+    }
+    if (la + lb >= 32) {
+        heavy = true;
+        return 0u;
+    }
+    const uint32_t u = Csrgeam2CheckedUnion({colA, a, baseA, -1}, {colB, b, baseB, -1}, n);
+    if (u == kCsrgeam2InvalidCsr) {
+        rowBad = true;
+        return 0u;
+    }
+    return u;
+}
+
+__simt_vf__ __aicore__ __launch_bounds__(kCsrgeam2MaxThreadsPerBlock) inline void Csrgeam2CheckedThreadCount(
+    __gm__ const int32_t *__restrict__ rowA, __gm__ const int32_t *__restrict__ colA,
+    __gm__ const int32_t *__restrict__ rowB, __gm__ const int32_t *__restrict__ colB,
+    __gm__ int32_t *__restrict__ prefix, int32_t m, int32_t n, int32_t nnzA, int32_t nnzB,
+    int32_t baseA, int32_t baseB, uint32_t span, uint32_t block)
+{
+    const uint32_t lane = threadIdx.x % kCsrgeam2WarpSize;
+    const uint32_t warpsPerBlock = kCsrgeam2MaxThreadsPerBlock / kCsrgeam2WarpSize;
+    const uint32_t segment = block * warpsPerBlock + threadIdx.x / kCsrgeam2WarpSize;
+    const uint32_t begin = segment * span;
+    const uint32_t end = begin + span < uint32_t(m) ? begin + span : uint32_t(m);
+    if (begin >= end) {
+        return;
+    }
+    bool invalid = rowA[0] != baseA || rowB[0] != baseB || int64_t(rowA[m]) - baseA != nnzA ||
+                   int64_t(rowB[m]) - baseB != nnzB;
+    int32_t carry = 0;
+    for (uint32_t baseR = begin; baseR < end && !invalid; baseR += kCsrgeam2WarpSize) {
+        const uint32_t r = baseR + lane;
+        const bool active = r < end;
+        int32_t count = 0;
+        bool rowBad = false;
+        bool heavy = false;
+        if (active) {
+            count = int32_t(Csrgeam2CountCheckedLightRow(rowA, colA, rowB, colB, r, n, nnzA, nnzB,
+                                                         baseA, baseB, rowBad, heavy));
+        }
+        const uint32_t pending = asc_ballot(heavy);
+        if (pending) {
+            Csrgeam2ResolveHeavyThreadCounts(pending, r, lane, rowA, colA, rowB, colB, n, nnzA, nnzB,
+                                             baseA, baseB, count, rowBad);
+        }
+        if (asc_ballot(rowBad)) {
+            invalid = true;
+            break;
+        }
+        const int32_t p = Csrgeam2WarpScan(count, lane);
+        if (active) {
+            prefix[r] = carry + p;
+        }
+        carry += asc_shfl(p, kCsrgeam2WarpSize - 1);
+    }
+    if (invalid) {
+        for (uint32_t r = begin + lane; r < end; r += kCsrgeam2WarpSize) {
+            prefix[r] = -1;
+        }
+    }
+}
+
 extern "C" __global__ __aicore__ void csrgeam2_nnz_kernel(
-    GM_ADDR gmRowPtrA, GM_ADDR gmColIndA,
-    GM_ADDR gmRowPtrB, GM_ADDR gmColIndB,
-    GM_ADDR gmNnzPerRow,
+    GM_ADDR rowA, GM_ADDR colA, GM_ADDR rowB, GM_ADDR colB, GM_ADDR workspace,
     const Csrgeam2NnzTilingData tiling)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
-    Csrgeam2NnzDispatcher dispatcher;
-    dispatcher.Init(gmRowPtrA, gmColIndA, gmRowPtrB, gmColIndB,
-                    gmNnzPerRow, &tiling);
-    dispatcher.Process();
+    const uint32_t blockIdx = static_cast<uint32_t>(AscendC::GetBlockIdx());
+    if (tiling.checkRows) {
+        if (tiling.cooperative) {
+            asc_vf_call<Csrgeam2CheckedWarpCount>(dim3{kCsrgeam2WideThreadsPerBlock},
+                (__gm__ const int32_t *)rowA, (__gm__ const int32_t *)colA, (__gm__ const int32_t *)rowB,
+                (__gm__ const int32_t *)colB, (__gm__ int32_t *)workspace, tiling.m, tiling.n, tiling.nnzA,
+                tiling.nnzB, tiling.baseA, tiling.baseB, tiling.rowsPerWarp, blockIdx);
+        } else {
+            asc_vf_call<Csrgeam2CheckedThreadCount>(dim3{kCsrgeam2MaxThreadsPerBlock},
+                (__gm__ const int32_t *)rowA, (__gm__ const int32_t *)colA, (__gm__ const int32_t *)rowB,
+                (__gm__ const int32_t *)colB, (__gm__ int32_t *)workspace, tiling.m, tiling.n, tiling.nnzA,
+                tiling.nnzB, tiling.baseA, tiling.baseB, tiling.rowsPerWarp, blockIdx);
+        }
+        return;
+    }
+    const uint32_t threads = tiling.cooperative ? kCsrgeam2WideThreadsPerBlock : kCsrgeam2MaxThreadsPerBlock;
+    asc_vf_call<Csrgeam2NnzSimtCompute>(dim3{threads},
+        (__gm__ const int32_t *)rowA, (__gm__ const int32_t *)colA, (__gm__ const int32_t *)rowB,
+        (__gm__ const int32_t *)colB, (__gm__ int32_t *)workspace, tiling.baseA, tiling.baseB,
+        static_cast<uint32_t>(tiling.m), tiling.rowsPerWarp, blockIdx, threads, tiling.cooperative);
 }
 
-// kernel_do 启动器（Kernel 1: Nnz 计数）
 extern "C" void csrgeam2_nnz_kernel_do(
-    GM_ADDR rowPtrA, GM_ADDR colIndA,
-    GM_ADDR rowPtrB, GM_ADDR colIndB,
-    GM_ADDR nnzPerRow,
-    const Csrgeam2NnzTilingData &tiling,
-    uint32_t numBlocks,
-    void *stream)
+    GM_ADDR rowPtrA, GM_ADDR colIndA, GM_ADDR rowPtrB, GM_ADDR colIndB, GM_ADDR nnzPerRow,
+    const Csrgeam2NnzTilingData &tiling, uint32_t numBlocks, void *stream)
 {
     csrgeam2_nnz_kernel<<<numBlocks, nullptr, stream>>>(
         rowPtrA, colIndA, rowPtrB, colIndB, nnzPerRow, tiling);
 }
 
 // ===========================================================================
-// Kernel 2: 主计算（逐行合并）
+// Kernel 2: FP32 主计算（逐行合并）
 // ===========================================================================
 
-// SIMT VF 计算函数 - 逐行有序列归并 C = α·A + β·B
-//
-// 参数说明：
-//   rowStart, rowEnd: 本 core 负责的行范围（由 dispatcher 根据 GetBlockIdx() 计算）
-//   threadsPerCore:   本 core 的 SIMT 线程数（用于 grid-stride 步长）
-//
-// 参见 Csrgeam2NnzSimtCompute 注释：禁止使用 blockDim.x / blockIdx.x。
 __simt_vf__ __aicore__ __launch_bounds__(kCsrgeam2MaxThreadsPerBlock) inline void
 Csrgeam2ComputeSimtCompute(
-    __gm__ const int32_t *rowPtrA,
-    __gm__ const int32_t *colIndA,
-    __gm__ const float *valA,
-    __gm__ const int32_t *rowPtrB,
-    __gm__ const int32_t *colIndB,
-    __gm__ const float *valB,
-    __gm__ const int32_t *rowPtrC,
-    __gm__ int32_t *colIndC,
-    __gm__ float *valC,
-    int32_t baseA, int32_t baseB, int32_t baseC,
-    float alpha, float beta,
-    int32_t rowStart, int32_t rowEnd,
-    int32_t threadsPerCore)
+    __gm__ const int32_t *rowPtrA, __gm__ const int32_t *colIndA, __gm__ const float *valA,
+    __gm__ const int32_t *rowPtrB, __gm__ const int32_t *colIndB, __gm__ const float *valB,
+    __gm__ const int32_t *rowPtrC, __gm__ int32_t *colIndC, __gm__ float *valC,
+    int32_t baseA, int32_t baseB, int32_t baseC, float alpha, float beta,
+    int32_t rowStart, int32_t rowEnd, int32_t threadsPerCore)
 {
     const int32_t rangeLen = rowEnd - rowStart;
-
-    for (int32_t row = static_cast<int32_t>(threadIdx.x);
-         row < rangeLen;
-         row += threadsPerCore) {
+    for (int32_t row = static_cast<int32_t>(threadIdx.x); row < rangeLen; row += threadsPerCore) {
         Csrgeam2RowIter it = Csrgeam2LoadRow(rowPtrA, rowPtrB, rowStart, row, baseA, baseB);
-        // C 的写入起始位置（已由 Nnz 阶段填充）
         int32_t pC = rowPtrC[it.r] - baseC;
-
-        // 双指针有序归并
         while (it.pA < it.qA && it.pB < it.qB) {
             int32_t colA0 = colIndA[it.pA] - baseA;
             int32_t colB0 = colIndB[it.pB] - baseB;
-
             if (colA0 < colB0) {
                 colIndC[pC] = colA0 + baseC;
-                valC[pC] = alpha * valA[it.pA];
-                it.pA++;
-                pC++;
+                valC[pC++] = alpha * valA[it.pA++];
             } else if (colA0 > colB0) {
                 colIndC[pC] = colB0 + baseC;
-                valC[pC] = beta * valB[it.pB];
-                it.pB++;
-                pC++;
+                valC[pC++] = beta * valB[it.pB++];
             } else {
-                // 列索引相同: C = α·A + β·B
                 colIndC[pC] = colA0 + baseC;
-                valC[pC] = alpha * valA[it.pA] + beta * valB[it.pB];
-                it.pA++;
-                it.pB++;
-                pC++;
+                valC[pC++] = alpha * valA[it.pA++] + beta * valB[it.pB++];
             }
         }
-
-        // 残余 A
         while (it.pA < it.qA) {
-            int32_t colA0 = colIndA[it.pA] - baseA;
-            colIndC[pC] = colA0 + baseC;
-            valC[pC] = alpha * valA[it.pA];
-            it.pA++;
-            pC++;
+            colIndC[pC] = (colIndA[it.pA] - baseA) + baseC;
+            valC[pC++] = alpha * valA[it.pA++];
         }
-
-        // 残余 B
         while (it.pB < it.qB) {
-            int32_t colB0 = colIndB[it.pB] - baseB;
-            colIndC[pC] = colB0 + baseC;
-            valC[pC] = beta * valB[it.pB];
-            it.pB++;
-            pC++;
+            colIndC[pC] = (colIndB[it.pB] - baseB) + baseC;
+            valC[pC++] = beta * valB[it.pB++];
         }
     }
 }
 
-// SIMD 侧封装类：管理 GM 指针 + 调用 asc_vf_call
 class Csrgeam2ComputeDispatcher : public Csrgeam2DispatcherBase {
 public:
     __aicore__ inline void Init(
@@ -320,7 +304,6 @@ public:
         baseA_ = tiling->baseA;
         baseB_ = tiling->baseB;
         baseC_ = tiling->baseC;
-        // DEVICE mode: alpha/beta 是 device 指针，kernel 直接从 device 内存读取
         if (tiling->alphaPtr != 0ULL) {
             alpha_ = *(__gm__ const float *)tiling->alphaPtr;
             beta_ = *(__gm__ const float *)tiling->betaPtr;
@@ -337,16 +320,9 @@ public:
         int32_t rowEnd{};
         uint32_t simtThreadNum{};
         ComputeRowRangeAndThreads(rowStart, rowEnd, simtThreadNum);
-
-        asc_vf_call<Csrgeam2ComputeSimtCompute>(
-            dim3{simtThreadNum},
-            rowPtrA_, colIndA_, valA_,
-            rowPtrB_, colIndB_, valB_,
-            rowPtrC_, colIndC_, valC_,
-            baseA_, baseB_, baseC_,
-            alpha_, beta_,
-            rowStart, rowEnd,
-            static_cast<int32_t>(simtThreadNum));
+        asc_vf_call<Csrgeam2ComputeSimtCompute>(dim3{simtThreadNum},
+            rowPtrA_, colIndA_, valA_, rowPtrB_, colIndB_, valB_, rowPtrC_, colIndC_, valC_,
+            baseA_, baseB_, baseC_, alpha_, beta_, rowStart, rowEnd, static_cast<int32_t>(simtThreadNum));
     }
 
 private:
@@ -366,7 +342,6 @@ private:
     float beta_{0.0f};
 };
 
-// __global__ 调度器（Kernel 2: 主计算）
 extern "C" __global__ __aicore__ void csrgeam2_compute_kernel(
     GM_ADDR gmRowPtrA, GM_ADDR gmColIndA, GM_ADDR gmValA,
     GM_ADDR gmRowPtrB, GM_ADDR gmColIndB, GM_ADDR gmValB,
@@ -375,106 +350,79 @@ extern "C" __global__ __aicore__ void csrgeam2_compute_kernel(
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
     Csrgeam2ComputeDispatcher dispatcher;
-    dispatcher.Init(gmRowPtrA, gmColIndA, gmValA,
-                    gmRowPtrB, gmColIndB, gmValB,
-                    gmRowPtrC, gmColIndC, gmValC,
-                    &tiling);
+    dispatcher.Init(gmRowPtrA, gmColIndA, gmValA, gmRowPtrB, gmColIndB, gmValB,
+                    gmRowPtrC, gmColIndC, gmValC, &tiling);
     dispatcher.Process();
 }
 
-// kernel_do 启动器（Kernel 2: 主计算）
 extern "C" void csrgeam2_compute_kernel_do(
     GM_ADDR rowPtrA, GM_ADDR colIndA, GM_ADDR valA,
     GM_ADDR rowPtrB, GM_ADDR colIndB, GM_ADDR valB,
     GM_ADDR rowPtrC, GM_ADDR colIndC, GM_ADDR valC,
-    const Csrgeam2TilingData &tiling,
-    uint32_t numBlocks,
-    void *stream)
+    const Csrgeam2TilingData &tiling, uint32_t numBlocks, void *stream)
 {
     csrgeam2_compute_kernel<<<numBlocks, nullptr, stream>>>(
-        rowPtrA, colIndA, valA,
-        rowPtrB, colIndB, valB,
-        rowPtrC, colIndC, valC,
-        tiling);
+        rowPtrA, colIndA, valA, rowPtrB, colIndB, valB, rowPtrC, colIndC, valC, tiling);
 }
 
 // ===========================================================================
-// Kernel 3: Prefix Sum（device 侧 exclusive prefix sum，单 block）
+// Kernel 3: Prefix Sum
 // ===========================================================================
 
-// SIMT VF 计算函数 - exclusive prefix sum
-//
-// 约束：__simt_vf__ 只能由 thread 0 执行，因此本函数为纯顺序 O(m) 操作。
-// 不使用 blockDim.x / blockIdx.x（dav-3510 bug），dim3 固定为 {1}。
-//
-// 读 nnzPerRow[0..m-1]，写 rowPtrC[0..m]，写 nnzCDev[0]。
-__simt_vf__ __aicore__ inline void
+__simt_vf__ __aicore__ __launch_bounds__(kCsrgeam2WideThreadsPerBlock) inline void
 Csrgeam2PrefixSumSimtCompute(
-    __gm__ const int32_t *nnzPerRow,
-    __gm__ int32_t *rowPtrC,
-    __gm__ int32_t *nnzCDev,
-    int32_t m,
-    int32_t baseC)
+    __gm__ const int32_t *localPrefix, __gm__ int32_t *rowPtrC, __gm__ int32_t *nnzCDev,
+    uint32_t rows, int32_t baseC, uint32_t span, uint32_t block, uint32_t threads)
 {
-    int32_t runningSum = 0;
-    rowPtrC[0] = baseC;
-    for (int32_t i = 0; i < m; i++) {
-        runningSum += nnzPerRow[i];
-        rowPtrC[i + 1] = runningSum + baseC;
+    const uint32_t lane = threadIdx.x % kCsrgeam2WarpSize;
+    const uint32_t segment = block * (threads / kCsrgeam2WarpSize) + threadIdx.x / kCsrgeam2WarpSize;
+    const uint32_t begin = segment * span;
+    if (begin >= rows) {
+        return;
     }
-    nnzCDev[0] = runningSum;
+    uint32_t sum = 0;
+    bool invalid = false;
+    for (uint32_t prior = lane; prior < segment; prior += kCsrgeam2WarpSize) {
+        const int32_t subtotal = localPrefix[(prior + 1) * span - 1];
+        invalid |= subtotal < 0;
+        sum += static_cast<uint32_t>(subtotal) & INT32_MAX;
+    }
+    for (uint32_t shift = 1; shift < kCsrgeam2WarpSize; shift <<= 1) {
+        const uint32_t left = asc_shfl_up(sum, shift);
+        if (lane >= shift) {
+            sum += left;
+        }
+    }
+    const uint32_t offset = asc_shfl(sum, kCsrgeam2WarpSize - 1);
+    invalid = asc_ballot(invalid) != 0;
+    if (begin == 0 && lane == 0) {
+        rowPtrC[0] = baseC;
+    }
+    const uint32_t end = begin + span < rows ? begin + span : rows;
+    for (uint32_t row = begin + lane; row < end; row += kCsrgeam2WarpSize) {
+        const int32_t local = localPrefix[row];
+        const uint32_t count = static_cast<uint32_t>(local) + offset;
+        rowPtrC[row + 1] = static_cast<int32_t>(count + uint32_t(baseC));
+        if (row + 1 == rows) {
+            nnzCDev[0] = invalid || local < 0 ? -1 : static_cast<int32_t>(count);
+        }
+    }
 }
 
-// SIMD 侧封装类：管理 GM 指针 + 调用 asc_vf_call（单线程）
-class Csrgeam2PrefixSumDispatcher {
-public:
-    __aicore__ inline void Init(
-        GM_ADDR gmNnzPerRow, GM_ADDR gmRowPtrC, GM_ADDR gmNnzCDev,
-        const Csrgeam2PrefixSumTilingData *tiling)
-    {
-        nnzPerRow_ = (__gm__ const int32_t *)gmNnzPerRow;
-        rowPtrC_   = (__gm__ int32_t *)gmRowPtrC;
-        nnzCDev_   = (__gm__ int32_t *)gmNnzCDev;
-        m_         = tiling->m;
-        baseC_     = tiling->baseC;
-    }
-
-    __aicore__ inline void Process()
-    {
-        // 单线程执行：dim3{1}，threadIdx.x == 0
-        asc_vf_call<Csrgeam2PrefixSumSimtCompute>(
-            dim3{1u},
-            nnzPerRow_, rowPtrC_, nnzCDev_,
-            m_, baseC_);
-    }
-
-private:
-    __gm__ const int32_t *nnzPerRow_{nullptr};
-    __gm__ int32_t *rowPtrC_{nullptr};
-    __gm__ int32_t *nnzCDev_{nullptr};
-    int32_t m_{0};
-    int32_t baseC_{0};
-};
-
-// __global__ 调度器（Kernel 3: Prefix Sum，单 block）
 extern "C" __global__ __aicore__ void csrgeam2_prefixsum_kernel(
-    GM_ADDR gmNnzPerRow, GM_ADDR gmRowPtrC, GM_ADDR gmNnzCDev,
-    const Csrgeam2PrefixSumTilingData tiling)
+    GM_ADDR localPrefix, GM_ADDR rowPtrC, GM_ADDR nnzCDev, const Csrgeam2PrefixSumTilingData tiling)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
-    Csrgeam2PrefixSumDispatcher dispatcher;
-    dispatcher.Init(gmNnzPerRow, gmRowPtrC, gmNnzCDev, &tiling);
-    dispatcher.Process();
+    asc_vf_call<Csrgeam2PrefixSumSimtCompute>(dim3{tiling.threadsPerBlock},
+        (__gm__ const int32_t *)localPrefix, (__gm__ int32_t *)rowPtrC, (__gm__ int32_t *)nnzCDev,
+        static_cast<uint32_t>(tiling.m), tiling.baseC, tiling.rowsPerWarp,
+        static_cast<uint32_t>(AscendC::GetBlockIdx()), tiling.threadsPerBlock);
 }
 
-// kernel_do 启动器（Kernel 3: Prefix Sum，单 block）
 extern "C" void csrgeam2_prefixsum_kernel_do(
-    GM_ADDR buffer, GM_ADDR rowPtrC, GM_ADDR nnzCDev,
-    const Csrgeam2PrefixSumTilingData &tiling,
-    void *stream)
+    GM_ADDR buffer, GM_ADDR rowPtrC, GM_ADDR nnzCDev, const Csrgeam2PrefixSumTilingData &tiling, void *stream)
 {
-    csrgeam2_prefixsum_kernel<<<1, nullptr, stream>>>(
-        buffer, rowPtrC, nnzCDev, tiling);
+    csrgeam2_prefixsum_kernel<<<tiling.numBlocks, nullptr, stream>>>(buffer, rowPtrC, nnzCDev, tiling);
 }
 
 // ===========================================================================
@@ -483,14 +431,9 @@ extern "C" void csrgeam2_prefixsum_kernel_do(
 
 __simt_vf__ __aicore__ __launch_bounds__(kCsrgeam2MaxThreadsPerBlock) inline void
 Csrgeam2FillSimtCompute(
-    __gm__ int32_t *dst,
-    int32_t count,
-    int32_t value,
-    int32_t threadsPerCore)
+    __gm__ int32_t *dst, uint32_t count, int32_t value, uint32_t threadsPerCore)
 {
-    for (int32_t i = static_cast<int32_t>(threadIdx.x);
-         i < count;
-         i += threadsPerCore) {
+    for (uint32_t i = threadIdx.x; i < count; i += threadsPerCore) {
         dst[i] = value;
     }
 }
@@ -507,29 +450,24 @@ public:
     __aicore__ inline void Process()
     {
         uint32_t threadNum = kCsrgeam2MaxThreadsPerBlock;
-        if (static_cast<uint32_t>(count_) < threadNum) {
-            threadNum = static_cast<uint32_t>(count_);
+        if (count_ < threadNum) {
+            threadNum = count_;
         }
         if (threadNum == 0) {
             threadNum = 1;
         }
         threadNum = (threadNum + kCsrgeam2WarpSize - 1u) & ~(kCsrgeam2WarpSize - 1u);
-
-        asc_vf_call<Csrgeam2FillSimtCompute>(
-            dim3{threadNum},
-            dst_, count_, value_,
-            static_cast<int32_t>(threadNum));
+        asc_vf_call<Csrgeam2FillSimtCompute>(dim3{threadNum}, dst_, count_, value_, threadNum);
     }
 
 private:
     __gm__ int32_t *dst_{nullptr};
-    int32_t count_{0};
+    uint32_t count_{0};
     int32_t value_{0};
 };
 
 extern "C" __global__ __aicore__ void csrgeam2_fill_kernel(
-    GM_ADDR gmDst,
-    const Csrgeam2FillTilingData tiling)
+    GM_ADDR gmDst, const Csrgeam2FillTilingData tiling)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
     Csrgeam2FillDispatcher dispatcher;
@@ -538,9 +476,7 @@ extern "C" __global__ __aicore__ void csrgeam2_fill_kernel(
 }
 
 extern "C" void csrgeam2_fill_kernel_do(
-    GM_ADDR dst,
-    const Csrgeam2FillTilingData &tiling,
-    void *stream)
+    GM_ADDR dst, const Csrgeam2FillTilingData &tiling, void *stream)
 {
     csrgeam2_fill_kernel<<<1, nullptr, stream>>>(dst, tiling);
 }

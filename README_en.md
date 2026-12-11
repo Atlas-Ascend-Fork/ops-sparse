@@ -73,7 +73,7 @@ Legend: `√` supported, `×` not currently supported. Columns are displayed by 
 | [CSR→CSC](sparse/csr2csc_ex2/README_en.md) | `aclsparseCsr2cscEx2` | × | √ |
 | [CSR→GEBSR](sparse/csr2gebsr/README_en.md) | `aclsparseScsr2gebsr` | × | √ |
 | [GEBSR→GEBSC](sparse/gebsr2gebsc/README_en.md) | `aclsparseGebsr2gebsc` | × | √ |
-| [CSRGEAM2](sparse/csrgeam2/README_en.md) | `aclsparseScsrgeam2` | × | √ |
+| [CSRGEAM2](sparse/csrgeam2/README_en.md) | `aclsparseScsrgeam2` / `aclsparseCcsrgeam2` | × | √ |
 | [NNZ](sparse/nnz/README_en.md) | `aclsparseSnnz` | × | √ |
 
 > For finer dtype/algorithm combinations, refer to the `README.md` in each operator directory; the documented interface descriptions are in `docs/en/api_list.md`. For structured sparsity (`aclsparseLt*`), see [api_list_sparseLt.md](docs/en/api_list_sparseLt.md).

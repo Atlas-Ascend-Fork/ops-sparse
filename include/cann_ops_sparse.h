@@ -223,6 +223,16 @@ typedef struct aclsparseDoubleComplex {
 // This alias does not introduce another struct or require pointer reinterpretation.
 typedef aclsparseComplex aclsparseComplex_t;
 
+/**
+ * @brief Interleaved FP32 complex64 type for typed complex sparse APIs (e.g. aclsparseCcsrgeam2).
+ *
+ * Layout: { real, imag }, 8 bytes, offsets 0 and 4; binary-compatible with aclsparseComplex.
+ */
+typedef struct aclsparseComplex64 {
+    float real;
+    float imag;
+} aclsparseComplex64;
+
 // Computation direction (used by Legacy API, e.g. aclsparseSnnz).
 typedef enum aclsparseDirection_t {
     ACL_SPARSE_DIRECTION_ROW = 0,
@@ -1820,6 +1830,44 @@ aclsparseStatus_t aclsparseScsrgeam2_bufferSizeExt(
     const int* csrSortedRowPtrC, const int* csrSortedColIndC, size_t* pBufferSizeInBytes);
 
 /**
+ * @brief Query workspace size for aclsparseCcsrgeam2 (complex64 CSR C = alpha * A + beta * B).
+ *
+ * @param handle               IN, HOST, aclsparse handle.
+ * @param m                    IN, HOST, number of rows of A, B, C (>= 0).
+ * @param n                    IN, HOST, number of columns of A, B, C (>= 0).
+ * @param alpha                IN, HOST/DEVICE, pointer to complex64 scalar alpha (follows handle pointer mode).
+ * @param descrA               IN, HOST, matrix A descriptor (GENERAL, base 0 or 1).
+ * @param nnzA                 IN, HOST, number of nonzeros in A (>= 0).
+ * @param csrSortedValA        IN, DEVICE, A nonzero values (length nnzA; may be NULL when nnzA == 0).
+ * @param csrSortedRowPtrA     IN, DEVICE, A row pointers (length m+1).
+ * @param csrSortedColIndA     IN, DEVICE, A column indices (length nnzA; may be NULL when nnzA == 0).
+ * @param beta                 IN, HOST/DEVICE, pointer to complex64 scalar beta (follows handle pointer mode).
+ * @param descrB               IN, HOST, matrix B descriptor (GENERAL, base 0 or 1).
+ * @param nnzB                 IN, HOST, number of nonzeros in B (>= 0).
+ * @param csrSortedValB        IN, DEVICE, B nonzero values (length nnzB; may be NULL when nnzB == 0).
+ * @param csrSortedRowPtrB     IN, DEVICE, B row pointers (length m+1).
+ * @param csrSortedColIndB     IN, DEVICE, B column indices (length nnzB; may be NULL when nnzB == 0).
+ * @param descrC               IN, HOST, matrix C descriptor (GENERAL, base 0 or 1).
+ * @param csrSortedValC        IN, DEVICE, C nonzero values placeholder (may be NULL at query).
+ * @param csrSortedRowPtrC     IN, DEVICE, C row pointers placeholder (may be NULL at query).
+ * @param csrSortedColIndC     IN, DEVICE, C column indices placeholder (may be NULL at query).
+ * @param pBufferSizeInBytes   OUT, HOST, required device workspace size in bytes (naturally aligned).
+ * @return aclsparseStatus_t
+ *         - ACL_SPARSE_STATUS_SUCCESS: query succeeded.
+ *         - ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR: handle is nullptr.
+ *         - ACL_SPARSE_STATUS_NOT_INITIALIZED: current device context is not initialized.
+ *         - ACL_SPARSE_STATUS_MATRIX_TYPE_NOT_SUPPORTED: descrA/descrB/descrC is not GENERAL.
+ *         - ACL_SPARSE_STATUS_INVALID_VALUE: invalid handle, dimension, descriptor, pointer, alignment, or device.
+ */
+aclsparseStatus_t aclsparseCcsrgeam2_bufferSizeExt(
+    aclsparseHandle_t handle, int m, int n, const aclsparseComplex64* alpha, const aclsparseMatDescr_t descrA, int nnzA,
+    const aclsparseComplex64* csrSortedValA, const int* csrSortedRowPtrA, const int* csrSortedColIndA,
+    const aclsparseComplex64* beta, const aclsparseMatDescr_t descrB, int nnzB, const aclsparseComplex64* csrSortedValB,
+    const int* csrSortedRowPtrB, const int* csrSortedColIndB, const aclsparseMatDescr_t descrC,
+    const aclsparseComplex64* csrSortedValC, const int* csrSortedRowPtrC, const int* csrSortedColIndC,
+    size_t* pBufferSizeInBytes);
+
+/**
  * @brief Compute the structure of C (rowPtrC and nnzC).
  *
  * Kernel 1: count the number of nonzeros per row in the union A ∪ B,
@@ -1883,6 +1931,50 @@ aclsparseStatus_t aclsparseScsrgeam2(aclsparseHandle_t handle, int m, int n, con
                                      const int* csrSortedRowPtrB, const int* csrSortedColIndB,
                                      const aclsparseMatDescr_t descrC, float* csrSortedValC, int* csrSortedRowPtrC,
                                      int* csrSortedColIndC, void* pBuffer);
+
+/**
+ * @brief Compute column indices and complex64 values of C: C = alpha * A + beta * B.
+ *
+ * Uses the CSR row structure produced by aclsparseXcsrgeam2Nnz to merge each row's
+ * ordered column union and compute weighted complex64 sums.
+ *
+ * @param handle               IN, HOST, aclsparse handle.
+ * @param m                    IN, HOST, number of rows of A, B, C (>= 0).
+ * @param n                    IN, HOST, number of columns of A, B, C (>= 0).
+ * @param alpha                IN, HOST/DEVICE, pointer to complex64 scalar alpha (follows handle pointer mode).
+ * @param descrA               IN, HOST, matrix A descriptor (GENERAL, base 0 or 1).
+ * @param nnzA                 IN, HOST, number of nonzeros in A (>= 0).
+ * @param csrSortedValA        IN, DEVICE, A nonzero values (length nnzA).
+ * @param csrSortedRowPtrA     IN, DEVICE, A row pointers (length m+1).
+ * @param csrSortedColIndA     IN, DEVICE, A column indices (length nnzA).
+ * @param beta                 IN, HOST/DEVICE, pointer to complex64 scalar beta (follows handle pointer mode).
+ * @param descrB               IN, HOST, matrix B descriptor (GENERAL, base 0 or 1).
+ * @param nnzB                 IN, HOST, number of nonzeros in B (>= 0).
+ * @param csrSortedValB        IN, DEVICE, B nonzero values (length nnzB).
+ * @param csrSortedRowPtrB     IN, DEVICE, B row pointers (length m+1).
+ * @param csrSortedColIndB     IN, DEVICE, B column indices (length nnzB).
+ * @param descrC               IN, HOST, matrix C descriptor (GENERAL, base 0 or 1).
+ * @param csrSortedValC        OUT, DEVICE, C nonzero values (length nnzC).
+ * @param csrSortedRowPtrC     IN, DEVICE, C row pointers produced by aclsparseXcsrgeam2Nnz (length m+1).
+ * @param csrSortedColIndC     OUT, DEVICE, C column indices (length nnzC).
+ * @param pBuffer              IN, DEVICE, 4-byte-aligned device workspace (size from bufferSizeExt).
+ * @return aclsparseStatus_t
+ *         - ACL_SPARSE_STATUS_SUCCESS: computation succeeded.
+ *         - ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR: handle is nullptr.
+ *         - ACL_SPARSE_STATUS_NOT_INITIALIZED: current device context is not initialized.
+ *         - ACL_SPARSE_STATUS_MATRIX_TYPE_NOT_SUPPORTED: descrA/descrB/descrC is not GENERAL.
+ *         - ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES: workspace sub-range is smaller than required.
+ *         - ACL_SPARSE_STATUS_INVALID_VALUE: invalid arguments, pointer mode/device, aliasing, or malformed CSR/rowC.
+ *         - ACL_SPARSE_STATUS_INTERNAL_ERROR: failed to query available AIV core count.
+ *         - ACL_SPARSE_STATUS_EXECUTION_FAILED: kernel launch, memory copy, or stream synchronization failed.
+ */
+aclsparseStatus_t aclsparseCcsrgeam2(
+    aclsparseHandle_t handle, int m, int n, const aclsparseComplex64* alpha, const aclsparseMatDescr_t descrA, int nnzA,
+    const aclsparseComplex64* csrSortedValA, const int* csrSortedRowPtrA, const int* csrSortedColIndA,
+    const aclsparseComplex64* beta, const aclsparseMatDescr_t descrB, int nnzB, const aclsparseComplex64* csrSortedValB,
+    const int* csrSortedRowPtrB, const int* csrSortedColIndB, const aclsparseMatDescr_t descrC,
+    aclsparseComplex64* csrSortedValC, int* csrSortedRowPtrC, int* csrSortedColIndC, void* pBuffer);
+
 /**
  * @brief 稀疏向量-稠密向量点积：result = sum(x_values[i] * y[x_indices[i]])
  *

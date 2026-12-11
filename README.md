@@ -73,7 +73,7 @@ git clone -b ${tag_version} https://gitcode.com/cann/ops-sparse.git
 | [CSR→CSC](sparse/csr2csc_ex2/README.md) | `aclsparseCsr2cscEx2` | × | √ |
 | [CSR→GEBSR](sparse/csr2gebsr/README.md) | `aclsparseScsr2gebsr` | × | √ |
 | [GEBSR→GEBSC](sparse/gebsr2gebsc/README.md) | `aclsparseGebsr2gebsc` | × | √ |
-| [CSRGEAM2](sparse/csrgeam2/README.md) | `aclsparseScsrgeam2` | × | √ |
+| [CSRGEAM2](sparse/csrgeam2/README.md) | `aclsparseScsrgeam2` / `aclsparseCcsrgeam2` | × | √ |
 | [NNZ](sparse/nnz/README.md) | `aclsparseSnnz` | × | √ |
 
 > 更细的 dtype / 算法组合以各算子目录下 `README.md` 为准；已文档化的接口说明见 `docs/zh/api_list.md`。结构化稀疏（`aclsparseLt*`）见 [api_list_sparseLt.md](docs/zh/api_list_sparseLt.md)。

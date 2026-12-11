@@ -8,13 +8,13 @@ The csrgeam2 operator computes the linear combination of two sparse matrices in 
 C = α * A + β * B
 ```
 
-Here A, B, and C are all m × n sparse matrices stored in CSR format; α and β are FP32 scalars.
+Here A, B, and C are all m × n sparse matrices stored in CSR format. The S-prefix interfaces use FP32 scalars and values; the C-prefix interfaces use complex64 (`aclsparseComplex64`, two contiguous floats `real` and `imag`, 8 bytes at offsets 0/4, binary-compatible with `aclsparseComplex`) scalars and values. Both share the structure computation interface `aclsparseXcsrgeam2Nnz`.
 
 csrgeam2 adopts the **two-step method**:
 1. **Nnz phase**: computes the row pointer `csrRowPtrC` of the output matrix C and the total number of non-zero elements `nnzC`
 2. **Compute phase**: computes the column index `csrColIndC` and non-zero element values `csrValC` according to the row pointer of C
 
-The non-zero pattern of C is the **union** of A and B (A ∪ B), independent of the specific values of α and β.
+The non-zero pattern of C is the **union** of A and B (A ∪ B), independent of the specific values of α and β (explicit zeros, zero scalars, and exact cancellations retain their output positions). When updating only α, β, or input values on an unchanged structure, the previously computed `csrRowPtrC` can be reused.
 
 Only the **non-transpose (No-Transpose) mode** is supported, and the NT/TN/TT combinations are not supported.
 
@@ -22,9 +22,11 @@ This operator provides the following interfaces:
 
 | Interface name | Function brief |
 |--------|---------|
-| aclsparseScsrgeam2_bufferSizeExt | Queries the workspace size (bytes) |
+| aclsparseScsrgeam2_bufferSizeExt | Queries the workspace size (bytes) for the FP32 interface |
+| aclsparseCcsrgeam2_bufferSizeExt | Queries the workspace size (bytes) for the complex64 interface |
 | aclsparseXcsrgeam2Nnz | Computes the row pointer csrRowPtrC of C and the total number of non-zero elements nnzC |
-| aclsparseScsrgeam2 | Executes C = α * A + β * B and computes the column indices and non-zero element values |
+| aclsparseScsrgeam2 | Executes FP32 `C = α * A + β * B` and computes column indices and non-zero values |
+| aclsparseCcsrgeam2 | Executes complex64 `C = α * A + β * B` and computes column indices and non-zero values |
 
 ## Operator Execution Interfaces
 
@@ -101,6 +103,76 @@ aclsparseStatus_t aclsparseScsrgeam2_bufferSizeExt(
 - pBufferSizeInBytes cannot be nullptr
 - Workspace size formula: `(m + 1) * sizeof(int32_t)` (the first m int32_t values are used for nnzPerRow, and the (m+1)-th is used for nnzC)
 - csrSortedValA / csrSortedValB / csrSortedValC / csrSortedRowPtrC / csrSortedColIndC can be nullptr (this function does not read these pointers and only queries the workspace size)
+
+---
+
+### aclsparseCcsrgeam2_bufferSizeExt
+
+#### Product support
+
+- Ascend 950PR&950DT products: Supported
+- Atlas A3 products: Not supported
+- Atlas A2 products: Not supported
+
+#### Function prototype
+
+```cpp
+aclsparseStatus_t aclsparseCcsrgeam2_bufferSizeExt(
+    aclsparseHandle_t         handle,
+    int                       m,
+    int                       n,
+    const aclsparseComplex64 *alpha,
+    const aclsparseMatDescr_t descrA,
+    int                       nnzA,
+    const aclsparseComplex64 *csrSortedValA,
+    const int                *csrSortedRowPtrA,
+    const int                *csrSortedColIndA,
+    const aclsparseComplex64 *beta,
+    const aclsparseMatDescr_t descrB,
+    int                       nnzB,
+    const aclsparseComplex64 *csrSortedValB,
+    const int                *csrSortedRowPtrB,
+    const int                *csrSortedColIndB,
+    const aclsparseMatDescr_t descrC,
+    const aclsparseComplex64 *csrSortedValC,
+    const int                *csrSortedRowPtrC,
+    const int                *csrSortedColIndC,
+    size_t                   *pBufferSizeInBytes);
+```
+
+#### Parameter description
+
+| Parameter | Input/Output | Parameter type | Description |
+|--------|---------|---------|------|
+| handle | Input | aclsparseHandle_t | ops-sparse library context handle carrying stream and pointerMode, Host memory |
+| m | Input | int | Number of rows of matrices A, B, and C, m >= 0, Host memory |
+| n | Input | int | Number of columns of matrices A, B, and C, n >= 0, Host memory |
+| alpha | Input | const aclsparseComplex64* | Pointer to complex64 scalar α; memory location follows `aclsparseSetPointerMode`, Host/Device memory |
+| descrA | Input | const aclsparseMatDescr_t | Descriptor of matrix A; only `ACL_SPARSE_MATRIX_TYPE_GENERAL` is supported, Host memory |
+| nnzA | Input | int | Number of non-zero elements of matrix A, nnzA >= 0, Host memory |
+| csrSortedValA | Input | const aclsparseComplex64* | Complex non-zero value array of A with length nnzA (may be nullptr when nnzA=0), Device memory |
+| csrSortedRowPtrA | Input | const int* | Row pointer array of A with length m+1 (may be nullptr when m=0), Device memory |
+| csrSortedColIndA | Input | const int* | Column index array of A with length nnzA (may be nullptr when nnzA=0), Device memory |
+| beta | Input | const aclsparseComplex64* | Pointer to complex64 scalar β; memory location follows `aclsparseSetPointerMode`, Host/Device memory |
+| descrB | Input | const aclsparseMatDescr_t | Descriptor of matrix B; only `ACL_SPARSE_MATRIX_TYPE_GENERAL` is supported, Host memory |
+| nnzB | Input | int | Number of non-zero elements of matrix B, nnzB >= 0, Host memory |
+| csrSortedValB | Input | const aclsparseComplex64* | Complex non-zero value array of B with length nnzB (may be nullptr when nnzB=0), Device memory |
+| csrSortedRowPtrB | Input | const int* | Row pointer array of B with length m+1 (may be nullptr when m=0), Device memory |
+| csrSortedColIndB | Input | const int* | Column index array of B with length nnzB (may be nullptr when nnzB=0), Device memory |
+| descrC | Input | const aclsparseMatDescr_t | Descriptor of matrix C; only `ACL_SPARSE_MATRIX_TYPE_GENERAL` is supported, Host memory |
+| csrSortedValC | Input | const aclsparseComplex64* | Placeholder pointer for C complex values (may be nullptr at query), Device memory |
+| csrSortedRowPtrC | Input | const int* | Placeholder pointer for C row pointers (may be nullptr at query), Device memory |
+| csrSortedColIndC | Input | const int* | Placeholder pointer for C column indices (may be nullptr at query), Device memory |
+| pBufferSizeInBytes | Output | size_t* | Outputs the required workspace size in bytes (must be naturally aligned), Host memory |
+
+#### Constraints
+
+- Basic parameter constraints match `aclsparseScsrgeam2_bufferSizeExt`; row offsets, column indices, and output counts must fit in `int32_t`
+- `alpha` / `beta` must match the handle pointerMode (and belong to the calling thread's current device in Device mode)
+- Non-empty input arrays and any non-null C placeholder pointers must be 4-byte aligned and reside on the current device
+- `pBufferSizeInBytes` cannot be nullptr and must be a naturally aligned Host pointer
+- Workspace size formula: `(static_cast<size_t>(m) + 1) * sizeof(int32_t)`
+- `csrSortedValC` / `csrSortedRowPtrC` / `csrSortedColIndC` may be nullptr during query
 
 ---
 
@@ -245,18 +317,91 @@ aclsparseStatus_t aclsparseScsrgeam2(
 - Before the call, you must first call `aclsparseXcsrgeam2Nnz` to fill `csrRowPtrC` and obtain `nnzC`
 - When m = 0 or n = 0, the function returns success directly
 
+---
+
+### aclsparseCcsrgeam2
+
+#### Product support
+
+- Ascend 950PR&950DT products: Supported
+- Atlas A3 products: Not supported
+- Atlas A2 products: Not supported
+
+#### Function prototype
+
+```cpp
+aclsparseStatus_t aclsparseCcsrgeam2(
+    aclsparseHandle_t         handle,
+    int                       m,
+    int                       n,
+    const aclsparseComplex64 *alpha,
+    const aclsparseMatDescr_t descrA,
+    int                       nnzA,
+    const aclsparseComplex64 *csrSortedValA,
+    const int                *csrSortedRowPtrA,
+    const int                *csrSortedColIndA,
+    const aclsparseComplex64 *beta,
+    const aclsparseMatDescr_t descrB,
+    int                       nnzB,
+    const aclsparseComplex64 *csrSortedValB,
+    const int                *csrSortedRowPtrB,
+    const int                *csrSortedColIndB,
+    const aclsparseMatDescr_t descrC,
+    aclsparseComplex64       *csrSortedValC,
+    int                      *csrSortedRowPtrC,
+    int                      *csrSortedColIndC,
+    void                     *pBuffer);
+```
+
+#### Parameter description
+
+| Parameter | Input/Output | Parameter type | Description |
+|--------|---------|---------|------|
+| handle | Input | aclsparseHandle_t | ops-sparse library context handle, Host memory |
+| m | Input | int | Number of matrix rows, m >= 0, Host memory |
+| n | Input | int | Number of matrix columns, n >= 0, Host memory |
+| alpha | Input | const aclsparseComplex64* | Pointer to complex64 scalar α; memory location follows `aclsparseSetPointerMode`, Host/Device memory |
+| descrA | Input | const aclsparseMatDescr_t | Descriptor of matrix A, Host memory |
+| nnzA | Input | int | Number of non-zero elements of matrix A, Host memory |
+| csrSortedValA | Input | const aclsparseComplex64* | Complex non-zero value array of A with length nnzA, Device memory |
+| csrSortedRowPtrA | Input | const int* | Row pointer array of A with length m+1, Device memory |
+| csrSortedColIndA | Input | const int* | Column index array of A with length nnzA, Device memory |
+| beta | Input | const aclsparseComplex64* | Pointer to complex64 scalar β; memory location follows `aclsparseSetPointerMode`, Host/Device memory |
+| descrB | Input | const aclsparseMatDescr_t | Descriptor of matrix B, Host memory |
+| nnzB | Input | int | Number of non-zero elements of matrix B, Host memory |
+| csrSortedValB | Input | const aclsparseComplex64* | Complex non-zero value array of B with length nnzB, Device memory |
+| csrSortedRowPtrB | Input | const int* | Row pointer array of B with length m+1, Device memory |
+| csrSortedColIndB | Input | const int* | Column index array of B with length nnzB, Device memory |
+| descrC | Input | const aclsparseMatDescr_t | Descriptor of matrix C, Host memory |
+| csrSortedValC | Output | aclsparseComplex64* | Complex non-zero value array of C (output) with length nnzC, Device memory |
+| csrSortedRowPtrC | Input | int* | Row pointer array of C (filled by `aclsparseXcsrgeam2Nnz`) with length m+1, Device memory |
+| csrSortedColIndC | Output | int* | Column index array of C (output) with length nnzC, Device memory |
+| pBuffer | Input | void* | Workspace buffer (4-byte aligned, allocated with the size from `aclsparseCcsrgeam2_bufferSizeExt`), Device memory |
+
+#### Constraints
+
+- `m >= 0`, `n >= 0`, `nnzA >= 0`, `nnzB >= 0`, and all row offsets, column indices, and output counts fit in `int32_t`
+- `handle`, `descrA`, `descrB`, `descrC`, `alpha`, `beta`, and `pBuffer` cannot be nullptr; descriptor type supports only `ACL_SPARSE_MATRIX_TYPE_GENERAL` with `indexBase` set to `ZERO` or `ONE`
+- Inputs A and B must be valid sorted CSR matrices: row pointers start at their base, end at `nnz + base`, are monotonically non-decreasing, and column indices in each row are strictly increasing without duplicates within `[base, n - 1 + base]`
+- `csrSortedRowPtrC` must match the per-row union length of A ∪ B; output buffers and `pBuffer` must not alias input buffers (illegal aliasing returns `ACL_SPARSE_STATUS_INVALID_VALUE`)
+- All non-empty device buffers and `pBuffer` must be 4-byte aligned and belong to the current device; `alpha` / `beta` must match `aclsparseSetPointerMode`
+- When `m == 0`, `n == 0`, or `nnzA == 0 && nnzB == 0`, `csrSortedValC` and `csrSortedColIndC` may be nullptr (row pointers are still validated)
+- Complex multiplication expands as `(x*u - y*w) + i*(x*w + y*u)` preserving IEEE NaN/Inf propagation; a physically absent side does not participate in arithmetic
+
 ### Returns / error codes
 
 | Return value | Applicable interfaces and scenarios |
 |--------|----------------|
 | `ACL_SPARSE_STATUS_SUCCESS` | The query, non-zero structure computation, or numerical computation succeeds |
-| `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR` | The handle of the three interfaces is nullptr |
-| `ACL_SPARSE_STATUS_INVALID_VALUE` | A parameter does not satisfy the constraints of the corresponding interface |
-| `ACL_SPARSE_STATUS_MATRIX_TYPE_NOT_SUPPORTED` | The matrix type of any matrix descriptor descrA, descrB, or descrC in the three interfaces is not GENERAL |
-| `ACL_SPARSE_STATUS_INTERNAL_ERROR` | `aclsparseXcsrgeam2Nnz` or `aclsparseScsrgeam2` fails to obtain the AIV core count or obtains 0 |
-| `ACL_SPARSE_STATUS_EXECUTION_FAILED` | The kernel enqueue, empty output clearing, or nnzC read-back of `aclsparseXcsrgeam2Nnz` fails; the kernel enqueue of `aclsparseScsrgeam2` fails |
+| `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR` | The `handle` argument is nullptr |
+| `ACL_SPARSE_STATUS_NOT_INITIALIZED` | The calling thread has no initialized current device context |
+| `ACL_SPARSE_STATUS_INVALID_VALUE` | Invalid arguments, I32 overflow, null required pointers, invalid handle, scalar pointerMode/device mismatch, misalignment, output aliasing, or malformed device CSR / `csrSortedRowPtrC` |
+| `ACL_SPARSE_STATUS_MATRIX_TYPE_NOT_SUPPORTED` | The matrix type of `descrA`, `descrB`, or `descrC` is not GENERAL |
+| `ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES` | `pBuffer` / `workspace` lies inside the handle workspace sub-range with insufficient remaining size |
+| `ACL_SPARSE_STATUS_INTERNAL_ERROR` | `aclsparseXcsrgeam2Nnz`, `aclsparseScsrgeam2`, or `aclsparseCcsrgeam2` fails to obtain the AIV core count or obtains 0 |
+| `ACL_SPARSE_STATUS_EXECUTION_FAILED` | Kernel enqueue, memory copy, or stream synchronization fails |
 
-`aclsparseScsrgeam2_bufferSizeExt` only queries the workspace size. The numerical computation interface returns asynchronously, and the caller checks the device asynchronous execution result through stream synchronization.
+`aclsparseScsrgeam2_bufferSizeExt` and `aclsparseCcsrgeam2_bufferSizeExt` perform host-side validation and workspace query only. On paths requiring device-side CSR/structure validation, `aclsparseXcsrgeam2Nnz` and `aclsparseCcsrgeam2` synchronize on the handle stream to report `ACL_SPARSE_STATUS_INVALID_VALUE` immediately; if validation fails, `csrSortedRowPtrC` contents are undefined. Other paths enqueue asynchronously and require stream synchronization before reading outputs.
 
 ### Supported sparse formats
 
@@ -287,7 +432,8 @@ The index bases of A, B, and C can be **different**, each specified through an i
 
 | Precision prefix | Computation type | Value type | Description |
 |---------|---------|--------|------|
-| S | FP32 | FP32 | Currently the only supported precision (S prefix) |
+| S | FP32 | FP32 | Single-precision real interface (`aclsparseScsrgeam2*`) |
+| C | complex64 | `aclsparseComplex64` | Single-precision complex interface (`aclsparseCcsrgeam2*`, two contiguous floats: `real`, `imag`) |
 
 **Index type**: int32 (32-bit signed integer).
 
@@ -577,7 +723,7 @@ bufferSize = 16 bytes
 nnzC = 5
 
 Result C (CSR):
-  rowPtr: 0 2 4 5 
-  colInd: 0 2 0 1 0 
-  val:    1.0 7.0 6.0 4.0 3.0 
+  rowPtr: 0 2 4 5
+  colInd: 0 2 0 1 0
+  val:    1.0 7.0 6.0 4.0 3.0
 ```
