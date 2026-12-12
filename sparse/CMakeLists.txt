@@ -24,11 +24,12 @@ cmake_minimum_required(VERSION 3.16)
 # ============================================================================
 
 # 收集基础源文件（所有 .cpp 文件）
-file(GLOB_RECURSE BASE_SRC_FILES ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp)
+file(GLOB_RECURSE all_srcs RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" CONFIGURE_DEPENDS "*.cpp")
 
 # 过滤构建树残留：算子目录内独立构建的 build/ 产物不得进入源清单
 #（残留源会污染仓顶构建的 GLOB 收集；根构建目录在本目录之外不受影响）
-list(FILTER BASE_SRC_FILES EXCLUDE REGEX "/build/")
+list(FILTER all_srcs EXCLUDE REGEX "(^|/)build/")
+set(BASE_SRC_FILES ${all_srcs})
 message(STATUS "[sparse] Total source files before filtering: ${BASE_SRC_FILES}")
 
 # -------------------------------------------------------------------------------------------------
@@ -40,7 +41,7 @@ foreach(arch_dir ${ARCH_SPECIFIC_DIRS})
   set(arch_dir_srcs "")
   foreach(src ${BASE_SRC_FILES})
     # 使用字符串匹配检查文件路径是否包含架构目录
-    if(src MATCHES "/${arch_dir}/")
+    if(src MATCHES "(^|/)${arch_dir}/")
       list(APPEND arch_dir_srcs ${src})
     endif()
   endforeach()
@@ -56,7 +57,7 @@ endforeach()
 # torch_extension/csrc 由 PyTorch JIT 单独编译，不能进入 libops_sparse。
 set(torch_extension_srcs "")
 foreach(src ${BASE_SRC_FILES})
-  if(src MATCHES "/torch_extension/")
+  if(src MATCHES "(^|/)torch_extension/")
     list(APPEND torch_extension_srcs ${src})
   endif()
 endforeach()
@@ -74,11 +75,9 @@ if(SOC_ARCH_DIRS)
   message(STATUS "[sparse] SOC_ARCH_DIRS specified, collecting arch-specific sources: ${SOC_ARCH_DIRS}")
   foreach(arch_dir ${SOC_ARCH_DIRS})
     # 收集所有源文件，然后筛选出匹配当前架构目录的文件
-    file(GLOB_RECURSE all_srcs ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp)
-    list(FILTER all_srcs EXCLUDE REGEX "/build/")
     set(arch_dir_srcs "")
     foreach(src ${all_srcs})
-      if(src MATCHES "/${arch_dir}/")
+      if(src MATCHES "(^|/)${arch_dir}/")
         list(APPEND arch_dir_srcs ${src})
       endif()
     endforeach()
@@ -110,12 +109,12 @@ if(OP_LIST)
   message(STATUS "[sparse] OP_LIST filter active: ${OP_LIST}")
   set(_filtered_srcs "")
   foreach(src ${ALL_SPARSE_SRC_FILES})
-    if(src MATCHES "/common/")
+    if(src MATCHES "(^|/)common/")
       list(APPEND _filtered_srcs ${src})
       continue()
     endif()
     foreach(op ${OP_LIST})
-      if(src MATCHES "/${op}/")
+      if(src MATCHES "(^|/)${op}/")
         list(APPEND _filtered_srcs ${src})
         break()
       endif()
@@ -133,4 +132,5 @@ list(LENGTH ALL_SPARSE_SRC_FILES total_count)
 message(STATUS "[sparse] Source file summary: ${base_count} generic + ${arch_count} arch-specific = ${total_count} total")
 
 # 设置父作用域变量
+list(TRANSFORM ALL_SPARSE_SRC_FILES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 set(ALL_SPARSE_SRC_FILES ${ALL_SPARSE_SRC_FILES} PARENT_SCOPE)
