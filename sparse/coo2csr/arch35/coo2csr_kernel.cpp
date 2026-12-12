@@ -311,20 +311,20 @@ Coo2CsrPrefixSumLocalSimtCompute(
     if (end64 > static_cast<int64_t>(m)) {
         end64 = static_cast<int64_t>(m);
     }
-    int32_t start = static_cast<int32_t>(start64);
-    int32_t end = static_cast<int32_t>(end64);
-    int32_t len = end - start;
+    int64_t len64 = end64 - start64;
 
     int32_t lane = static_cast<int32_t>(threadIdx.x);
-    int32_t elemPerThread = (len + kScanWidth - 1) / kScanWidth;
-    int32_t myStart = start + lane * elemPerThread;
-    int32_t myEnd = myStart + elemPerThread;
-    if (myEnd > end) {
-        myEnd = end;
+    int64_t elemPerThread = (len64 + kScanWidth - 1) / kScanWidth;
+    int64_t myStart64 = start64 + static_cast<int64_t>(lane) * elemPerThread;
+    int64_t myEnd64 = myStart64 + elemPerThread;
+    if (myEnd64 > end64) {
+        myEnd64 = end64;
     }
-    if (myStart > end) {
-        myStart = end;
+    if (myStart64 > end64) {
+        myStart64 = end64;
     }
+    int32_t myStart = static_cast<int32_t>(myStart64);
+    int32_t myEnd = static_cast<int32_t>(myEnd64);
 
     int32_t total = Coo2CsrWarpInclusiveScan(
         rowCount, csrRowPtr, myStart, myEnd, lane, idxBase);
@@ -573,15 +573,18 @@ Coo2CsrFusedSimtCompute(
     if (threadIdx.x < kCoo2CsrWarpSize) {
         constexpr int32_t kScanWidth = static_cast<int32_t>(kCoo2CsrWarpSize);
         int32_t lane = static_cast<int32_t>(threadIdx.x);
-        int32_t elemPerThread = (m + kScanWidth - 1) / kScanWidth;
-        int32_t myStart = lane * elemPerThread;
-        int32_t myEnd = myStart + elemPerThread;
-        if (myEnd > m) {
-            myEnd = m;
+        int64_t m64 = static_cast<int64_t>(m);
+        int64_t elemPerThread = (m64 + kScanWidth - 1) / kScanWidth;
+        int64_t myStart64 = static_cast<int64_t>(lane) * elemPerThread;
+        int64_t myEnd64 = myStart64 + elemPerThread;
+        if (myEnd64 > m64) {
+            myEnd64 = m64;
         }
-        if (myStart > m) {
-            myStart = m;
+        if (myStart64 > m64) {
+            myStart64 = m64;
         }
+        int32_t myStart = static_cast<int32_t>(myStart64);
+        int32_t myEnd = static_cast<int32_t>(myEnd64);
         (void)Coo2CsrWarpInclusiveScan(
             rowCount, csrRowPtr, myStart, myEnd, lane, idxBase);
         if (lane == 0) {
