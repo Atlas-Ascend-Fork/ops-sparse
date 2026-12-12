@@ -6,7 +6,7 @@ coo_set_strided_batch 算子用于设置 COO（Coordinate）格式稀疏矩阵�
 
 本算子为**纯 host 描述符操作**：`aclsparseCooSetStridedBatch` 将 batchCount 与 batchStride 写入描述符，使单个 COO 描述符可表达 batch 化稀疏矩阵。全程**不启动 NPU kernel、不涉及 stream 同步、无 NPU 计算**。语义与 cuSPARSE 完全对齐，便于 cuSPARSE 用户无缝迁移。
 
-batchStride 为相邻两个 batch 的 `cooRowInd` / `cooColInd` / `cooValues` 起始地址间的**元素偏移**（非字节偏移）。特殊值 `0` 表示广播——所有 batch 共享同一组 row/col/values 数组（同一稀疏模式广播到全部 batch，对齐 cuSPARSE 官方样例与本仓 BSR 的 0=广播约定）；此时数组实际长度仍为 `nnz`。其余合法取值必须满足 `batchStride >= nnz`，即用户数组按 `[batchStride * batchCount]` 元素布局，第 `i` 个 batch 的数组起始偏移为 `batchStride * i`。
+batchStride 为相邻两个 batch 的 `cooRowInd` / `cooColInd` / `cooValues` 起始地址间的**元素偏移**（非字节偏移）。特殊值 `0` 表示广播——所有 batch 共享同一组 row/col/values 数组（同一稀疏模式广播到全部 batch，对齐 cuSPARSE 官方样例与本仓 BSR 的 0=广播约定）；此时数组实际长度仍为 `nnz`。其余合法取值必须满足 `batchStride >= nnz`，每个数组至少覆盖 `(batchCount - 1) * batchStride + nnz` 个元素，第 `i` 个 batch 的数组起始偏移为 `batchStride * i`。
 
 batchCount 的读回由配套算子 [aclsparseSpMatGetStridedBatch](../spmat_get_strided_batch/README.md)（sparse/spmat_get_strided_batch/）提供，两者构成 Set/Get 闭环。
 

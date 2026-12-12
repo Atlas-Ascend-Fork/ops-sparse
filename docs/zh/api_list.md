@@ -1294,7 +1294,7 @@ aclsparseStatus_t aclsparseCooSetStridedBatch(
 );
 ```
 
-**功能**：设置 COO 稀疏矩阵描述符的 batch 数与 batch 步长（对标 cuSPARSE `cusparseCooSetStridedBatch`），使单个 COO 描述符可表达 batch 化稀疏矩阵。`batchStride` 为相邻两个 batch 的 `cooRowInd` / `cooColInd` / `cooValues` 起始地址间的**元素偏移**（非字节偏移）；`batchStride = 0` 表示广播——所有 batch 共享同一组 row/col/values 数组（同一稀疏模式广播到全部 batch，数组长度仍为 `nnz`，对齐 cuSPARSE 官方样例与本仓 BSR 的 0=广播约定）；其余合法取值必须满足 `batchStride >= nnz`，即用户数组按 `[batchStride * batchCount]` 元素布局，第 `i` 个 batch 的数组起始偏移为 `batchStride * i`。纯 host 描述符操作，不启动 NPU kernel；可对同一描述符多次调用，后值覆盖前值。
+**功能**：设置 COO 稀疏矩阵描述符的 batch 数与 batch 步长（对标 cuSPARSE `cusparseCooSetStridedBatch`），使单个 COO 描述符可表达 batch 化稀疏矩阵。`batchStride` 为相邻两个 batch 的 `cooRowInd` / `cooColInd` / `cooValues` 起始地址间的**元素偏移**（非字节偏移）；`batchStride = 0` 表示广播——所有 batch 共享同一组 row/col/values 数组（同一稀疏模式广播到全部 batch，数组长度仍为 `nnz`，对齐 cuSPARSE 官方样例与本仓 BSR 的 0=广播约定）；其余合法取值必须满足 `batchStride >= nnz`，每个数组至少覆盖 `(batchCount - 1) * batchStride + nnz` 个元素，第 `i` 个 batch 的数组起始偏移为 `batchStride * i`。纯 host 描述符操作，不启动 NPU kernel；可对同一描述符多次调用，后值覆盖前值。
 
 **参数说明**：
 
