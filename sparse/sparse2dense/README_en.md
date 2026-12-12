@@ -130,7 +130,7 @@ Neither architecture supports float64, and passing an unsupported type returns `
 - The device memory of matB is zeroed internally by the operator (arch35: the hot path is SIMT uint64 grid-stride, and `nnz=0`/empty matrices use `aclrtMemsetAsync`; arch22: the zeroing kernel covers all storage buffers including ld padding). The caller does not need to zero it beforehand.
 - NaN (including its payload), `+Inf`, `-Inf`, `+0`, `-0`, and ordinary finite non-zero values are all copied bit-wise,
   and no numerical computation or type conversion is performed.
-- Zero-dimension matrices, all-zero matrices, and all-non-zero matrices are supported. When `nnz=0`, the output is zeroed and the API returns directly (arch35 does not launch a kernel; arch22 defines the output by the zeroing kernel).
+- arch35 supports zero-dimension matrices; arch22 returns `ACL_SPARSE_STATUS_INVALID_VALUE` when rows or cols is 0. Both architectures support all-zero and all-non-zero matrices. When `nnz=0`, the output is zeroed and the API returns directly (arch35 does not launch a kernel; arch22 defines the output by the zeroing kernel).
 - The matrix row count and column count must not exceed `INT32_MAX`.
 
 ## workspace and Lifecycle
@@ -146,8 +146,8 @@ Neither architecture supports float64, and passing an unsupported type returns `
 |--------|------|
 | `ACL_SPARSE_STATUS_SUCCESS` | Success |
 | `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR` | handle is NULL |
-| `ACL_SPARSE_STATUS_INVALID_VALUE` | matA/matB is NULL; bufferSize is NULL; the stream is not set; dimensions do not match; matB.values is NULL during **execute**; nnz>0 but idxs/values is NULL |
-| `ACL_SPARSE_STATUS_NOT_SUPPORTED` | The format is not CSR/CSC/COO; the index type is not I32; the value type is not in the supported list; the value types of matA/matB are inconsistent; alg is not DEFAULT; m/n exceeds INT32_MAX |
+| `ACL_SPARSE_STATUS_INVALID_VALUE` | matA/matB is NULL; bufferSize is NULL; the stream is not set; dimensions do not match; matB.values is NULL during **execute**; nnz>0 but idxs/values is NULL. On arch22 this also covers zero rows or columns, m or n above INT32_MAX, a format other than CSR/CSC/COO, a non-I32 index type, a non-DEFAULT alg, or a matA/matB value-type mismatch. |
+| `ACL_SPARSE_STATUS_NOT_SUPPORTED` | Both architectures return this for an unsupported value type. On arch35 this also covers a format other than CSR/CSC/COO, a non-I32 index type, a non-DEFAULT alg, a matA/matB value-type mismatch, or m/n above INT32_MAX. |
 | `ACL_SPARSE_STATUS_INTERNAL_ERROR` | During execute, obtaining the AIV core count fails or the result is 0 (Atlas A2/A3, Ascend 950); in the empty matrix or nnz=0 path of Ascend 950, the output zeroing `aclrtMemsetAsync` fails |
 | `ACL_SPARSE_STATUS_EXECUTION_FAILED` | The Ascend 950 execute detects that kernel enqueue fails |
 

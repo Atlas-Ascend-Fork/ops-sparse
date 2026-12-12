@@ -130,7 +130,7 @@ arch22 实现支持以下 value 类型（无 int32，含 complex64），`matA` �
 - matB 的 Device 内存由算子内部清零（arch35：热路径为 SIMT uint64 grid-stride，`nnz=0`/空矩阵走 `aclrtMemsetAsync`；arch22：清零 kernel，覆盖全部存储缓冲含 ld padding），调用方无需预先清零。
 - NaN（包括其 payload）、`+Inf`、`-Inf`、`+0`、`-0` 和普通有限非零值均按位搬运，
   不执行数值计算或类型转换。
-- 支持零维矩阵、全零矩阵和全非零矩阵。`nnz=0` 时输出清零后直接返回（arch35 不 launch kernel；arch22 由清零 kernel 承接输出定义）。
+- arch35 支持零维矩阵；arch22 对 rows/cols 为 0 的输入返回 `ACL_SPARSE_STATUS_INVALID_VALUE`。两架构均支持全零矩阵和全非零矩阵。`nnz=0` 时输出清零后直接返回（arch35 不 launch kernel；arch22 由清零 kernel 承接输出定义）。
 - 矩阵行数、列数不可超过 `INT32_MAX`。
 
 ## Workspace 与生命周期
@@ -146,8 +146,8 @@ arch22 实现支持以下 value 类型（无 int32，含 complex64），`matA` �
 |--------|------|
 | `ACL_SPARSE_STATUS_SUCCESS` | 成功 |
 | `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR` | handle 为 NULL |
-| `ACL_SPARSE_STATUS_INVALID_VALUE` | matA/matB 为 NULL；bufferSize 为 NULL；stream 未设置；维度不匹配；**execute** 时 matB.values 为 NULL；nnz>0 但 idxs/values 为 NULL |
-| `ACL_SPARSE_STATUS_NOT_SUPPORTED` | 格式非 CSR/CSC/COO；索引类型非 I32；值类型不在支持列表；matA/matB 值类型不一致；alg 非 DEFAULT；m/n 超过 INT32_MAX |
+| `ACL_SPARSE_STATUS_INVALID_VALUE` | matA/matB 为 NULL；bufferSize 为 NULL；stream 未设置；维度不匹配；**execute** 时 matB.values 为 NULL；nnz>0 但 idxs/values 为 NULL。arch22 还包括行数或列数为 0 或超过 INT32_MAX、格式非 CSR/CSC/COO、索引类型非 I32、alg 非 DEFAULT 或 matA/matB 值类型不一致。 |
+| `ACL_SPARSE_STATUS_NOT_SUPPORTED` | 两架构均包括值类型不在支持列表。arch35 还包括格式非 CSR/CSC/COO、索引类型非 I32、alg 非 DEFAULT、matA/matB 值类型不一致或 m/n 超过 INT32_MAX。 |
 | `ACL_SPARSE_STATUS_INTERNAL_ERROR` | execute 时获取 AIV 核数失败或结果为 0（Atlas A2/A3、Ascend 950）；Ascend 950 的空矩阵或 nnz=0 路径中，输出清零 `aclrtMemsetAsync` 失败 |
 | `ACL_SPARSE_STATUS_EXECUTION_FAILED` | Ascend 950 execute 时检测到 kernel 入队失败 |
 
