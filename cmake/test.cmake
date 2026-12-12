@@ -73,7 +73,6 @@ function(ops_sparse_add_test operator link_lib)
         ${_ops_sparse_ascendc_runtime_lib}
         ${_ops_sparse_ascendcl_lib}
         ${_ops_sparse_libc_sec}
-        ascendcl
         tiling_api
         platform
         unified_dlog
@@ -236,7 +235,6 @@ function(ops_sparse_add_gtest_tests operator link_lib)
         ${_ops_sparse_ascendc_runtime_lib}
         ${_ops_sparse_ascendcl_lib}
         ${_ops_sparse_libc_sec}
-        ascendcl
         tiling_api
         platform
         unified_dlog
