@@ -20,6 +20,16 @@
 
 constexpr uint32_t kCcsrgeam2GeneralThreads = 512;
 
+struct Ccsrgeam2StageGeneralParams {
+    enum : uint32_t {
+        First, End, Rows, Columns, NnzA, NnzB, BaseA, BaseB, BaseC, OutputLimit, Block,
+        AlphaReal, AlphaImag, BetaReal, BetaImag, Count
+    };
+    static constexpr uint32_t kUbAlignment = 32;
+    static constexpr uint32_t kWordsPerUbBlock = kUbAlignment / sizeof(uint32_t);
+    static constexpr uint32_t kStorageWords = (Count + kWordsPerUbBlock - 1) / kWordsPerUbBlock * kWordsPerUbBlock;
+};
+
 __simt_callee__ __attribute__((always_inline)) inline void Ccsrgeam2StoreStaged(
     __ubuf__ int32_t *__restrict__ stagedCols, __ubuf__ float *__restrict__ stagedVals,
     uint32_t slot, int32_t col, Ccsrgeam2Coefficient value)
@@ -280,40 +290,21 @@ __simt_callee__ __attribute__((always_inline)) inline bool Ccsrgeam2CheckGeneral
     return true;
 }
 
-__simt_vf__ __aicore__ __launch_bounds__(kCcsrgeam2GeneralThreads) inline void Ccsrgeam2StageGeneral(
+__simt_callee__ __attribute__((always_inline)) inline bool Ccsrgeam2StageGeneralRows(
     __gm__ const int32_t *__restrict__ rowA, __gm__ const int32_t *__restrict__ colA,
     __gm__ const float *__restrict__ valA, __gm__ const int32_t *__restrict__ rowB,
     __gm__ const int32_t *__restrict__ colB, __gm__ const float *__restrict__ valB,
-    __gm__ const int32_t *__restrict__ rowC, __gm__ uint32_t *__restrict__ flags,
-    __ubuf__ int32_t *__restrict__ stagedCols, __ubuf__ float *__restrict__ stagedVals,
-    __ubuf__ uint32_t *__restrict__ outMeta, __ubuf__ uint32_t *__restrict__ warpErr,
-    uint32_t first, uint32_t end, int32_t m, int32_t n, int32_t nnzA, int32_t nnzB,
-    int32_t baseA, int32_t baseB, int32_t baseC, uint32_t outputLimit, uint32_t block,
-    float ar, float ai, float br, float bi)
+    __gm__ const int32_t *__restrict__ rowC, __ubuf__ int32_t *__restrict__ stagedCols,
+    __ubuf__ float *__restrict__ stagedVals, uint32_t first, uint32_t end, uint32_t outStart,
+    uint32_t outEnd, int32_t n, int32_t nnzA, int32_t nnzB, int32_t baseA, int32_t baseB, int32_t baseC,
+    uint32_t lane, uint32_t warp, __ubuf__ const uint32_t *__restrict__ params)
 {
+    using Params = Ccsrgeam2StageGeneralParams;
     constexpr uint32_t width = kCsrgeam2WarpSize;
-    constexpr uint32_t warps = kCcsrgeam2GeneralThreads / width;
-    const uint32_t tid = threadIdx.x;
-    const uint32_t lane = tid % width;
-    const uint32_t warp = tid / width;
-    uint32_t outStart = 0;
-    uint32_t outEnd = 0;
-    bool rangeOk = false;
-    const bool capacityOk = Ccsrgeam2CheckGeneralCapacity(rowA, rowB, rowC, first, end, m, nnzA, nnzB,
-        baseA, baseB, baseC, outputLimit, outStart, outEnd, rangeOk);
-    if (!tid) {
-        outMeta[0] = capacityOk ? outStart : 0u;
-        outMeta[1] = capacityOk ? (outEnd - outStart) : 0u;
-    }
-    if (!capacityOk) {
-        if (!tid) {
-            flags[block] = !rangeOk ? 1u : kCcsrgeam2NeedsGeneralValidation;
-            asc_threadfence();
-        }
-        return;
-    }
-    const Ccsrgeam2Coefficient alpha{ar, ai};
-    const Ccsrgeam2Coefficient beta{br, bi};
+    const Ccsrgeam2Coefficient alpha{__builtin_bit_cast(float, params[Params::AlphaReal]),
+        __builtin_bit_cast(float, params[Params::AlphaImag])};
+    const Ccsrgeam2Coefficient beta{__builtin_bit_cast(float, params[Params::BetaReal]),
+        __builtin_bit_cast(float, params[Params::BetaImag])};
     bool valid = true;
     for (uint32_t baseR = first + warp * width; baseR < end; baseR += kCcsrgeam2GeneralThreads) {
         const uint32_t r = baseR + lane;
@@ -333,9 +324,54 @@ __simt_vf__ __aicore__ __launch_bounds__(kCcsrgeam2GeneralThreads) inline void C
                 colA, valA, colB, valB, stagedCols, stagedVals, alpha, beta);
         }
     }
+    return valid;
+}
+
+__simt_vf__ __aicore__ __launch_bounds__(kCcsrgeam2GeneralThreads) inline void Ccsrgeam2StageGeneral(
+    __gm__ const int32_t *__restrict__ rowA, __gm__ const int32_t *__restrict__ colA,
+    __gm__ const float *__restrict__ valA, __gm__ const int32_t *__restrict__ rowB,
+    __gm__ const int32_t *__restrict__ colB, __gm__ const float *__restrict__ valB,
+    __gm__ const int32_t *__restrict__ rowC, __gm__ uint32_t *__restrict__ flags,
+    __ubuf__ int32_t *__restrict__ stagedCols, __ubuf__ float *__restrict__ stagedVals,
+    __ubuf__ uint32_t *__restrict__ outMeta, __ubuf__ uint32_t *__restrict__ warpErr,
+    __ubuf__ const uint32_t *__restrict__ params)
+{
+    using Params = Ccsrgeam2StageGeneralParams;
+    constexpr uint32_t width = kCsrgeam2WarpSize;
+    constexpr uint32_t warps = kCcsrgeam2GeneralThreads / width;
+    const uint32_t first = params[Params::First];
+    const uint32_t end = params[Params::End];
+    const int32_t n = static_cast<int32_t>(params[Params::Columns]);
+    const int32_t nnzA = static_cast<int32_t>(params[Params::NnzA]);
+    const int32_t nnzB = static_cast<int32_t>(params[Params::NnzB]);
+    const int32_t baseA = static_cast<int32_t>(params[Params::BaseA]);
+    const int32_t baseB = static_cast<int32_t>(params[Params::BaseB]);
+    const int32_t baseC = static_cast<int32_t>(params[Params::BaseC]);
+    const uint32_t tid = threadIdx.x;
+    const uint32_t lane = tid % width;
+    const uint32_t warp = tid / width;
+    uint32_t outStart = 0;
+    uint32_t outEnd = 0;
+    bool rangeOk = false;
+    const bool capacityOk = Ccsrgeam2CheckGeneralCapacity(rowA, rowB, rowC, first, end,
+        static_cast<int32_t>(params[Params::Rows]), nnzA, nnzB, baseA, baseB, baseC, params[Params::OutputLimit],
+        outStart, outEnd, rangeOk);
+    if (!tid) {
+        outMeta[0] = capacityOk ? outStart : 0u;
+        outMeta[1] = capacityOk ? (outEnd - outStart) : 0u;
+    }
+    if (!capacityOk) {
+        if (!tid) {
+            flags[params[Params::Block]] = !rangeOk ? 1u : kCcsrgeam2NeedsGeneralValidation;
+            asc_threadfence();
+        }
+        return;
+    }
+    const bool valid = Ccsrgeam2StageGeneralRows(rowA, colA, valA, rowB, colB, valB, rowC, stagedCols,
+        stagedVals, first, end, outStart, outEnd, n, nnzA, nnzB, baseA, baseB, baseC, lane, warp, params);
     const uint32_t any = Ccsrgeam2ReduceWarpErr(valid, lane, warp, warps, warpErr);
     if (!tid) {
-        flags[block] = any ? 1u : 0u;
+        flags[params[Params::Block]] = any ? 1u : 0u;
     }
     asc_threadfence();
 }

@@ -841,16 +841,39 @@ extern "C" __schedmode__(1) __global__ __aicore__ void ccsrgeam2_checked_staged_
     alignas(32) __ubuf__ float stagedVals[2 * kCcsrgeam2GeneralStageCap];
     alignas(32) __ubuf__ uint32_t outMeta[8];
     alignas(32) __ubuf__ uint32_t warpErrors[kCcsrgeam2GeneralThreads / kCsrgeam2WarpSize];
+    using Params = Ccsrgeam2StageGeneralParams;
+    alignas(Params::kUbAlignment) __ubuf__ uint32_t params[Params::kStorageWords];
+    // Keep the static UB within the arch35 space left after reserves and minimum Data Cache.
+    constexpr uint32_t staticUbLimit = (256 - 8 - 32) * 1024;
+    static_assert(sizeof(stagedCols) + sizeof(stagedVals) + sizeof(outMeta) + sizeof(warpErrors) +
+        sizeof(params) <= staticUbLimit);
     const auto range = Ccsrgeam2PrepareCheckedRange(t, check);
     Ccsrgeam2Coefficient alpha{};
     Ccsrgeam2Coefficient beta{};
     Ccsrgeam2ReadScalars(t, alpha, beta);
+    params[Params::First] = range.first;
+    params[Params::End] = range.end;
+    params[Params::Rows] = static_cast<uint32_t>(t.m);
+    params[Params::Columns] = static_cast<uint32_t>(check.n);
+    params[Params::NnzA] = static_cast<uint32_t>(t.nnzA);
+    params[Params::NnzB] = static_cast<uint32_t>(t.nnzB);
+    params[Params::BaseA] = static_cast<uint32_t>(t.baseA);
+    params[Params::BaseB] = static_cast<uint32_t>(t.baseB);
+    params[Params::BaseC] = static_cast<uint32_t>(t.baseC);
+    params[Params::OutputLimit] = check.disjointOutputLimit;
+    params[Params::Block] = range.block;
+    params[Params::AlphaReal] = __builtin_bit_cast(uint32_t, alpha.real);
+    params[Params::AlphaImag] = __builtin_bit_cast(uint32_t, alpha.imag);
+    params[Params::BetaReal] = __builtin_bit_cast(uint32_t, beta.real);
+    params[Params::BetaImag] = __builtin_bit_cast(uint32_t, beta.imag);
+    // Publish the scalar stores before SIMT threads read the UB parameters.
+    AscendC::SetFlag<AscendC::HardEvent::S_V>(EVENT_ID0);
+    AscendC::WaitFlag<AscendC::HardEvent::S_V>(EVENT_ID0);
+    // Thirteen pointers use the 104 B available in the SIMT parameter registers.
     asc_vf_call<Ccsrgeam2StageGeneral>(dim3{kCcsrgeam2GeneralThreads},
         (__gm__ const int32_t *)rowA, (__gm__ const int32_t *)colA, (__gm__ const float *)valA,
         (__gm__ const int32_t *)rowB, (__gm__ const int32_t *)colB, (__gm__ const float *)valB,
-        (__gm__ const int32_t *)rowC, range.flags, stagedCols, stagedVals, outMeta, warpErrors,
-        range.first, range.end, t.m, check.n, t.nnzA, t.nnzB, t.baseA, t.baseB, t.baseC,
-        check.disjointOutputLimit, range.block, alpha.real, alpha.imag, beta.real, beta.imag);
+        (__gm__ const int32_t *)rowC, range.flags, stagedCols, stagedVals, outMeta, warpErrors, params);
     if (range.blocks > 1) {
         // All blocks must publish their flags before any block can commit output.
         AscendC::SyncAll<true>();
