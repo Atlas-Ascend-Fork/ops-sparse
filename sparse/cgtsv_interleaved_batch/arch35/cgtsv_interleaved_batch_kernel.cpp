@@ -325,16 +325,17 @@ __simt_vf__ __aicore__ __launch_bounds__(kCgtsvInterleavedBatchMaxThreads) inlin
     if (rank < activeThreads) {
         const int64_t arrays = algo == 0 ? 1 : 3;
         const System sys{dl, d, du, x, scratch + static_cast<int64_t>(rank) * arrays * m, batchCount, m};
+        // The increment after the last batch can exceed the public int32_t batch count.
         if (algo == 0) {
-            for (int32_t batch = rank; batch < batchCount; batch += activeThreads) {
+            for (int64_t batch = rank; batch < batchCount; batch += activeThreads) {
                 SolveThomas(sys, batch);
             }
         } else if (algo == 1) {
-            for (int32_t batch = rank; batch < batchCount; batch += activeThreads) {
+            for (int64_t batch = rank; batch < batchCount; batch += activeThreads) {
                 SolveLu(sys, batch);
             }
         } else {
-            for (int32_t batch = rank; batch < batchCount; batch += activeThreads) {
+            for (int64_t batch = rank; batch < batchCount; batch += activeThreads) {
                 SolveQr(sys, batch);
             }
         }
