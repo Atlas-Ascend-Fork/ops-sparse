@@ -27,13 +27,12 @@
 #include <gtest/gtest.h>
 #include <complex>
 #include <cstring>
-#include <random>
 #include <type_traits>
 #include <vector>
 
 #include "acl/acl_base_rt.h"
 #include "cann_ops_sparse.h"
-#include "fill.h"
+#include "gather_payload.h"
 #include "test_common.h"
 #include "gather_golden.h"
 #include "gather_npu_wrapper.h"
@@ -116,7 +115,6 @@ TEST_P(GatherTest, Gather)
     std::cout << "==== " << p.case_name << " ==== vec_size=" << p.vec_size << " nnz=" << p.nnz
               << " value_type=" << p.value_type << " idx_base=" << p.idx_base << "\n";
 
-    std::mt19937 rng(p.seed);
     HandleManager handle;
     handle.setStream(stream_);
 
@@ -126,22 +124,16 @@ TEST_P(GatherTest, Gather)
     int match_count = 0;
 
     // c++17 不支持模板 lambda，用 auto 实参 + match_case
-    auto match_case = [&match_count, &p, &rng, &handle, &cfg, &pass](
-                          aclDataType aclFloat_t, auto float_v, aclsparseIndexType_t aclIndex_t, auto int_v) -> void {
+    auto match_case = [&match_count, &p, &handle, &cfg, &pass](aclDataType aclFloat_t, auto float_v,
+                                                               aclsparseIndexType_t aclIndex_t, auto int_v) -> void {
         using float_t = decltype(float_v);
         using int_t = decltype(int_v);
         if (p.value_type == aclFloat_t && p.idx_type == aclIndex_t) {
             match_count += 1;
-            std::uniform_int_distribution<int_t> idxDist(p.idx_base, p.vec_size - 1 + p.idx_base);
-            auto YHost = makeDense<float_t>(p.vec_size, -2.0, 2.0, p.seed);
-            std::vector<int_t> indices(p.nnz);
-            for (auto& i : indices) {
-                i = idxDist(rng);
-            }
-            std::vector<float_t> golden = GatherGolden<float_t, int_t>(YHost, indices, p.idx_base);
-            std::vector<float_t> output =
-                GatherNpu<float_t, int_t>(handle, YHost, indices, p.value_type, p.idx_type, p.idx_base);
-            pass = Verifier::verifyVector(ToVerifyVector(output), ToVerifyVector(golden), cfg, p.case_name);
+            const auto data = makeGatherHostCase<float_t, int_t>(p);
+            const auto output = GatherNpu<float_t, int_t>(handle, data.values, data.indices, p.value_type, p.idx_type,
+                                                          p.idx_base);
+            pass = Verifier::verifyVector(ToVerifyVector(output), ToVerifyVector(data.expected), cfg, p.case_name);
         }
     };
 

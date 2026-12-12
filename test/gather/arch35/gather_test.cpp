@@ -23,16 +23,14 @@
 #include <gtest/gtest.h>
 #include "acl/acl_base_rt.h"
 #include "cann_ops_sparse.h"
-#include "fill.h"
+#include "gather_payload.h"
 #include "test_common.h"
-#include "gather_golden.h"
 #include "gather_npu_wrapper.h"
 #include "gather_param.h"
 #include "gather_stride_test.h"
 #include "aclsparse_descr_internal.h"
 
 #include <cstring>
-#include <random>
 #include <string>
 #include <vector>
 
@@ -62,35 +60,27 @@ TEST_P(GatherTest, Gather)
 
     std::cout << "==== " << p.case_name << " ==== vec_size=" << p.vec_size << " nnz=" << p.nnz << "\n";
 
-    std::mt19937 rng(p.seed);
     HandleManager handle;
     handle.setStream(stream_);
 
-    VerifyConfig cfg;
-    cfg.SetMode(PrecisionMode::EXACT);
     bool pass = false;
     int match_count = 0;
 
     // c++17 don't support template lambda
-    auto match_case = [&match_count, &p, &rng, &handle, &cfg, &pass](
-                          aclDataType aclFloat_t, auto float_v, aclsparseIndexType_t aclIndex_t, auto int_v) -> void {
+    auto match_case = [&match_count, &p, &handle, &pass](aclDataType aclFloat_t, auto float_v,
+                                                         aclsparseIndexType_t aclIndex_t, auto int_v) -> void {
         using float_t = decltype(float_v);
         using int_t = decltype(int_v);
         if (p.value_type == aclFloat_t && p.idx_type == aclIndex_t) {
             match_count += 1;
-            std::uniform_int_distribution<int_t> idxDist(p.idx_base, p.vec_size - 1 + p.idx_base);
-            auto YHost = makeDense<float_t>(p.vec_size, -2.0, 2.0, p.seed);
-            std::vector<int_t> indices(p.nnz);
-            for (auto& i : indices) {
-                i = idxDist(rng);
-            }
-            std::vector<float_t> golden = GatherGolden<float_t, int_t>(YHost, indices, p.idx_base);
-            std::vector<float_t> output =
-                GatherNpu<float_t, int_t>(handle, YHost, indices, p.value_type, p.idx_type, p.idx_base);
-            // Verifier::verifyVector 仅支持 float32 类型
-            pass = Verifier::verifyVector(
-                std::vector<float>(output.begin(), output.end()), std::vector<float>(golden.begin(), golden.end()), cfg,
-                p.case_name);
+            const auto data = makeGatherHostCase<float_t, int_t>(p);
+            const auto output = GatherNpu<float_t, int_t>(handle, data.values, data.indices, p.value_type, p.idx_type,
+                                                          p.idx_base);
+            // Gather is a pure bit copy: compare every payload byte.  Narrowing
+            // FP64/complex64 payloads to float loses low bits and hides errors.
+            pass = output.size() == data.expected.size() &&
+                   (output.empty() ||
+                    std::memcmp(output.data(), data.expected.data(), output.size() * sizeof(float_t)) == 0);
         }
     };
     // bf16 type don't exist on host
