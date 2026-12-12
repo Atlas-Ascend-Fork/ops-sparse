@@ -19,12 +19,15 @@
 #include "cgtsv_interleaved_batch_workspace.h"
 
 #if !defined(OPS_SPARSE_CGTSV_INTERLEAVED_BATCH_ARCH35)
-bool CgtsvInterleavedBatchWorkspaceBytes(int algo, int m, int batchCount, size_t &bytes)
+aclsparseStatus_t CgtsvInterleavedBatchWorkspaceBytes(int algo, int m, int batchCount, size_t &bytes)
 {
     // No AI Vector core count is meaningful here; the layout only depends on the core count
     // through the in-flight slot bound, which the unsupported build never launches.
     uint32_t activeThreads = 0;
-    return cgtsv_interleaved_batch::WorkspaceBytes(algo, m, batchCount, 1u, bytes, activeThreads);
+    if (!cgtsv_interleaved_batch::WorkspaceBytes(algo, m, batchCount, 1u, bytes, activeThreads)) {
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    return ACL_SPARSE_STATUS_SUCCESS;
 }
 
 aclsparseStatus_t CgtsvInterleavedBatchDispatch(aclsparseHandle_t, int, int,

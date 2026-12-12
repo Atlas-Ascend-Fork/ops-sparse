@@ -41,9 +41,13 @@ aclsparseStatus_t BuildLayout(int algo, int m, int batchCount, size_t &bytes, Cg
 {
     const uint32_t cores = GetAivCoreCount();
     uint32_t activeThreads = 0;
-    if (cores == 0 || !cgtsv_interleaved_batch::WorkspaceBytes(algo, m, batchCount, cores, bytes, activeThreads)) {
-        OP_LOGE(kApiTag, "workspace layout failed: algo=%d m=%d batchCount=%d cores=%u", algo, m, batchCount, cores);
+    if (cores == 0) {
+        OP_LOGE(kApiTag, "failed to query available AIV core count");
         return ACL_SPARSE_STATUS_INTERNAL_ERROR;
+    }
+    if (!cgtsv_interleaved_batch::WorkspaceBytes(algo, m, batchCount, cores, bytes, activeThreads)) {
+        OP_LOGE(kApiTag, "workspace layout failed: algo=%d m=%d batchCount=%d cores=%u", algo, m, batchCount, cores);
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
     tiling = CgtsvInterleavedBatchTilingData{};
     tiling.algo = algo;
@@ -72,10 +76,10 @@ aclsparseStatus_t BuildLayout(int algo, int m, int batchCount, size_t &bytes, Cg
 }
 }  // namespace
 
-bool CgtsvInterleavedBatchWorkspaceBytes(int algo, int m, int batchCount, size_t &bytes)
+aclsparseStatus_t CgtsvInterleavedBatchWorkspaceBytes(int algo, int m, int batchCount, size_t &bytes)
 {
     CgtsvInterleavedBatchTilingData tiling{};
-    return BuildLayout(algo, m, batchCount, bytes, tiling) == ACL_SPARSE_STATUS_SUCCESS;
+    return BuildLayout(algo, m, batchCount, bytes, tiling);
 }
 
 aclsparseStatus_t CgtsvInterleavedBatchDispatch(aclsparseHandle_t handle, int algo, int m,

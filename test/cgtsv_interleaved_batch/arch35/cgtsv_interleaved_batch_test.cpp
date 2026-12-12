@@ -494,16 +494,15 @@ TEST_F(CgtsvInterleavedBatchContractTest, LargeBatchNeedsSeveralRounds)
     }
 }
 
-TEST_F(CgtsvInterleavedBatchContractTest, OutOfBandCornersAreNotRead)
+TEST_F(CgtsvInterleavedBatchContractTest, OutOfBandCornersDoNotAffectSolution)
 {
-    // dl[0] and du[m-1] lie outside the tridiagonal band and are never referenced by the solvers, so
-    // non-finite values there must not change the solution of any batch. The two sizes cover both parities
-    // of the pivot construction, so the last elimination step runs with and without a row swap.
+    // The first two sizes cover both parities of the pivot construction on the resident path.
+    // With 2200 rows, one system exceeds the resident buffer, so the test also covers the GM path.
     VerifyConfig cfg;
     ApplyTaskTolerance(cfg);
     const C64 poison{std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()};
     const int bc = 17;
-    for (int m : {63, 64}) {
+    for (int m : {63, 64, 2200}) {
         const std::vector<CgtsvBatch> systems = {MakeKnownSolution(m, bc, 23u), MakePivot(m, bc, 23u)};
         for (size_t kind = 0; kind < systems.size(); ++kind) {
             const CgtsvBatch &data = systems[kind];

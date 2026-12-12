@@ -93,11 +93,7 @@ aclsparseStatus_t Validate(aclsparseHandle_t handle, int algo, int m, int batchC
         OP_LOGE(kApiTag, "handle stream validation failed: status=%d", static_cast<int>(streamStatus));
         return streamStatus;
     }
-    if (!CgtsvInterleavedBatchWorkspaceBytes(algo, m, batchCount, bytes)) {
-        OP_LOGE(kApiTag, "workspace size is not representable: algo=%d m=%d batchCount=%d", algo, m, batchCount);
-        return ACL_SPARSE_STATUS_INVALID_VALUE;
-    }
-    return ACL_SPARSE_STATUS_SUCCESS;
+    return CgtsvInterleavedBatchWorkspaceBytes(algo, m, batchCount, bytes);
 }
 }  // namespace
 

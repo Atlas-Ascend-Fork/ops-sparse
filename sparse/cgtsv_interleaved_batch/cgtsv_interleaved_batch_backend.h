@@ -23,7 +23,7 @@
 
 #include "cann_ops_sparse.h"
 
-bool CgtsvInterleavedBatchWorkspaceBytes(int algo, int m, int batchCount, size_t &bytes);
+aclsparseStatus_t CgtsvInterleavedBatchWorkspaceBytes(int algo, int m, int batchCount, size_t &bytes);
 
 aclsparseStatus_t CgtsvInterleavedBatchDispatch(aclsparseHandle_t handle, int algo, int m,
     aclsparseComplex64 *dl, aclsparseComplex64 *d, aclsparseComplex64 *du, aclsparseComplex64 *x,

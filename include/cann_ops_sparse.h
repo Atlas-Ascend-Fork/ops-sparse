@@ -2080,7 +2080,7 @@ aclsparseStatus_t aclsparseSgtsvInterleavedBatch_bufferSizeExt(aclsparseHandle_t
  * Solves A^(k) * x^(k) = b^(k) for k = 0, ..., batchCount-1. Each A^(k) is an m x m
  * tridiagonal matrix defined by lower diagonal dl, main diagonal d, and upper diagonal du.
  * Data layout: row-major interleaved, array[row * batchCount + batch].
- * dl[0][*] and du[m-1][*] lie outside the band and are never read.
+ * dl[0][*] and du[m-1][*] do not affect the solution. The full arrays must be readable.
  *
  * algo selects the solver; the value is never substituted:
  *   0 = Thomas (LU without pivoting),
@@ -2112,8 +2112,9 @@ aclsparseStatus_t aclsparseCgtsvInterleavedBatch(aclsparseHandle_t handle, int a
 /**
  * @brief Query workspace buffer size for aclsparseCgtsvInterleavedBatch.
  *
- * The same algo, m and batchCount always give the same byte count. The data pointers are
- * ignored by the query and may be NULL.
+ * The same algo, m and batchCount give the same byte count on the same device.
+ * The data pointers are ignored by the query and may be NULL. Failure to query
+ * the AIV core count returns ACL_SPARSE_STATUS_INTERNAL_ERROR.
  *
  * @param handle              IN, HOST, aclsparse handle.
  * @param algo                IN, HOST, algorithm selector (0, 1 or 2).

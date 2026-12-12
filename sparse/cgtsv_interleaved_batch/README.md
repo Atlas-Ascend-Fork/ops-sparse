@@ -64,9 +64,9 @@ aclsparseStatus_t aclsparseCgtsvInterleavedBatch(
 | handle | 输入 | aclsparseHandle_t | ops-sparse 库上下文句柄，携带 stream | Host 内存 |
 | algo | 输入 | int | 算法选择：0 = Thomas，1 = 部分选主元 LU，2 = QR | Host 内存 |
 | m | 输入 | int | 线性系统大小（行数 = 列数），需 ≥ 1 | Host 内存 |
-| dl | 输入/输出 | aclsparseComplex64* | 下对角线数组，大小为 m × batchCount（row-major interleaved）。`dl[0][k]`（即 `dl[k]`，k = 0..batchCount-1）为带外元素，求解时不读取。接口 ABI 为可写指针，求解后内容保持不变 | Device 内存 |
+| dl | 输入/输出 | aclsparseComplex64* | 下对角线数组，大小为 m × batchCount（row-major interleaved）。`dl[0][k]`（即 `dl[k]`，k = 0..batchCount-1）为带外元素，其值不影响求解结果。接口 ABI 为可写指针，求解后内容保持不变 | Device 内存 |
 | d | 输入/输出 | aclsparseComplex64* | 主对角线数组，大小为 m × batchCount（row-major interleaved），不可为 nullptr，求解后内容保持不变 | Device 内存 |
-| du | 输入/输出 | aclsparseComplex64* | 上对角线数组，大小为 m × batchCount（row-major interleaved）。`du[m-1][k]`（即 `du[(m-1)*batchCount + k]`）为带外元素，求解时不读取。接口 ABI 为可写指针，求解后内容保持不变 | Device 内存 |
+| du | 输入/输出 | aclsparseComplex64* | 上对角线数组，大小为 m × batchCount（row-major interleaved）。`du[m-1][k]`（即 `du[(m-1)*batchCount + k]`）为带外元素，其值不影响求解结果。接口 ABI 为可写指针，求解后内容保持不变 | Device 内存 |
 | x | 输入/输出 | aclsparseComplex64* | 右端项 b（输入）/ 解 x（输出），大小为 m × batchCount（row-major interleaved）。输入时为右端向量 b，计算完成后在原地址原地覆盖为解向量 x | Device 内存 |
 | batchCount | 输入 | int | 批次数（独立方程组个数），需 ≥ 1 | Host 内存 |
 | workspace | 输入 | void* | 工作区 buffer，地址必须 128 字节对齐，不可为 nullptr，大小不少于 bufferSizeExt 返回的字节数 | Device 内存 |
@@ -79,7 +79,7 @@ aclsparseStatus_t aclsparseCgtsvInterleavedBatch(
 - `m × batchCount × 8` 字节必须可寻址，否则返回 `ACL_SPARSE_STATUS_INVALID_VALUE`
 - dl、d、du、x 均不可为 nullptr
 - workspace 不可为 nullptr，且地址必须是 128 字节的整数倍；大小必须 ≥ `aclsparseCgtsvInterleavedBatch_bufferSizeExt` 返回值
-- `dl[0][k]`、`du[m-1][k]`（k = 0..batchCount-1）位于三对角带之外，求解时不会被读取，取值不影响结果
+- `dl[0][k]`、`du[m-1][k]`（k = 0..batchCount-1）位于三对角带之外，其值不影响求解结果，两个完整数组仍须可读
 - 空 `handle` 返回 `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR`；非法参数返回 `ACL_SPARSE_STATUS_INVALID_VALUE`；平台能力查询失败返回 `ACL_SPARSE_STATUS_INTERNAL_ERROR`；kernel 下发失败返回 `ACL_SPARSE_STATUS_EXECUTION_FAILED`
 - 接口为异步：返回 `ACL_SPARSE_STATUS_SUCCESS` 表示 host 侧校验与下发成功，设备侧结果在流同步后可见
 - 各 batch 之间相互独立：某个 batch 含 NaN/Inf 右端项或为奇异矩阵时，仅该 batch 的解出现 IEEE-754 的 Inf/NaN（任意 algo），其它 batch 的解不受影响
@@ -132,21 +132,13 @@ aclsparseStatus_t aclsparseCgtsvInterleavedBatch_bufferSizeExt(
 - bufferSizeInBytes 不可为 nullptr
 - 返回值 ≥ 128 字节，且为 128 字节的整数倍
 - 相同的 algo、m、batchCount 在同一设备上总是返回相同的字节数；查询与求解须使用相同的 algo、m、batchCount
+- 平台无法查询可用 AIV 核数时返回 `ACL_SPARSE_STATUS_INTERNAL_ERROR`
 
 #### 工作区布局
 
-工作区只存放"在飞"系统的中间量（每个系统回代时需要的倒易与上带），系统数多于在飞槽数时由线程分轮复用槽位，因此大小与 batchCount 不成正比：
+GM 路径的工作区按同时处理的系统分配，每个系统使用 m × 8 字节（algo=0）或 m × 24 字节（algo=1/2）。规划器考虑向量核数、每核工作集、工作区预算和分轮均衡，并按 128 字节对齐。通常以 8 MiB 为预算。如果预算不足以给每核分配一个槽，规划器使用每核最多一槽，此时工作区可能超过 8 MiB。请以同一设备上使用相同 algo、m 和 batchCount 调用 `aclsparseCgtsvInterleavedBatch_bufferSizeExt` 的返回值为准。参考设备有 56 个向量核，m=4096、batchCount=4096 时三种算法均返回 8,355,840 字节。
 
-```text
-每系统字节数  = m × 8 × (algo=0 为 1，algo=1/2 为 3)
-在飞槽数      = min(batchCount, 核数 × 每核槽数, 8 MiB 以内的槽数, 核数 × 256)
-每核槽数      = max(1, 128 KB / 每系统字节数)          （单系统工作集保持在该核数据缓存内）
-工作区字节数  = 向上取整到 128 的倍数（在飞槽数 × 每系统字节数）
-```
-
-工作区因此不超过 8 MiB，调用方的额外内存占用只由这一上界决定，并且可以整体留在片上 L2 中。唯一例外是单个系统的中间量超过约 150 KB（8 MiB / 56 核）时（algo=0 需 m > 18,724，algo=1/2 需 m > 6,241）：此时每核只保留一个槽，工作区为 `min(batchCount, 核数) × 每系统字节数`，可能超过 8 MiB。参考设备（56 个向量核）上 m=4096、batchCount=4096 的工作区：algo=0 为 8,355,840 字节，algo=1/2 为 8,355,840 字节。
-
-求解时每个线程处理一个系统、逐行递推。当一组系统的全部输入与中间量能放进片上缓冲（7 个 `m × 每组系统数` 的 complex64 平面，共不超过 120 KB），且所有分组能一轮铺满向量核时，走片上驻留路径：整组系统先搬入片上缓冲，分解与回代全程不访问全局内存，此时工作区不被读写（查询大小仍按上式返回，保证查询与执行一致）。其余规模走全局内存路径，中间量按上式写入线程私有的工作区槽位。
+求解时每个线程处理一个系统、逐行递推。当一组系统的全部输入与中间量能放进片上缓冲（7 个 `m × 每组系统数` 的 complex64 平面，共不超过 120 KB），且所有分组能一轮铺满向量核时，走片上驻留路径：整组系统先搬入片上缓冲，分解与回代全程不访问全局内存，此时工作区不被读写（仍需按查询结果提供工作区）。其余规模走全局内存路径，中间量写入线程私有的工作区槽位。
 
 ## 支持的稀疏格式
 

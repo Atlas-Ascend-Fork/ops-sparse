@@ -64,9 +64,9 @@ aclsparseStatus_t aclsparseCgtsvInterleavedBatch(
 | handle | input | aclsparseHandle_t | ops-sparse library context carrying the stream | Host |
 | algo | input | int | Solver: 0 = Thomas, 1 = LU with partial pivoting, 2 = QR | Host |
 | m | input | int | System size (rows = columns), >= 1 | Host |
-| dl | input/output | aclsparseComplex64* | Sub-diagonal, m x batchCount values (row-major interleaved). `dl[0][k]` (`dl[k]`, k = 0..batchCount-1) lies outside the band and is not read by the solver. The ABI declares the pointer writable; the content is unchanged by the solve | Device |
+| dl | input/output | aclsparseComplex64* | Sub-diagonal, m x batchCount values (row-major interleaved). `dl[0][k]` (`dl[k]`, k = 0..batchCount-1) lies outside the band and does not affect the solution. The ABI declares the pointer writable; the content is unchanged by the solve | Device |
 | d | input/output | aclsparseComplex64* | Main diagonal, m x batchCount values (row-major interleaved), never nullptr; the content is unchanged by the solve | Device |
-| du | input/output | aclsparseComplex64* | Super-diagonal, m x batchCount values (row-major interleaved). `du[m-1][k]` (`du[(m-1)*batchCount + k]`) lies outside the band and is not read by the solver. The ABI declares the pointer writable; the content is unchanged by the solve | Device |
+| du | input/output | aclsparseComplex64* | Super-diagonal, m x batchCount values (row-major interleaved). `du[m-1][k]` (`du[(m-1)*batchCount + k]`) lies outside the band and does not affect the solution. The ABI declares the pointer writable; the content is unchanged by the solve | Device |
 | x | input/output | aclsparseComplex64* | Right-hand side b on input, solution x on output, m x batchCount values (row-major interleaved). The solution overwrites b in place | Device |
 | batchCount | input | int | Number of independent systems, >= 1 | Host |
 | workspace | input | void* | Workspace buffer, 128-byte aligned, never nullptr, at least the byte count returned by bufferSizeExt | Device |
@@ -79,7 +79,7 @@ aclsparseStatus_t aclsparseCgtsvInterleavedBatch(
 - `m x batchCount x 8` bytes must be addressable, otherwise `ACL_SPARSE_STATUS_INVALID_VALUE`
 - dl, d, du and x must not be nullptr
 - workspace must not be nullptr, must be a multiple of 128 bytes and at least the size returned by `aclsparseCgtsvInterleavedBatch_bufferSizeExt`
-- `dl[0][k]` and `du[m-1][k]` (k = 0..batchCount-1) lie outside the tridiagonal band: the solver never reads them, so their values do not affect the result
+- `dl[0][k]` and `du[m-1][k]` (k = 0..batchCount-1) lie outside the tridiagonal band: their values do not affect the solution. Both full arrays must still be readable
 - A null `handle` returns `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR`; invalid parameters return `ACL_SPARSE_STATUS_INVALID_VALUE`; a failed platform query returns `ACL_SPARSE_STATUS_INTERNAL_ERROR`; a failed kernel enqueue returns `ACL_SPARSE_STATUS_EXECUTION_FAILED`
 - The call is asynchronous: `ACL_SPARSE_STATUS_SUCCESS` reports host-side validation and enqueue; the device result is visible after stream synchronization
 - Batches are independent of each other: a batch whose right-hand side contains NaN/Inf or whose matrix is singular gets IEEE-754 Inf/NaN in its own solution (for every algo); the other batches are unaffected
@@ -135,18 +135,9 @@ aclsparseStatus_t aclsparseCgtsvInterleavedBatch_bufferSizeExt(
 
 #### Workspace layout
 
-The workspace only holds the intermediate values of the systems in flight (the reciprocals and the upper bands each system needs for its back substitution). When there are more systems than slots, threads reuse their slot in later rounds, so the size does not grow with batchCount:
+The GM path allocates workspace for systems in flight. Each system uses m × 8 bytes (algo=0) or m × 24 bytes (algo=1/2). The planner considers the vector core count, per-core working set, workspace budget, and work balanced across rounds, then aligns the size to 128 bytes. The usual budget is 8 MiB. If that budget cannot fit one slot per core, the planner uses up to one slot per core and the workspace may exceed 8 MiB. Use the result of `aclsparseCgtsvInterleavedBatch_bufferSizeExt` on the same device with the same algo, m and batchCount. On the reference device with 56 vector cores, m=4096 and batchCount=4096 require 8,355,840 bytes for each algorithm.
 
-```text
-bytes per system   = m x 8 x (1 for algo=0, 3 for algo=1/2)
-slots in flight    = min(batchCount, cores x slots per core, slots that fit in 8 MiB, cores x 256)
-slots per core     = max(1, 128 KB / bytes per system)          (keeps one core's working set in its data cache)
-workspace bytes    = round up to a multiple of 128 (slots in flight x bytes per system)
-```
-
-The workspace therefore never exceeds 8 MiB: the caller's extra memory is bounded by this value alone and the whole workspace fits in the on-chip L2 cache. The only exception is a single system whose intermediate values exceed about 150 KB (8 MiB / 56 cores), i.e. m > 18,724 for algo=0 and m > 6,241 for algo=1/2: each core then keeps one slot and the workspace is `min(batchCount, cores) x bytes per system`, which may exceed 8 MiB. On the reference device (56 vector cores) the workspace of m=4096, batchCount=4096 is 8,355,840 bytes for algo=0 and 8,355,840 bytes for algo=1/2.
-
-Each thread solves one system row by row. When the inputs and the intermediate values of a whole group of systems fit in the on-chip buffer (7 planes of `m x systems per group` complex64 values, at most 120 KB) and every group gets a vector core in a single round, the on-chip resident path is taken: the group is staged in the on-chip buffer and neither the factorization nor the back substitution touches global memory, so the workspace is neither read nor written (the query still returns the size above, keeping query and execution consistent). Every other size takes the global-memory path and keeps the intermediate values in the per-thread workspace slots described above.
+Each thread solves one system row by row. When the inputs and the intermediate values of a whole group of systems fit in the on-chip buffer (7 planes of `m x systems per group` complex64 values, at most 120 KB) and every group gets a vector core in a single round, the on-chip resident path is taken: the group is staged in the on-chip buffer and neither the factorization nor the back substitution touches global memory, so the workspace is neither read nor written (the caller still provides the workspace returned by the query). Every other size takes the global-memory path and keeps the intermediate values in the per-thread workspace slots.
 
 ## Sparse formats
 
