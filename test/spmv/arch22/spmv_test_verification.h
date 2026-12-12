@@ -24,11 +24,24 @@ struct SpmvErrorLocation {
 template <typename ErrorT>
 struct SpmvVerificationState {
     size_t passCount = 0;
+    bool exceededLimit = false;
     ErrorT maxAbsError = 0;
     ErrorT worstMargin = 0;
     SpmvErrorLocation<ErrorT> maxAbsLocation;
     SpmvErrorLocation<ErrorT> mixedLocation;
 };
+
+inline bool SpmvErrorExceedsLimit(double error, double golden, const MixedToleranceParams& params)
+{
+    if (!std::isfinite(error) || !std::isfinite(golden)) {
+        return true;
+    }
+    double limit = params.maxAbsErrorLimit;
+    if (params.mantissaBits != 0) {
+        limit = std::max(limit, 32.0 * sparse_test::getUlpsAt(golden, params.mantissaBits, params.emin));
+    }
+    return error > limit;
+}
 
 template <typename T, typename GoldenT, typename ErrorT>
 void AccumulateSpmvVerification(T actual, GoldenT golden, size_t index,
@@ -39,6 +52,7 @@ void AccumulateSpmvVerification(T actual, GoldenT golden, size_t index,
     const ErrorT error = finite ? std::fabs(npuVal - cpuVal) : std::numeric_limits<ErrorT>::infinity();
     const ErrorT tolerance = static_cast<ErrorT>(params.atol) +
         static_cast<ErrorT>(params.rtol) * std::fabs(cpuVal);
+    state.exceededLimit |= SpmvErrorExceedsLimit(error, cpuVal, params);
     bool matched = finite && error <= tolerance;
     if constexpr (std::is_same_v<T, int32_t>) {
         matched = actual == golden;
@@ -90,7 +104,7 @@ int32_t Verification(const std::vector<GoldenT> &cpuGolden, const std::vector<T>
     if constexpr (std::is_same_v<T, int32_t>) {
         status = ratio < params.requiredMatchedRatio ? 1 : 0;
     } else {
-        status = CheckMatchedRatioAndAbsError(ratio, state.maxAbsError, params);
+        status = CheckMatchedRatioAndAbsError(ratio, state.maxAbsError, params, state.exceededLimit);
     }
     MARE = static_cast<float>(state.maxAbsError);
     MERE = static_cast<float>(ratio);
@@ -149,6 +163,12 @@ bool TestSpmvVerification() {
     const float inf = std::numeric_limits<float>::infinity();
     bool ok = TestSpmvGoldenPrecision() && TestSpmvMatchedRatio();
     ok &= TestSpmvVerificationDiagnostics();
+    const auto bf16 = GetMixedToleranceParams<bfloat16_t>();
+    // At 84 a single BF16 ULP is 0.5; the fixed component alone would reject it.
+    ok &= ExpectSpmvVerification<bfloat16_t, double>({84.0}, {bfloat16_t(84.5f)}, bf16, true);
+    ok &= !SpmvErrorExceedsLimit(16.0, 84.0, bf16);
+    ok &= SpmvErrorExceedsLimit(16.5, 84.0, bf16);
+    ok &= ExpectSpmvVerification<float, double>({1.0}, {1.0005f}, fp32, false);
     ok &= ExpectSpmvVerification<float, double>({1.0 + 2e-8}, {1.0f}, exact, false);
     // The per-element tolerance passes; only the unrounded maximum error fails.
     ok &= ExpectSpmvVerification<float, double>({aboveLimit}, {0.0f}, {0, 1, fp32.maxAbsErrorLimit, 1}, false);

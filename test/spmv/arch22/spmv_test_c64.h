@@ -47,6 +47,7 @@ int32_t VerificationC64(const std::vector<DComplex> &cpuGolden,
                   << " npu_result[" << i << "]=(" << npuRet[i].re << "," << npuRet[i].im << ")\n";
     }
 
+    bool exceededLimit = false;
     size_t passCount = 0;
     size_t worstIdx = 0;
     float maxAbsError = 0.0f;
@@ -58,6 +59,7 @@ int32_t VerificationC64(const std::vector<DComplex> &cpuGolden,
         const float cpuIm = static_cast<float>(cpuGolden[i].im);
         const float errRe = std::fabs(npuRe - cpuRe);
         const float errIm = std::fabs(npuIm - cpuIm);
+        exceededLimit |= SpmvErrorExceedsLimit(errRe, cpuRe, params) || SpmvErrorExceedsLimit(errIm, cpuIm, params);
         maxAbsError = std::max(maxAbsError, std::max(errRe, errIm));
         const float tolRe = params.atol + params.rtol * std::fabs(cpuRe);
         const float tolIm = params.atol + params.rtol * std::fabs(cpuIm);
@@ -77,7 +79,7 @@ int32_t VerificationC64(const std::vector<DComplex> &cpuGolden,
     MARE = maxAbsError;
     MERE = matchedRatio;
 
-    status = CheckMatchedRatioAndAbsError(matchedRatio, maxAbsError, params);
+    status = CheckMatchedRatioAndAbsError(matchedRatio, maxAbsError, params, exceededLimit);
 
     if (worstInfo) {
         std::ostringstream oss;

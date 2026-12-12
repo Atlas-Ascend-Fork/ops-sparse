@@ -46,8 +46,8 @@ test/spmm_op/
 
 | dtype | rtol | atol | fixedValue | mantissaBits | emin |
 |-------|------|------|------------|--------------|------|
-| ACL_FLOAT | 9.77e-4 | 1.53e-5 | 1e-2 | 23 | -126 |
-| ACL_FLOAT16 | 1.95e-3 | 1.95e-3 | 1e-1 | 10 | -14 |
+| ACL_FLOAT | 1.22e-4 | 1.22e-4 | 1e-2 | 23 | -126 |
+| ACL_FLOAT16 | 9.77e-4 | 9.77e-4 | 1e-1 | 10 | -14 |
 
 判定条件（逐元素）：`|npu - golden| <= (atol + rtol * |golden|)` 且 `|npu - golden| <= max(fixedValue, 32 * ULP)`，匹配率 >= 99%。
 

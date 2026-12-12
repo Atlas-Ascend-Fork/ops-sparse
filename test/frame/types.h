@@ -61,8 +61,8 @@ struct VerifyConfig {
         return *this;
     }
 
-    double mixedAtol = 1.52587890625e-5;
-    double mixedRtol = 0.0009765625;
+    double mixedAtol = 0.0001220703125;
+    double mixedRtol = 0.0001220703125;
     double mixedRequiredMatchedRatio = 0.99;
     double mixedMaxAbsErrorLimit = 1e-2;
     int mixedMantissaBits = 23;

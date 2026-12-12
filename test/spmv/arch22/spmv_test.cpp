@@ -27,6 +27,7 @@
 #include "acl/acl.h"
 #include "cann_ops_sparse.h"
 #include "../../frame/presmoke.h"
+#include "../../frame/verify.h"
 #include "tiling/platform/platform_ascendc.h"
 
 // host 侧 half/bf16 别名：kernel 侧为 AscendC::half / AscendC::bfloat16_t
@@ -367,35 +368,40 @@ struct MixedToleranceParams {
     float atol;
     float maxAbsErrorLimit;
     float requiredMatchedRatio;
+    int mantissaBits = 0;
+    int emin = 0;
 };
 
 template <typename T>
 MixedToleranceParams GetMixedToleranceParams() {
-    if constexpr (std::is_same_v<T, float>) {
-        return {std::ldexp(1.0f, -10), std::ldexp(1.0f, -16), 1e-2f, 0.99f};
-    } else if constexpr (std::is_same_v<T, half>) {
-        return {std::ldexp(1.0f, -9), std::ldexp(1.0f, -9), 1e-1f, 0.99f};
-    } else if constexpr (std::is_same_v<T, bfloat16_t>) {
-        return {std::ldexp(1.0f, -6), std::ldexp(1.0f, -6), 1e-0f, 0.99f};
-    } else if constexpr (std::is_same_v<T, int32_t>) {
+    if constexpr (std::is_same_v<T, int32_t>) {
         return {0.0f, 0.0f, 0.0f, 1.0f};
     }
-    return {std::ldexp(1.0f, -10), std::ldexp(1.0f, -16), 1e-2f, 0.99f};
+    aclDataType dtype = ACL_FLOAT;
+    if constexpr (std::is_same_v<T, half>) {
+        dtype = ACL_FLOAT16;
+    } else if constexpr (std::is_same_v<T, bfloat16_t>) {
+        dtype = ACL_BF16;
+    }
+    const auto defaults = sparse_test::getMixedToleranceDefaults(dtype);
+    return {static_cast<float>(defaults.rtol), static_cast<float>(defaults.atol),
+            static_cast<float>(defaults.maxAbsErrorLimitFixed), 0.99f, defaults.mantissaBits, defaults.emin};
 }
 
 /* 浮点结果判定：matchedRatio / maxAbsError 双门限，打印告警与汇总，返回 0/1 */
 template <typename ErrorT>
-int32_t CheckMatchedRatioAndAbsError(float matchedRatio, ErrorT maxAbsError,
-                                     const MixedToleranceParams &params) {
+int32_t CheckMatchedRatioAndAbsError(float matchedRatio, ErrorT maxAbsError, const MixedToleranceParams& params,
+                                     bool exceededLimit)
+{
     int32_t status = 0;
     if (matchedRatio < params.requiredMatchedRatio) {
         std::cout << "[WARNING] Matched ratio check fail! matched_ratio=" << matchedRatio
                   << " required>=" << params.requiredMatchedRatio << "\n";
         status = 1;
     }
-    if (maxAbsError > params.maxAbsErrorLimit) {
+    if (exceededLimit) {
         std::cout << "[WARNING] Max absolute error check fail! max_abs_error=" << maxAbsError
-                  << " limit=" << params.maxAbsErrorLimit << "\n";
+                  << " fixed limit=" << params.maxAbsErrorLimit << "\n";
         status = 1;
     }
     std::cout << "Matched Ratio = " << matchedRatio
