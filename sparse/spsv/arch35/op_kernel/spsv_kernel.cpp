@@ -48,6 +48,149 @@
 
 #include "common/spsv_primary_status.h"
 
+struct SpsvTransposeSolveData {
+    __gm__ const int32_t* rp;
+    __gm__ const int32_t* ci;
+    __gm__ const float* values;
+    __gm__ const float* rhs;
+    __gm__ const int32_t* diag;
+    __gm__ float* candidate;
+    __gm__ float* state;
+    __gm__ SpsvTransposePlan* plan;
+    int32_t m;
+};
+
+__aicore__ inline SpsvTransposeSolveData SpsvGetTransposeSolveData(
+    GM_ADDR rp, GM_ADDR ci, GM_ADDR values, GM_ADDR rhs, GM_ADDR workspace, const SpsvTilingData& tiling)
+{
+    auto* candidate = (__gm__ float*)(workspace + tiling.yWideOffset);
+    const SpsvRealWorkspaceGeometry geometry{static_cast<uint64_t>(tiling.m)};
+    return {(__gm__ const int32_t*)rp, (__gm__ const int32_t*)ci, (__gm__ const float*)values,
+            (__gm__ const float*)rhs, (__gm__ const int32_t*)(workspace + tiling.diagPtrOffset),
+            candidate, candidate + geometry.stateWord,
+            (__gm__ SpsvTransposePlan*)(workspace + SpsvTransposePlanOffset(tiling.transposePlanUnits)),
+            static_cast<int32_t>(tiling.m)};
+}
+
+template <bool FORWARD, bool NON_UNIT>
+__simt_callee__ __attribute__((noinline)) void SpsvSolveTransposeRow(
+    const SpsvTransposeSolveData& data, float alpha, int32_t row)
+{
+    SpsvSolveFloatScheduledRow<int32_t, int32_t, FORWARD, NON_UNIT, int32_t, 1>(
+        data.rp, data.ci, data.values, data.rhs, data.candidate, data.state, data.diag, alpha, row);
+}
+
+template <bool FORWARD, bool NON_UNIT>
+__simt_vf__ __aicore__ __launch_bounds__(32) inline void SpsvTransposeProducers(
+    SpsvTransposeSolveData data, int32_t producers, float hostAlpha, uint64_t alphaDevicePtr)
+{
+    if (threadIdx.x != 0) {
+        return;
+    }
+    // Invalidate previous analysis and solve data at reused GM addresses.
+    asc_dcci_entire((__gm__ void*)data.plan);
+    float alpha = alphaDevicePtr == 0 ? hostAlpha : *(__gm__ const float*)alphaDevicePtr;
+    data.plan->alpha = alpha;
+    data.plan->rejected = 0;
+    for (int32_t p = 0; p < producers; ++p) {
+        SpsvSolveTransposeRow<FORWARD, NON_UNIT>(data, alpha, data.plan->rows[p]);
+    }
+    asc_threadfence();
+}
+
+template <bool FORWARD, bool NON_UNIT>
+__simt_vf__ __aicore__ __launch_bounds__(kSpsvTransposeThreads) inline void SpsvTransposeTerminals(
+    SpsvTransposeSolveData data)
+{
+    SpsvInvalidateSolveCache((__gm__ void*)data.plan);
+    auto* membership = (__gm__ const uint8_t*)(data.plan + 1);
+    const float alpha = data.plan->alpha;
+    constexpr int32_t warps = kSpsvTransposeThreads / 32;
+    __ubuf__ uint32_t warpRisk[warps];
+    uint32_t risk = 0;
+    for (int32_t row = blockIdx.x * blockDim.x + threadIdx.x; row < data.m; row += gridDim.x * blockDim.x) {
+        if (membership[row] == 0) {
+            SpsvSolveTransposeRow<FORWARD, NON_UNIT>(data, alpha, row);
+        }
+        // The radius encloses the mathematical solution around hi + lo.
+        // Each row adds its arithmetic error and sum(|a_ij| * radius_j) / |a_ii|.
+        // Producers run in triangular order, and every terminal depends only on producers.
+        // Check every row with the generic retry predicate before publishing any output.
+        // An uncertified result is recovered from the original RHS.
+        risk |= SpsvFloatNeedsDependencyRetry(data.candidate[row], data.state[2 * row], data.state[2 * row + 1]);
+    }
+    if (SpsvFloatBlockHasRisk<warps>(risk, warpRisk, threadIdx.x) && threadIdx.x == 0) {
+        asc_atomic_add(&data.plan->rejected, uint32_t{1});
+    }
+    asc_threadfence();
+}
+
+__simt_vf__ __aicore__ __launch_bounds__(32) inline void SpsvRecoverTranspose(
+    SpsvTransposeSolveData data, bool forward, bool nonUnit)
+{
+    if (threadIdx.x == 0) {
+        asc_dcci_entire((__gm__ void*)data.candidate);
+        const SpsvRationalIndexArray rp{data.rp, nullptr, false};
+        const SpsvRationalIndexArray ci{data.ci, nullptr, false};
+        const SpsvRationalIndexArray diag{data.diag, nullptr, false};
+        SpsvFloatExactDependencyRetry(rp, ci, data.values, diag, data.rhs, data.candidate, data.state,
+                                      data.plan->alpha, data.m, forward, nonUnit);
+    }
+}
+
+__simt_vf__ __aicore__ __launch_bounds__(kSpsvTransposeThreads) inline void SpsvPublishTranspose(
+    __gm__ float* candidate, __gm__ float* output, int32_t m, int32_t block, int32_t blocks)
+{
+    SpsvInvalidateSolveCache((__gm__ void*)candidate);
+    for (int32_t row = block * blockDim.x + threadIdx.x; row < m; row += blocks * blockDim.x) {
+        output[row] = candidate[row];
+    }
+    asc_threadfence();
+}
+
+extern "C" __schedmode__(1) __global__ __aicore__ void spsv_transpose_solve_kernel(
+    GM_ADDR rp, GM_ADDR ci, GM_ADDR values, GM_ADDR rhs, GM_ADDR output, GM_ADDR workspace,
+    const SpsvTilingData tiling)
+{
+    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIV_1_0);
+    auto data = SpsvGetTransposeSolveData(rp, ci, values, rhs, workspace, tiling);
+    const bool forward = tiling.fillMode != 0;
+    const bool nonUnit = tiling.diagType == 0;
+    int32_t block = static_cast<int32_t>(AscendC::GetBlockIdx());
+    int32_t blocks = static_cast<int32_t>(AscendC::GetBlockNum());
+    if (block == 0) {
+#define SPSV_TRANSPOSE_PRODUCERS(F, N) \
+        asc_vf_call<SpsvTransposeProducers<F, N>>(dim3{32, 1, 1}, data, tiling.transposeProducers, tiling.alpha, \
+                                                  tiling.alphaDevicePtr)
+        SPSV_DISPATCH_DIRECTION_AND_DIAGONAL(forward, nonUnit, SPSV_TRANSPOSE_PRODUCERS);
+#undef SPSV_TRANSPOSE_PRODUCERS
+    }
+    // Every terminal reads the producer state and scalar captured by block zero.
+    constexpr uint16_t kProducerReadyFlag = 2;
+    AscendC::CrossCoreSetFlag<0, ::PIPE_V>(kProducerReadyFlag);
+    AscendC::CrossCoreWaitFlag<0, ::PIPE_S>(kProducerReadyFlag);
+#define SPSV_TRANSPOSE_TERMINALS(F, N) \
+    asc_vf_call<SpsvTransposeTerminals<F, N>>(dim3{kSpsvTransposeThreads, 1, 1}, data)
+    SPSV_DISPATCH_DIRECTION_AND_DIAGONAL(forward, nonUnit, SPSV_TRANSPOSE_TERMINALS);
+#undef SPSV_TRANSPOSE_TERMINALS
+    // All participating AIVs rendezvous before any writes to the caller's Y.
+    // The verdict word is immutable here until the next same-stream solve.
+    SpsvSyncSolveBlocks();
+    if (SpsvReadCertificateRisk(&data.plan->rejected, 1) != 0) {
+        if (block != 0) {
+            return;
+        }
+        asc_vf_call<SpsvRecoverTranspose>(dim3{32, 1, 1}, data, forward, nonUnit);
+        AscendC::SetFlag<AscendC::HardEvent::V_S>(1);
+        AscendC::WaitFlag<AscendC::HardEvent::V_S>(1);
+        AscendC::SetFlag<AscendC::HardEvent::S_V>(1);
+        AscendC::WaitFlag<AscendC::HardEvent::S_V>(1);
+        blocks = 1;
+    }
+    asc_vf_call<SpsvPublishTranspose>(dim3{kSpsvTransposeThreads, 1, 1}, data.candidate,
+                                       (__gm__ float*)output, data.m, block, blocks);
+}
+
 extern "C" __schedmode__(1) __global__ __aicore__ void spsv_solve_kernel(
     GM_ADDR rowPtr, GM_ADDR colInd, GM_ADDR values,
     GM_ADDR vecX, GM_ADDR vecY, GM_ADDR workspace,
@@ -65,10 +208,11 @@ extern "C" __schedmode__(1) __global__ __aicore__ void spsv_solve_kernel(
     if (completedLevels > 1 && !(completedLevels == tiling.m && tiling.m >= 128 && tiling.nnz <= 12 * tiling.m)) {
         if (tiling.numBlocks > 1) { SpsvSyncSolveBlocks(); }
         float alpha = tiling.alphaDevicePtr != 0 ? *(__gm__ const float *)tiling.alphaDevicePtr : tiling.alpha;
+        const SpsvRealWorkspaceGeometry geometry{static_cast<uint64_t>(tiling.m)};
         asc_vf_call<SpsvFloatInverseCertificate>(dim3{128, 1, 1},
             (__gm__ const uint8_t *)rowPtr, (__gm__ const uint8_t *)colInd,
             (__gm__ const float *)values, (__gm__ const float *)vecX,
-            (__gm__ const float *)vecY, (__gm__ float *)(workspace + tiling.yWideOffset) + tiling.m,
+            (__gm__ const float *)vecY, (__gm__ float *)(workspace + tiling.yWideOffset) + geometry.stateWord,
             (__gm__ const uint8_t *)(workspace + tiling.diagPtrOffset), alpha, tiling.m,
             (tiling.fillMode == 0) == (tiling.opA == 0), tiling.diagType == 0,
             tiling.indexType != 0, tiling.colIndType != 0, tiling.permType != 0);
@@ -114,7 +258,8 @@ extern "C" __global__ __aicore__ void spsv_dependency_retry_kernel(
     PrepareSolveKernelArgs(tiling, (__gm__ uint8_t *)workspace,
         levelPtr, levelRow, validCount, numLevels, forward, nonUnit, alpha);
     if (numLevels <= 1) { return; }
-    __gm__ float *state = (__gm__ float *)(workspace + tiling.yWideOffset) + tiling.m;
+    const SpsvRealWorkspaceGeometry geometry{static_cast<uint64_t>(tiling.m)};
+    __gm__ float *state = (__gm__ float *)(workspace + tiling.yWideOffset) + geometry.stateWord;
     asc_vf_call<SpsvFloatDependencyRetry>(dim3{256, 1, 1},
         (__gm__ const uint8_t *)rowPtr, (__gm__ const uint8_t *)colInd,
         (__gm__ const float *)values, (__gm__ const float *)vecX,
@@ -356,11 +501,28 @@ void spsv_analysis_final_kernel_do(
 
 void spsv_float_prefix_certificate_kernel_do(GM_ADDR,GM_ADDR,GM_ADDR,GM_ADDR,GM_ADDR,GM_ADDR,const SpsvTilingData&,void*);
 
-void spsv_solve_kernel_do(
-    GM_ADDR rowPtr, GM_ADDR colInd, GM_ADDR values,
-    GM_ADDR vecX, GM_ADDR vecY, GM_ADDR workspace,
+static bool SpsvTryLaunchTransposeSolve(
+    GM_ADDR rowPtr, GM_ADDR colInd, GM_ADDR values, GM_ADDR vecX, GM_ADDR vecY, GM_ADDR workspace,
     uint32_t numBlocks, const SpsvTilingData &tiling, void *stream)
 {
+    if (tiling.transposeProducers <= 0) {
+        return false;
+    }
+    const uint32_t useful = (static_cast<uint32_t>(tiling.m) + kSpsvTransposeThreads - 1) / kSpsvTransposeThreads;
+    const uint32_t limit = useful < kSpsvTransposeMaxBlocks ? useful : kSpsvTransposeMaxBlocks;
+    const uint32_t blocks = numBlocks < limit ? numBlocks : limit;
+    spsv_transpose_solve_kernel<<<blocks, nullptr, stream>>>(
+        rowPtr, colInd, values, vecX, vecY, workspace, tiling);
+    return true;
+}
+
+void spsv_solve_kernel_do(
+    GM_ADDR rowPtr, GM_ADDR colInd, GM_ADDR values, GM_ADDR vecX, GM_ADDR vecY,
+    GM_ADDR workspace, uint32_t numBlocks, const SpsvTilingData &tiling, void *stream)
+{
+    if (SpsvTryLaunchTransposeSolve(rowPtr, colInd, values, vecX, vecY, workspace, numBlocks, tiling, stream)) {
+        return;
+    }
     if (SpsvUseRealScaledPrimary(tiling)) {
         spsv_real_scaled_primary_do(rowPtr, colInd, values, vecX, vecY, workspace, tiling, stream);
     }

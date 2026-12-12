@@ -146,16 +146,20 @@ aclsparseStatus_t aclsparseSpSV_analysis(aclsparseHandle_t handle, aclsparseOper
     }
 
     auto* mat = spsv::ToMatInner(matA);
+    if (mat->nnz != 0 && externalBuffer == nullptr) {
+        OP_LOGE("aclsparseSpSV_analysis", "externalBuffer is nullptr");
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+
+    // Enqueue may fail after a phase has already written to the workspace.
+    // Publish the new analysis only when all launches have been accepted.
+    spsvDescr->analysisLaunched = false;
+    spsvDescr->workspaceBuffer = nullptr;
+    spsvDescr->updateMatrixCalled = false;
     CacheMatrixAttributes(matA, opA, spsvDescr);
     if (mat->nnz == 0) {
         spsvDescr->analysisLaunched = true;
-        spsvDescr->workspaceBuffer = nullptr;
         return ACL_SPARSE_STATUS_SUCCESS;
-    }
-
-    if (externalBuffer == nullptr) {
-        OP_LOGE("aclsparseSpSV_analysis", "externalBuffer is nullptr");
-        return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
 
     return LaunchSpSVAnalysisKernel(handle, opA, alpha, matA, spsvDescr, externalBuffer);

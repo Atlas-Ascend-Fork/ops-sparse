@@ -13,6 +13,29 @@
 #ifndef OP_KERNEL_VALIDATION_SPSV_DEPENDENCY_RECOVERY_H_
 #define OP_KERNEL_VALIDATION_SPSV_DEPENDENCY_RECOVERY_H_
 
+__simt_callee__ __attribute__((always_inline)) inline void SpsvFloatExactDependencyRetry(
+    const SpsvRationalIndexArray& rowPtr, const SpsvRationalIndexArray& colInd, __gm__ const float* values,
+    const SpsvRationalIndexArray& diagPtr, __gm__ const float* rhs, __gm__ float* vecY, __gm__ float* state,
+    float alpha, int64_t m, bool forward, bool nonUnit)
+{
+    const SpsvRealWorkspaceGeometry geometry{static_cast<uint64_t>(m)};
+    __gm__ int32_t* scale = (__gm__ int32_t*)(state + (geometry.scaleWord - geometry.stateWord));
+    __gm__ uint32_t* residue = (__gm__ uint32_t*)(state + (geometry.residueWord - geometry.stateWord));
+    __gm__ uint16_t* digits = (__gm__ uint16_t*)(state + (geometry.digitWord - geometry.stateWord));
+    int64_t capacity = static_cast<int64_t>(geometry.rationalDigits);
+    SpsvBigUInt numerators[kSpsvRationalTargetBatch];
+    for (int32_t i = 0; i < kSpsvRationalTargetBatch; ++i) {
+        numerators[i] = {digits + static_cast<int64_t>(i) * capacity, 0};
+    }
+    SpsvBigUInt modulus{digits + kSpsvRationalTargetBatch * capacity, 0};
+    SpsvBigUInt denominator{digits + (kSpsvRationalTargetBatch + 1) * capacity, 0};
+    SpsvClassifyFloatRecoveryRows(rowPtr, colInd, values, diagPtr, rhs, vecY, state, alpha, m, forward, nonUnit, scale);
+    SpsvDyadicRetry(rowPtr, colInd, values, rhs, diagPtr, alpha, m, forward, nonUnit, vecY, state, digits);
+    SpsvFloatRationalRecovery(rowPtr, colInd, values, diagPtr, rhs, vecY, state, alpha, m, forward, nonUnit, scale,
+                              residue, numerators, modulus, denominator);
+    asc_threadfence();
+}
+
 __simt_vf__ __aicore__ __launch_bounds__(256) inline void SpsvFloatDependencyRetry(
     __gm__ const uint8_t* rowAddress, __gm__ const uint8_t* colAddress, __gm__ const float* values,
     __gm__ const float* rhs, __gm__ float* vecY, __gm__ float* state, __gm__ const uint8_t* diagAddress, float alpha,
@@ -31,13 +54,6 @@ __simt_vf__ __aicore__ __launch_bounds__(256) inline void SpsvFloatDependencyRet
     __gm__ int32_t* scale = (__gm__ int32_t*)(state + 2 * m);
     __gm__ uint32_t* residue = (__gm__ uint32_t*)(scale + m);
     __gm__ uint16_t* digits = (__gm__ uint16_t*)(residue + m);
-    int64_t capacity = (kSpsvRationalBitsPerRow * m + 512 + 15) / 16;
-    SpsvBigUInt numerators[kSpsvRationalTargetBatch];
-    for (int32_t i = 0; i < kSpsvRationalTargetBatch; ++i) {
-        numerators[i] = {digits + static_cast<int64_t>(i) * capacity, 0};
-    }
-    SpsvBigUInt modulus{digits + kSpsvRationalTargetBatch * capacity, 0};
-    SpsvBigUInt denominator{digits + (kSpsvRationalTargetBatch + 1) * capacity, 0};
     SpsvRationalIndexArray rowPtr{(__gm__ const int32_t*)rowAddress, (__gm__ const int64_t*)rowAddress, rowWide};
     SpsvRationalIndexArray colInd{(__gm__ const int32_t*)colAddress, (__gm__ const int64_t*)colAddress, colWide};
     SpsvRationalIndexArray diagPtr{(__gm__ const int32_t*)diagAddress, (__gm__ const int64_t*)diagAddress, permWide};
@@ -57,11 +73,7 @@ __simt_vf__ __aicore__ __launch_bounds__(256) inline void SpsvFloatDependencyRet
     if (tid != 0) {
         return;
     }
-    SpsvClassifyFloatRecoveryRows(rowPtr, colInd, values, diagPtr, rhs, vecY, state, alpha, m, forward, nonUnit, scale);
-    SpsvDyadicRetry(rowPtr, colInd, values, rhs, diagPtr, alpha, m, forward, nonUnit, vecY, state, digits);
-    SpsvFloatRationalRecovery(rowPtr, colInd, values, diagPtr, rhs, vecY, state, alpha, m, forward, nonUnit, scale,
-                              residue, numerators, modulus, denominator);
-    asc_threadfence();
+    SpsvFloatExactDependencyRetry(rowPtr, colInd, values, diagPtr, rhs, vecY, state, alpha, m, forward, nonUnit);
 }
 
 #endif // OP_KERNEL_VALIDATION_SPSV_DEPENDENCY_RECOVERY_H_

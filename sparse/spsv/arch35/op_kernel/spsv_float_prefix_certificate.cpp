@@ -16,6 +16,7 @@
 #include "simt_api/asc_simt.h"
 #include "simt_api/device_sync_functions.h"
 #include "spsv_kernel.h"
+#include "../shared/spsv_workspace_layout.h"
 #include "common/spsv_primary_status.h"
 #include "validation/spsv_complex_triple_prefix.h"
 #include "validation/spsv_complex_certificate_schedule.h"
@@ -353,7 +354,8 @@ extern "C" __schedmode__(1) __global__ __aicore__
         leaves *= 2;
     }
     int32_t block = static_cast<int32_t>(AscendC::GetBlockIdx()), blocks = static_cast<int32_t>(AscendC::GetBlockNum());
-    __gm__ float* state = (__gm__ float*)(workspace + tiling.yWideOffset) + m;
+    const SpsvRealWorkspaceGeometry geometry{static_cast<uint64_t>(m)};
+    __gm__ float* state = (__gm__ float*)(workspace + tiling.yWideOffset) + geometry.stateWord;
     // The light full-chain candidate deliberately skipped inverse preparation.
     // Mark those summaries invalid even when this tree cannot fit its arena.
     if (((__gm__ const SpsvTilingData*)workspace)->numLevels == m && m >= 128 && tiling.nnz <= 12 * m) {

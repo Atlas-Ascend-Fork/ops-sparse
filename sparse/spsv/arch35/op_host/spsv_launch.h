@@ -60,6 +60,7 @@ static void CacheMatrixAttributes(aclsparseConstSpMatDescr_t matA, aclsparseOper
                                   aclsparseSpSVDescr_t spsvDescr)
 {
     spsvDescr->cachedNumLevels = 0;
+    spsvDescr->cachedTransposeProducers = 0;
     spsvDescr->analysisSnapshotCurrent = false;
     auto* mat = spsv::ToMatInner(matA);
     spsvDescr->cachedM = static_cast<int64_t>(mat->rows);
@@ -148,7 +149,8 @@ static aclsparseStatus_t LaunchSpSVAnalysisKernel(aclsparseHandle_t handle, acls
         return ACL_SPARSE_STATUS_EXECUTION_FAILED;
     }
 
-    st = SpsvRecordScheduleCache(spsvDescr, externalBuffer, ctx.useStream);
+    st = SpsvRecordScheduleCache(spsvDescr, externalBuffer, ctx.useStream,
+                                 ctx.tiling.transposePlanUnits != 0 && ctx.tiling.numBlocks > 1);
     if (st != ACL_SPARSE_STATUS_SUCCESS) {
         return st;
     }
@@ -247,6 +249,31 @@ static aclsparseStatus_t PreserveOriginalRhsIfInPlace(const SpSVLaunchContext& c
     return ACL_SPARSE_STATUS_SUCCESS;
 }
 
+static aclsparseStatus_t PrepareSpSVSolveSchedule(SpSVLaunchContext& ctx, aclsparseSpSVDescr_t spsvDescr,
+                                                  uint8_t* vecYPtr, uint8_t*& vecXPtr)
+{
+    uint32_t numBlocks = ComputeNumBlocks(ctx.tiling.m, ctx.tiling.nnz, ctx.tiling.nthreads);
+    aclsparseStatus_t st = SpsvReadScheduleCache(spsvDescr, ctx.tiling.numLevels, ctx.tiling.transposeProducers);
+    if (st != ACL_SPARSE_STATUS_SUCCESS) {
+        return st;
+    }
+    if (numBlocks <= 1 || ctx.tiling.transposePlanUnits == 0) {
+        ctx.tiling.transposeProducers = 0;
+    }
+    // The transpose plan uses private output until certification and exact
+    // recovery are complete. The generic solve may reread an overwritten RHS.
+    if (ctx.tiling.transposeProducers == 0) {
+        st = PreserveOriginalRhsIfInPlace(ctx, spsvDescr, vecYPtr, vecXPtr);
+        if (st != ACL_SPARSE_STATUS_SUCCESS) {
+            return st;
+        }
+    }
+    // The complex path decides between one block and many on the device, from
+    // the level structure analysis recorded; see SpsvSolveComplexDispatch.
+    ctx.tiling.numBlocks = SelectComplexScaledBlocks(ctx.tiling, numBlocks);
+    return ACL_SPARSE_STATUS_SUCCESS;
+}
+
 static aclsparseStatus_t LaunchSpSVSolveKernel(aclsparseHandle_t handle, aclsparseOperation_t opA,
                                                const void* alpha, aclsparseConstSpMatDescr_t matA,
                                                aclsparseConstDnVecDescr_t vecX, aclsparseDnVecDescr_t vecY,
@@ -273,33 +300,18 @@ static aclsparseStatus_t LaunchSpSVSolveKernel(aclsparseHandle_t handle, aclspar
     uint8_t* vecXPtr = reinterpret_cast<uint8_t*>(vecXInner->values);
     uint8_t* vecYPtr = reinterpret_cast<uint8_t*>(vecYInner->values);
 
-    // A fallback can reread this row after the fast path wrote Y. Preserve
-    // the ORIGINAL RHS on the same stream, before any solve write, without
-    // synchronizing the host. Out-of-place solves pay no copy.
-    aclsparseStatus_t snapshotStatus = PreserveOriginalRhsIfInPlace(ctx, spsvDescr, vecYPtr, vecXPtr);
-    if (snapshotStatus != ACL_SPARSE_STATUS_SUCCESS) {
-        return snapshotStatus;
-    }
-
-    uint32_t numBlocks = ComputeNumBlocks(ctx.tiling.m, ctx.tiling.nnz, ctx.tiling.nthreads);
-
-    st = SpsvReadScheduleCache(spsvDescr, ctx.tiling.numLevels);
+    st = PrepareSpSVSolveSchedule(ctx, spsvDescr, vecYPtr, vecXPtr);
     if (st != ACL_SPARSE_STATUS_SUCCESS) {
         return st;
     }
-    numBlocks = SelectComplexScaledBlocks(ctx.tiling, numBlocks);
-    // The complex path decides between one block and many on the device, from
-    // the level structure analysis recorded; see SpsvSolveComplexDispatch.
-    ctx.tiling.numBlocks = numBlocks;
-
     OP_LOGI("aclsparseSpSV_solve", "launching solve kernel: m=%" PRId64 " numBlocks=%u", ctx.tiling.m,
-            numBlocks);
+            ctx.tiling.numBlocks);
 
     (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
     spsv_solve_kernel_do(reinterpret_cast<GM_ADDR>(rowPtr), reinterpret_cast<GM_ADDR>(colInd),
                          reinterpret_cast<GM_ADDR>(values), reinterpret_cast<GM_ADDR>(vecXPtr),
                          reinterpret_cast<GM_ADDR>(vecYPtr),
-                         reinterpret_cast<GM_ADDR>(spsvDescr->workspaceBuffer), numBlocks, ctx.tiling,
+                         reinterpret_cast<GM_ADDR>(spsvDescr->workspaceBuffer), ctx.tiling.numBlocks, ctx.tiling,
                          ctx.useStream);
 
     // clear-then-launch-then-peek（评审响应）：Peek 只读不清除，下发前

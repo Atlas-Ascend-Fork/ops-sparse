@@ -19,6 +19,7 @@
 #include "../spsv_param.h"
 #include "spsv_npu_wrapper.h"
 #include "../../../sparse/spsv/arch35/shared/spsv_tiling_data.h"
+#include "../../../sparse/spsv/arch35/shared/spsv_workspace_layout.h"
 
 namespace sparse_test {
 

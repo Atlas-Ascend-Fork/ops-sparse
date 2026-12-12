@@ -489,6 +489,18 @@ extern "C" __global__ __aicore__ void spsv_analysis_parallel_kernel(GM_ADDR rowP
             SPSV_CALL_ANALYSIS_PAR(int64_t, int64_t, int64_t, rowPtr, colInd, workspace, tiling);
         }
     }
+    if (tiling.transposePlanUnits != 0) {
+        // Base-one CSR already has a zero-based source copy after phase 1.
+        if (tiling.csrRowPtrOffset >= 0) {
+            rowPtr = workspace + tiling.csrRowPtrOffset;
+            colInd = workspace + tiling.csrColIndOffset;
+        }
+        asc_vf_call<SpsvAnalyzeTransposeRows>(dim3{tiling.nthreads, 1, 1},
+            (__gm__ const int32_t*)rowPtr, (__gm__ const int32_t*)colInd,
+            (__gm__ const int32_t*)(workspace + tiling.transRowPtrOffset),
+            (__gm__ SpsvTransposePlan*)(workspace + SpsvTransposePlanOffset(tiling.transposePlanUnits)),
+            static_cast<int32_t>(tiling.m), tiling.nnz, tiling.fillMode != 0);
+    }
 }
 
 // Multi-core analysis, phase 3 (final): single-block launch. Restores the
@@ -497,7 +509,9 @@ extern "C" __global__ __aicore__ void spsv_analysis_final_kernel(GM_ADDR workspa
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
 
-    asc_vf_call<SpsvAnalysisFinalPhase>(dim3{tiling.nthreads, 1, 1}, (__gm__ uint8_t*)workspace, tiling.levelPtrOffset);
+    asc_vf_call<SpsvAnalysisFinalPhase>(dim3{tiling.nthreads, 1, 1}, (__gm__ uint8_t*)workspace,
+        tiling.levelPtrOffset, SpsvTransposePlanOffset(tiling.transposePlanUnits), tiling.transRowPtrOffset,
+        static_cast<int32_t>(tiling.m), tiling.nnz, tiling.fillMode != 0);
 }
 
 #endif // OP_KERNEL_ANALYSIS_SPSV_ANALYSIS_ENTRY_H_

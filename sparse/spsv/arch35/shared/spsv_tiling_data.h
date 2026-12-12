@@ -13,6 +13,7 @@
 #ifndef SPSV_TILING_DATA_H_
 #define SPSV_TILING_DATA_H_
 
+#include <cstddef>
 #include <cstdint>
 
 // Maximum number of SIMT threads per block, shared by kernel and host code.
@@ -33,8 +34,8 @@ __host__ __aicore__
     return static_cast<int64_t>(firstWidth) + suffix - prefix;
 }
 
-// TilingData is ~160 bytes, passed by value as kernel parameter.
-// This is within the kernel parameter size limit for 351x.
+// TilingData is passed by value to the kernel. Keep the legacy 208-byte
+// payload and place the transpose plan metadata in its alignment gaps.
 struct SpsvTilingData {
     int64_t m;
     int64_t nnz;
@@ -53,6 +54,7 @@ struct SpsvTilingData {
     // CSC with CONJUGATE_TRANSPOSE, which the host rewrites to a plain solve
     // on the conjugate of the stored matrix.
     int32_t conjValues;
+    uint32_t transposePlanUnits; // workspace offset in 64-byte units, zero when absent
 
     int64_t levelPtrOffset;
     int64_t levelRowOffset;
@@ -68,6 +70,7 @@ struct SpsvTilingData {
     // permType: 0 = int32_t workspace arrays (perm, transPerm, diagPtr);
     //           1 = int64_t workspace arrays (used when nnz > INT32_MAX with I64 index).
     int32_t permType;
+    int32_t transposeProducers; // zero unless the current analysis produced a bounded plan
 
     int64_t csrRowPtrOffset;
     int64_t csrColIndOffset;
@@ -96,6 +99,16 @@ struct SpsvTilingData {
     uint64_t alphaDevicePtr;
 };
 
+static_assert(sizeof(SpsvTilingData) == 208 && alignof(SpsvTilingData) == 8);
+static_assert(offsetof(SpsvTilingData, transposePlanUnits) == 60);
+static_assert(offsetof(SpsvTilingData, levelPtrOffset) == 64);
+static_assert(offsetof(SpsvTilingData, numLevels) == 96);
+static_assert(offsetof(SpsvTilingData, primaryStatus) == 100);
+static_assert(offsetof(SpsvTilingData, permType) == 104);
+static_assert(offsetof(SpsvTilingData, transposeProducers) == 108);
+static_assert(offsetof(SpsvTilingData, csrRowPtrOffset) == 112);
+static_assert(offsetof(SpsvTilingData, yWideOffset) == 176);
+static_assert(offsetof(SpsvTilingData, alphaDevicePtr) == 200);
 
 #if defined(__CCE__)
 __host__ __aicore__

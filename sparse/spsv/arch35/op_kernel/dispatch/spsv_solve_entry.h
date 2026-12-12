@@ -309,7 +309,8 @@ __aicore__ inline void SpsvSolveFloatEntry(GM_ADDR rowPtr, GM_ADDR colInd, GM_AD
     PrepareSolveKernelArgs(tiling, (__gm__ uint8_t *)workspace, levelPtr, levelRow, validCount, numLevels,
                            fwd, nonUnit, alpha);
 
-    __gm__ float *yLow = (__gm__ float *)(workspace + tiling.yWideOffset) + tiling.m;
+    const SpsvRealWorkspaceGeometry geometry{static_cast<uint64_t>(tiling.m)};
+    __gm__ float *yLow = (__gm__ float *)(workspace + tiling.yWideOffset) + geometry.stateWord;
     // Dispatch based on (indexType, colIndType, permType)
     if (tiling.indexType == 0 && tiling.colIndType == 0) {
         SPSV_CALL_FLOAT_PASS(int32_t, int32_t);

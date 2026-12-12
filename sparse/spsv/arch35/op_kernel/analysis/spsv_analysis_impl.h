@@ -16,6 +16,7 @@
 #ifndef SPSV_ANALYSIS_IMPL_H_
 #define SPSV_ANALYSIS_IMPL_H_
 
+#include "../../shared/spsv_workspace_layout.h"
 #include <cstdint>
 #include "kernel_operator.h"
 #include "simt_api/asc_simt.h"
@@ -485,17 +486,122 @@ __simt_vf__ __aicore__ __launch_bounds__(kSimtMaxThreads) inline void SpsvAnalys
         SpsvComputeDiagAndValidCount<RowPtrT, ColIndT, PermT>(parRowPtr, parColInd, diagPtr, validCount, i, parForward);
     }
 }
-// Final phase: launched as a standalone single-block kernel. Only thread 0
-// finalizes the levelPtr prefix-sum. Same rationale as SpsvAnalysisSerialPhase.
-__simt_vf__ __aicore__ __launch_bounds__(kSimtMaxThreads) inline void SpsvAnalysisFinalPhase(__gm__ uint8_t* workspace,
-                                                                                             int64_t levelPtrOffset)
+// An effective transpose predecessor is exactly a source row with a
+// stored entry in the strict source triangle. Inspect source rows on
+// disjoint lanes to avoid many simultaneous writes to the same producer.
+__simt_vf__ __aicore__ __launch_bounds__(256) inline void SpsvAnalyzeTransposeRows(
+    __gm__ const int32_t* sourceRp, __gm__ const int32_t* sourceCi, __gm__ const int32_t* effectiveRp,
+    __gm__ SpsvTransposePlan* plan, int32_t m, int64_t nnz, bool forward)
+{
+    if (threadIdx.x == 0) {
+        asc_dcci_entire((__gm__ void*)plan);
+    }
+    asc_syncthreads();
+    auto* membership = (__gm__ uint8_t*)(plan + 1);
+    for (int32_t row = blockIdx.x * blockDim.x + threadIdx.x; row < m; row += gridDim.x * blockDim.x) {
+        int32_t begin = sourceRp[row], end = sourceRp[row + 1];
+        int32_t effectiveBegin = effectiveRp[row], effectiveEnd = effectiveRp[row + 1];
+        if (begin < 0 || end < begin || end > nnz || effectiveBegin < 0 ||
+            effectiveEnd < effectiveBegin || effectiveEnd > nnz ||
+            effectiveEnd - effectiveBegin > kSpsvTransposeMaxRowEntries) {
+            membership[row] = 2;
+            continue;
+        }
+        uint8_t producer = 0;
+        for (int32_t p = begin; p < end; ++p) {
+            int32_t col = sourceCi[p];
+            if (col >= 0 && col < m && (forward ? col > row : col < row)) {
+                producer = 1;
+                break;
+            }
+        }
+        // A stored zero still creates an edge and can change during Update.
+        membership[row] = producer;
+    }
+    asc_threadfence();
+}
+
+__simt_callee__ inline int32_t SpsvWriteTransposeProducerRows(
+    __gm__ SpsvTransposePlan* plan, __ubuf__ const uint32_t* words, int32_t m, bool forward)
+{
+    int32_t count = 0;
+    for (int32_t word = 0; word < (m + 31) / 32; ++word) {
+        uint32_t producers = words[word];
+        while (producers != 0) {
+            if (count == kSpsvTransposeMaxProducers) {
+                return 0;
+            }
+            int32_t step = 32 * word + __builtin_ctz(producers);
+            plan->rows[count++] = forward ? step : m - 1 - step;
+            producers &= producers - 1;
+        }
+    }
+    return count;
+}
+
+__simt_callee__ inline void SpsvBuildTransposePlan(
+    __gm__ SpsvTilingData* tilingOut, __gm__ SpsvTransposePlan* plan, int32_t m, bool forward)
+{
+    __ubuf__ uint32_t words[kSpsvTransposeMaxRows / 32];
+    __ubuf__ uint32_t warpReject[8];
+    auto* membership = (__gm__ const uint8_t*)(plan + 1);
+    int32_t tid = static_cast<int32_t>(threadIdx.x);
+    int32_t lane = tid % 32;
+    uint32_t rejected = 0;
+    for (int32_t base = 0; base < m; base += blockDim.x) {
+        int32_t step = base + tid;
+        uint8_t tag = step < m ? membership[forward ? step : m - 1 - step] : 0;
+        // The lane bits are disjoint, so warp sum is a packed producer mask.
+        uint32_t producers = asc_reduce_add(tag == 1 ? uint32_t{1} << lane : uint32_t{0});
+        rejected |= asc_reduce_max(static_cast<uint32_t>(tag > 1));
+        if (lane == 0 && step < m) {
+            words[step / 32] = producers;
+        }
+    }
+    if (lane == 0) {
+        warpReject[tid / 32] = rejected;
+    }
+    asc_syncthreads();
+    if (tid == 0) {
+        for (int32_t warp = 0; warp < static_cast<int32_t>(blockDim.x) / 32; ++warp) {
+            rejected |= warpReject[warp];
+        }
+        if (rejected == 0) {
+            tilingOut->transposeProducers = SpsvWriteTransposeProducerRows(plan, words, m, forward);
+        }
+        asc_threadfence();
+    }
+}
+
+// Finalize levelPtr and build the optional producer plan in the same launch.
+__simt_vf__ __aicore__ __launch_bounds__(256) inline void SpsvAnalysisFinalPhase(
+    __gm__ uint8_t* workspace, int64_t levelPtrOffset, int64_t transposePlanOffset,
+    int64_t transRowPtrOffset, int32_t m, int64_t nnz, bool forward)
 {
     __gm__ int32_t* levelPtr = (__gm__ int32_t*)(workspace + levelPtrOffset);
     __gm__ SpsvTilingData* tilingOut = (__gm__ SpsvTilingData*)workspace;
+    __ubuf__ int32_t buildPlan[1];
 
     if (threadIdx.x == 0) {
+        if (transposePlanOffset >= 0) {
+            asc_dcci_entire((__gm__ void*)workspace);
+        }
         int32_t numLevels = tilingOut->numLevels;
         SpsvFinalizeLevelPtr(levelPtr, tilingOut, numLevels);
+        if (transposePlanOffset >= 0) {
+            auto* rp = (__gm__ const int32_t*)(workspace + transRowPtrOffset);
+            buildPlan[0] = numLevels > 1 && numLevels <= kSpsvTransposeMaxLevels && rp[0] == 0 && rp[m] == nnz;
+            tilingOut->transposeProducers = 0;
+        }
+    }
+    if (transposePlanOffset >= 0) {
+        asc_syncthreads();
+        if (buildPlan[0] != 0) {
+            SpsvBuildTransposePlan(tilingOut, (__gm__ SpsvTransposePlan*)(workspace + transposePlanOffset),
+                                   m, forward);
+        } else {
+            asc_threadfence();
+        }
     }
 }
 

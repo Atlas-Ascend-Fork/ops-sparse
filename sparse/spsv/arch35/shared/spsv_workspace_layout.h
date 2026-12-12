@@ -34,7 +34,49 @@ struct WorkspaceOffsets {
     int64_t transValuesOffset{-1};
     int64_t transPermOffset{-1};
     int64_t yWideOffset{-1};
+    uint32_t transposePlanUnits{0};
     size_t totalSize{0};
+};
+
+constexpr int32_t kSpsvTransposeMinRows = 1024;
+constexpr int32_t kSpsvTransposeMaxRows = 16384;
+constexpr int32_t kSpsvTransposeMaxProducers = 32;
+constexpr int32_t kSpsvTransposeMaxLevels = 30;
+constexpr int32_t kSpsvTransposeMaxRowEntries = 32;
+constexpr uint32_t kSpsvTransposeThreads = 128;
+constexpr uint32_t kSpsvTransposeMaxBlocks = 32;
+constexpr uint32_t kSpsvTransposePlanUnitBytes = 64;
+
+#if defined(__CCE__)
+__host__ __aicore__
+#endif
+inline constexpr int64_t SpsvTransposePlanOffset(uint32_t units)
+{
+    return units == 0 ? -1 : static_cast<int64_t>(units) * kSpsvTransposePlanUnitBytes;
+}
+
+// One producer list in dependency order, followed by one membership byte
+// per row. The solve writes a fresh alpha snapshot and rejection word.
+struct SpsvTransposePlan {
+    uint32_t rejected;
+    float alpha;
+    int32_t rows[kSpsvTransposeMaxProducers];
+};
+
+// FP32 solve arena at yWideOffset. The prefix holds the saved RHS for the
+// generic in-place solve or the private candidate for the transpose solve.
+// All offsets below count 32-bit words, so state/scale/residue need no padding.
+// The uint16_t digit arrays follow those words and include every batched
+// numerator plus the shared modulus and denominator used by exact recovery.
+struct SpsvRealWorkspaceGeometry {
+    uint64_t rows;
+    uint64_t rationalDigits{(static_cast<uint64_t>(kSpsvRationalBitsPerRow) * rows + 527U) / 16U};
+    uint64_t stateWord{rows};
+    uint64_t scaleWord{3U * rows};
+    uint64_t residueWord{4U * rows};
+    uint64_t digitWord{5U * rows};
+    uint64_t arenaBytes{digitWord * sizeof(float) +
+                        static_cast<uint64_t>(kSpsvRationalTargetBatch + 2) * rationalDigits * sizeof(uint16_t)};
 };
 
 // Aggregate initialization evaluates these formulas in either host, scalar

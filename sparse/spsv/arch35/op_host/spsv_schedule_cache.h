@@ -15,6 +15,12 @@
 #include "aclsparse_spsv_descr.h"
 #include "../shared/spsv_tiling_data.h"
 
+constexpr size_t kSpsvSnapshotLevelsOffset = offsetof(SpsvTilingData, numLevels);
+constexpr size_t kSpsvSnapshotProducerIndex =
+    (offsetof(SpsvTilingData, transposeProducers) - kSpsvSnapshotLevelsOffset) / sizeof(int32_t);
+constexpr size_t kSpsvSnapshotBytes = (kSpsvSnapshotProducerIndex + 1) * sizeof(int32_t);
+static_assert(kSpsvSnapshotProducerIndex == 3 && kSpsvSnapshotBytes == 16);
+
 static void SpsvScheduleCacheError(const char* operation, aclError status)
 {
     OP_LOGE("aclsparseSpSV", "analysis schedule %s failed: %d", operation, static_cast<int>(status));
@@ -52,7 +58,7 @@ static aclsparseStatus_t SpsvPrepareScheduleCache(aclsparseSpSVDescr_t descr)
     }
     if (descr->analysisNumLevels == nullptr) {
         void* storage = nullptr;
-        aclError status = aclrtMallocHost(&storage, sizeof(int32_t));
+        aclError status = aclrtMallocHost(&storage, kSpsvSnapshotBytes);
         if (status != ACL_SUCCESS) {
             SpsvScheduleCacheError("allocate", status);
             return ACL_SPARSE_STATUS_SUCCESS;
@@ -67,14 +73,17 @@ static aclsparseStatus_t SpsvPrepareScheduleCache(aclsparseSpSVDescr_t descr)
     return ACL_SPARSE_STATUS_SUCCESS;
 }
 
-static aclsparseStatus_t SpsvRecordScheduleCache(aclsparseSpSVDescr_t descr, void* workspace, aclrtStream stream)
+static aclsparseStatus_t SpsvRecordScheduleCache(aclsparseSpSVDescr_t descr, void* workspace, aclrtStream stream,
+                                                 bool readTransposePlan)
 {
     if (descr->cachedM <= 1 || descr->analysisEvent == nullptr || descr->analysisEventRecorded ||
         descr->analysisCopyPending) {
         return ACL_SPARSE_STATUS_SUCCESS;
     }
-    const auto* source = static_cast<const uint8_t*>(workspace) + offsetof(SpsvTilingData, numLevels);
-    aclError status = aclrtMemcpyAsync(descr->analysisNumLevels, sizeof(int32_t), source, sizeof(int32_t),
+    const auto* source = static_cast<const uint8_t*>(workspace) + kSpsvSnapshotLevelsOffset;
+    descr->analysisNumLevels[kSpsvSnapshotProducerIndex] = 0;
+    const size_t copyBytes = readTransposePlan ? kSpsvSnapshotBytes : sizeof(int32_t);
+    aclError status = aclrtMemcpyAsync(descr->analysisNumLevels, kSpsvSnapshotBytes, source, copyBytes,
                                        ACL_MEMCPY_DEVICE_TO_HOST, stream);
     if (status != ACL_SUCCESS) {
         SpsvScheduleCacheError("copy", status);
@@ -92,7 +101,7 @@ static aclsparseStatus_t SpsvRecordScheduleCache(aclsparseSpSVDescr_t descr, voi
     return ACL_SPARSE_STATUS_SUCCESS;
 }
 
-static aclsparseStatus_t SpsvReadScheduleCache(aclsparseSpSVDescr_t descr, int32_t& levels)
+static aclsparseStatus_t SpsvReadScheduleCache(aclsparseSpSVDescr_t descr, int32_t& levels, int32_t& producers)
 {
     if (descr->cachedNumLevels == 0 && descr->analysisSnapshotCurrent) {
         aclrtEventRecordedStatus ready = ACL_EVENT_RECORDED_STATUS_NOT_READY;
@@ -105,10 +114,12 @@ static aclsparseStatus_t SpsvReadScheduleCache(aclsparseSpSVDescr_t descr, int32
         if (ready == ACL_EVENT_RECORDED_STATUS_COMPLETE) {
             descr->analysisCopyPending = false;
             descr->cachedNumLevels = *descr->analysisNumLevels;
+            descr->cachedTransposeProducers = descr->analysisNumLevels[kSpsvSnapshotProducerIndex];
             descr->analysisSnapshotCurrent = false;
         }
     }
     levels = descr->cachedNumLevels;
+    producers = descr->cachedTransposeProducers;
     return ACL_SPARSE_STATUS_SUCCESS;
 }
 

@@ -30,6 +30,7 @@ struct aclsparseSpSVDescr {
     // A same-stream asynchronous snapshot of the structural analysis result.
     // A pending/stale snapshot must never suppress dependency recovery.
     int32_t cachedNumLevels = 0;
+    int32_t cachedTransposeProducers = 0;
     int32_t *analysisNumLevels = nullptr;
     aclrtEvent analysisEvent = nullptr;
     aclrtStream analysisCopyStream = nullptr;

@@ -278,6 +278,7 @@ __simt_vf__ __aicore__ __launch_bounds__(128) inline void SpsvFloatInverseCertif
     SpsvPublishInverseCertificate(results, block, tid, residual, defect);
 }
 
+template <int32_t WARPS = 8>
 __simt_callee__ __attribute__((always_inline)) inline bool SpsvFloatBlockHasRisk(uint32_t risk,
                                                                                  __ubuf__ uint32_t* warpRisk,
                                                                                  int32_t tid)
@@ -288,7 +289,7 @@ __simt_callee__ __attribute__((always_inline)) inline bool SpsvFloatBlockHasRisk
     }
     asc_syncthreads();
     if (tid == 0) {
-        for (int32_t warp = 1; warp < 8; ++warp) {
+        for (int32_t warp = 1; warp < WARPS; ++warp) {
             warpRisk[0] |= warpRisk[warp];
         }
     }

@@ -106,6 +106,16 @@ static void FillCachedTilingFields(SpsvTilingData& tiling, aclsparseSpSVDescr_t 
     tiling.idxBase = spsvDescr->cachedIdxBase;
     tiling.numSlices = spsvDescr->cachedNumSlices;
     tiling.sliceWidth = spsvDescr->cachedSliceWidth;
+    tiling.format = spsvDescr->cachedFormat;
+    tiling.fillMode = spsvDescr->cachedFillMode;
+    tiling.diagType = spsvDescr->cachedDiagType;
+    tiling.opA = spsvDescr->cachedOpA;
+    tiling.conjValues = NeedsCscConjugate(tiling.format == 1, tiling.opA, tiling.valueType == 1) ? 1 : 0;
+    if (tiling.format == 1) {  // CSC: cachedFormat=1 means CSC
+        tiling.format = 0;
+        tiling.fillMode = (tiling.fillMode == 0) ? 1 : 0;
+        tiling.opA = (tiling.opA == 0) ? 1 : 0;
+    }
 }
 
 static SpsvTilingData BuildTilingData(aclsparseConstSpMatDescr_t matA, float alpha,
@@ -114,18 +124,6 @@ static SpsvTilingData BuildTilingData(aclsparseConstSpMatDescr_t matA, float alp
     (void)matA;  // All attributes read from spsvDescr cache (cuSPARSE convention).
     // Use cached attributes from analysis phase (cuSPARSE convention: solve
     // and updateMatrix read from descriptor, not from matA).
-    int32_t format = spsvDescr->cachedFormat;
-    int32_t fillMode = spsvDescr->cachedFillMode;
-    int32_t diagType = spsvDescr->cachedDiagType;
-    int32_t op = spsvDescr->cachedOpA;
-
-    bool conjValues = NeedsCscConjugate(format == 1, op, spsvDescr->cachedValueType == 1);
-    if (format == 1) {  // CSC: cachedFormat=1 means CSC
-        format = 0;
-        fillMode = (fillMode == 0) ? 1 : 0;
-        op = (op == 0) ? 1 : 0;
-    }
-
     int64_t m = spsvDescr->cachedM;
     int64_t nnz = spsvDescr->cachedNnz;
     size_t rowPtrSize = spsvDescr->cachedIdxSize;
@@ -146,13 +144,9 @@ static SpsvTilingData BuildTilingData(aclsparseConstSpMatDescr_t matA, float alp
     tiling.alpha = alpha;
     tiling.alphaImag = 0.0f;
     FillCachedTilingFields(tiling, spsvDescr);
-    tiling.fillMode = fillMode;
-    tiling.diagType = diagType;
-    tiling.opA = op;
-    tiling.format = format;
     tiling.nthreads = nthreads;
     tiling.permType = permType;
-    tiling.conjValues = conjValues ? 1 : 0;
+    tiling.transposePlanUnits = offsets.transposePlanUnits;
     // numBlocks is computed and overwritten by ComputeNumBlocks in
     // LaunchSpSVAnalysisKernel / LaunchSpSVSolveKernel before launch.
     tiling.numBlocks = 0;

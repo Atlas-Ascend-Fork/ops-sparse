@@ -55,11 +55,9 @@ static void ReserveSolveWorkspace(WorkspaceOffsets& out, int64_t m, bool needsTr
     // per batched target plus a shared modulus and denominator.
     // 620 bits/row bounds integer determinants for all finite FP32 input
     // exponents, an alpha*x product, and up to INT64_MAX row entries.
-    size_t capacity =
-        (static_cast<size_t>(kSpsvRationalBitsPerRow) * static_cast<size_t>(m) + 512u + 15u) / 16u;
+    const SpsvRealWorkspaceGeometry geometry{static_cast<uint64_t>(m)};
     out.yWideOffset = static_cast<int64_t>(offset);
-    size_t solveBytes = AlignUpInternal(static_cast<size_t>(m) * 5u * sizeof(float) +
-                                         static_cast<size_t>(kSpsvRationalTargetBatch + 2) * capacity * sizeof(uint16_t));
+    size_t solveBytes = AlignUpInternal(static_cast<size_t>(geometry.arenaBytes));
     if (m >= 1024) {
         // Width sixteen always bounds the tree selected from widths 1..16.
         // The real path shares its ten-word storage with the complex tree.
@@ -143,6 +141,13 @@ static WorkspaceOffsets ComputeWorkspaceOffsets(int64_t m, int64_t nnz, int32_t 
     return out;
 }
 
+static bool SupportsTransposePlanStorage(int32_t format, size_t valueSize, size_t rowPtrSize,
+                                          size_t colIndSize, int32_t permType)
+{
+    return format == 0 && valueSize == sizeof(float) && rowPtrSize == sizeof(int32_t) &&
+        colIndSize == sizeof(int32_t) && permType == 0;
+}
+
 // Callers choose current matrix attributes (bufferSize) or cached analysis
 // attributes (solve). Only the common CSC/conjugation/layout derivation is shared.
 static WorkspaceOffsets ComputeMatrixWorkspaceOffsets(int64_t m, int64_t nnz, int32_t format, int32_t opA,
@@ -152,8 +157,18 @@ static WorkspaceOffsets ComputeMatrixWorkspaceOffsets(int64_t m, int64_t nnz, in
     bool csc = format == 1;
     bool needsTrans = csc ? opA == 0 : opA != 0;
     bool conjValues = NeedsCscConjugate(csc, opA, valueSize == sizeof(aclsparseComplex));
-    return ComputeWorkspaceOffsets(m, nnz, csc ? 0 : format, rowPtrSize, colIndSize, needsTrans, permType, idxBase,
-                                   valueSize, conjValues);
+    auto offsets = ComputeWorkspaceOffsets(m, nnz, csc ? 0 : format, rowPtrSize, colIndSize, needsTrans, permType,
+                                            idxBase, valueSize, conjValues);
+    static_assert(spsv::kAlign % kSpsvTransposePlanUnitBytes == 0);
+    static_assert(spsv::kInternalAlign % kSpsvTransposePlanUnitBytes == 0);
+    const size_t planUnits = offsets.totalSize / kSpsvTransposePlanUnitBytes;
+    if (SupportsTransposePlanStorage(format, valueSize, rowPtrSize, colIndSize, permType) &&
+        needsTrans && m >= kSpsvTransposeMinRows &&
+        m <= kSpsvTransposeMaxRows && nnz > m && planUnits <= UINT32_MAX) {
+        offsets.transposePlanUnits = static_cast<uint32_t>(planUnits);
+        offsets.totalSize += spsv::AlignUpInternal(sizeof(SpsvTransposePlan) + static_cast<size_t>(m));
+    }
+    return offsets;
 }
 
 } // namespace
