@@ -789,23 +789,23 @@ static aclsparseStatus_t ValidateBufferSizeExtParams(
     if (st != ACL_SPARSE_STATUS_SUCCESS) { return st; }
 
     if (alpha == nullptr) {
-        OP_LOGE(opName, "alpha is nullptr");
+        OP_LOGE_WITH_INVALID_INPUT(opName, "alpha");
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
     if (beta == nullptr) {
-        OP_LOGE(opName, "beta is nullptr");
+        OP_LOGE_WITH_INVALID_INPUT(opName, "beta");
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
     if (m > 0 && csrSortedRowPtrA == nullptr) {
-        OP_LOGE(opName, "csrSortedRowPtrA is nullptr (m=%d, n=%d)", m, n);
+        OP_LOGE_WITH_INVALID_INPUT(opName, "csrSortedRowPtrA");
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
     if (m > 0 && csrSortedRowPtrB == nullptr) {
-        OP_LOGE(opName, "csrSortedRowPtrB is nullptr (m=%d, n=%d)", m, n);
+        OP_LOGE_WITH_INVALID_INPUT(opName, "csrSortedRowPtrB");
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
     if (pBufferSizeInBytes == nullptr) {
-        OP_LOGE(opName, "pBufferSizeInBytes is nullptr");
+        OP_LOGE_WITH_INVALID_INPUT(opName, "pBufferSizeInBytes");
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
 
@@ -829,24 +829,24 @@ static aclsparseStatus_t ValidateNnzParams(
 
     if (m > 0) {
         if (csrSortedRowPtrA == nullptr) {
-            OP_LOGE("aclsparseXcsrgeam2Nnz", "csrSortedRowPtrA is nullptr (m=%d)", m);
+            OP_LOGE_WITH_INVALID_INPUT("aclsparseXcsrgeam2Nnz", "csrSortedRowPtrA");
             return ACL_SPARSE_STATUS_INVALID_VALUE;
         }
         if (csrSortedRowPtrB == nullptr) {
-            OP_LOGE("aclsparseXcsrgeam2Nnz", "csrSortedRowPtrB is nullptr (m=%d)", m);
+            OP_LOGE_WITH_INVALID_INPUT("aclsparseXcsrgeam2Nnz", "csrSortedRowPtrB");
             return ACL_SPARSE_STATUS_INVALID_VALUE;
         }
     }
     if (csrSortedRowPtrC == nullptr) {
-        OP_LOGE("aclsparseXcsrgeam2Nnz", "csrSortedRowPtrC is nullptr");
+        OP_LOGE_WITH_INVALID_INPUT("aclsparseXcsrgeam2Nnz", "csrSortedRowPtrC");
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
     if (nnzTotalDevHostPtr == nullptr) {
-        OP_LOGE("aclsparseXcsrgeam2Nnz", "nnzTotalDevHostPtr is nullptr");
+        OP_LOGE_WITH_INVALID_INPUT("aclsparseXcsrgeam2Nnz", "nnzTotalDevHostPtr");
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
     if (workspace == nullptr) {
-        OP_LOGE("aclsparseXcsrgeam2Nnz", "workspace is nullptr");
+        OP_LOGE_WITH_INVALID_INPUT("aclsparseXcsrgeam2Nnz", "workspace");
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
 
@@ -864,6 +864,11 @@ static aclsparseStatus_t ValidateNnzMemoryContract(
     }
     const size_t rowBytes = (static_cast<size_t>(m) + 1) * sizeof(int32_t);
     if (WorkspaceTooSmall(context, workspace, rowBytes)) {
+        const auto offset = reinterpret_cast<uintptr_t>(workspace) -
+                            reinterpret_cast<uintptr_t>(aclsparseGetEffectiveWorkspace(context));
+        const size_t availableBytes = aclsparseGetEffectiveWorkspaceSize(context) - offset;
+        OP_LOGE("aclsparseXcsrgeam2Nnz", "workspace too small: requiredBytes=%zu, availableBytes=%zu",
+                rowBytes, availableBytes);
         return ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES;
     }
     const auto mode = context->pointerMode;
@@ -958,20 +963,39 @@ static aclsparseStatus_t ValidateCsrgeam2Compute(
     if (st != ACL_SPARSE_STATUS_SUCCESS) { return st; }
 
     if (alpha == nullptr || beta == nullptr) {
-        OP_LOGE(opName, "%s is nullptr", alpha == nullptr ? "alpha" : "beta");
+        OP_LOGE_WITH_INVALID_INPUT(opName, alpha == nullptr ? "alpha" : "beta");
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
-    if ((m > 0 && csrSortedRowPtrA == nullptr) || (nnzA > 0 && csrSortedValA == nullptr)) {
-        OP_LOGE(opName, "invalid A pointers (m=%d, nnzA=%d)", m, nnzA);
+    if (m > 0 && csrSortedRowPtrA == nullptr) {
+        OP_LOGE_WITH_INVALID_INPUT(opName, "csrSortedRowPtrA");
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
-    if ((m > 0 && csrSortedRowPtrB == nullptr) || (nnzB > 0 && csrSortedValB == nullptr)) {
-        OP_LOGE(opName, "invalid B pointers (m=%d, nnzB=%d)", m, nnzB);
+    if (nnzA > 0 && csrSortedValA == nullptr) {
+        OP_LOGE_WITH_INVALID_INPUT(opName, "csrSortedValA");
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
-    if (csrSortedRowPtrC == nullptr || pBuffer == nullptr ||
-        (!allowEmptyOutput && (csrSortedColIndC == nullptr || csrSortedValC == nullptr))) {
-        OP_LOGE(opName, "invalid C or workspace pointer");
+    if (m > 0 && csrSortedRowPtrB == nullptr) {
+        OP_LOGE_WITH_INVALID_INPUT(opName, "csrSortedRowPtrB");
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    if (nnzB > 0 && csrSortedValB == nullptr) {
+        OP_LOGE_WITH_INVALID_INPUT(opName, "csrSortedValB");
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    if (csrSortedRowPtrC == nullptr) {
+        OP_LOGE_WITH_INVALID_INPUT(opName, "csrSortedRowPtrC");
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    if (pBuffer == nullptr) {
+        OP_LOGE_WITH_INVALID_INPUT(opName, "pBuffer");
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    if (!allowEmptyOutput && csrSortedColIndC == nullptr) {
+        OP_LOGE_WITH_INVALID_INPUT(opName, "csrSortedColIndC");
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    if (!allowEmptyOutput && csrSortedValC == nullptr) {
+        OP_LOGE_WITH_INVALID_INPUT(opName, "csrSortedValC");
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
     return ACL_SPARSE_STATUS_SUCCESS;
