@@ -37,7 +37,7 @@ static aclsparseStatus_t ValidateSpvvParams(aclsparseHandle_t handle, aclsparseO
         fprintf(stderr, "aclsparseSpvv: handle is nullptr\n");
         return ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR;
     }
-    if (xInner == nullptr || yInner == nullptr || result == nullptr) {
+    if (!AreSpvvDescriptorsValid(xInner, yInner) || result == nullptr) {
         fprintf(stderr, "aclsparseSpvv: x/y/result must be non-null\n");
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }

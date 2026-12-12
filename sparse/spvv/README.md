@@ -2,13 +2,13 @@
 
 ## 算子概述
 
-`aclsparseSpvv` 计算稀疏向量与稠密向量的点积，结果为 Device 端单个 FP32 标量：
+`aclsparseSpvv` 计算稀疏向量与稠密向量的点积，结果为 Device 端单个标量：
 
 ```text
-result = sum(x_values[i] * y[x_indices[i]]),  i ∈ [0, nnz)
+result = sum(x_values[i] * y[x_indices[i] - index_base]),  i ∈ [0, nnz)
 ```
 
-x 为稀疏向量（`aclsparseSpVecDescr_t`，索引须升序唯一、0 基、int32），y 为稠密向量（`aclsparseDnVecDescr_t`），result 为指向 Device 端 1 个 float 元素的指针。累加与输出恒为 FP32（computeType 仅支持 `ACL_FLOAT`）；x/y 元素类型可为 `ACL_FLOAT` 或 `ACL_FLOAT16`（两者必须一致，核函数按 valueType 分发）。
+x 为稀疏向量（`aclsparseSpVecDescr_t`），y 为稠密向量（`aclsparseDnVecDescr_t`）。两个向量的元素类型须一致。实数输入输出 FP32，arch35 的 `ACL_COMPLEX64` 输入输出一个 `aclsparseComplex`，实部和虚部依次以 FP32 存放。
 
 ## 产品支持情况
 
@@ -16,7 +16,7 @@ x 为稀疏向量（`aclsparseSpVecDescr_t`，索引须升序唯一、0 基、in
 | --- | --- |
 | Atlas A2系列产品 | 支持，arch22 / DAV_2201 |
 | Atlas A3系列产品 | 支持，arch22 / DAV_2201 |
-| Ascend 950PR&950DT系列产品 | 不支持 |
+| Ascend 950PR&950DT系列产品 | 支持，arch35 / DAV_3510 |
 
 ## 接口说明
 
@@ -35,17 +35,17 @@ aclsparseStatus_t aclsparseSpvv(aclsparseHandle_t handle, aclsparseOperation_t o
 | 参数名 | 输入/输出 | 参数类型 | 说明 |
 | --- | --- | --- | --- |
 | handle | 输入 | aclsparseHandle_t | 稀疏计算句柄，Host 内存 |
-| op | 输入 | aclsparseOperation_t | 仅支持 ACL_SPARSE_OP_NON_TRANSPOSE |
-| x | 输入 | aclsparseConstSpVecDescr_t | 稀疏向量描述符；索引须升序唯一，Device 内存 |
+| op | 输入 | aclsparseOperation_t | 支持 `ACL_SPARSE_OP_NON_TRANSPOSE`。arch35 复数输入还支持 `ACL_SPARSE_OP_CONJUGATE_TRANSPOSE`，仅对 x 取共轭。 |
+| x | 输入 | aclsparseConstSpVecDescr_t | 稀疏向量描述符，索引和数值位于 Device 内存 |
 | y | 输入 | aclsparseConstDnVecDescr_t | 稠密向量描述符，Device 内存 |
-| result | 输出 | void* | 指向 Device 端 1 个 float 元素的指针 |
-| computeType | 输入 | aclDataType | 仅支持 ACL_FLOAT（累加/输出恒为 FP32） |
+| result | 输出 | void* | 指向 Device 端一个结果元素，类型为 `float` 或 `aclsparseComplex` |
+| computeType | 输入 | aclDataType | 实数输入使用 `ACL_FLOAT`，复数输入使用 `ACL_COMPLEX64` |
 
 #### 约束说明
 
-- op 仅支持 `ACL_SPARSE_OP_NON_TRANSPOSE`（其余返回 `ACL_SPARSE_STATUS_NOT_SUPPORTED`）
-- computeType 仅支持 `ACL_FLOAT`；x/y 元素类型可为 `ACL_FLOAT` 或 `ACL_FLOAT16`，两者必须一致（不一致返回 `ACL_SPARSE_STATUS_INVALID_VALUE`）
-- x 索引类型仅支持 `ACL_SPARSE_INDEX_32I`，基址仅支持 `ACL_SPARSE_INDEX_BASE_ZERO`，索引须升序唯一（由调用方保证）
+- arch22 支持 FP32、FP16 和 0 基 32 位索引。索引须严格升序。
+- arch35 支持 FP32、FP16、BF16、complex64 和 0 基或 1 基的 32 位、64 位索引，允许无序索引。两向量长度须一致，稠密向量 stride 须为 1。资源受限或流捕获等场景的归约路径可能不同，不保证逐位一致。
+- 调用方须保证稀疏索引唯一且位于稠密向量有效范围内。
 - 非空向量须绑定 values/indices 指针；`x`/`y`/`result` 不可为 nullptr（空 `handle` 返回 `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR`，其余空指针或非法描述符返回 `ACL_SPARSE_STATUS_INVALID_VALUE`，平台或内部校验异常返回 `ACL_SPARSE_STATUS_INTERNAL_ERROR`）
 - result 所指元素在 stream 上异步写出，读取前须同步
 
@@ -65,11 +65,8 @@ aclsparseDestroy(handle);
 
 ```text
 sparse/spvv/
-└── arch22/               # Atlas A2系列产品、Atlas A3系列产品（DAV_2201）
-    ├── spvv_host.cpp     # Host 侧 API（参数校验 + kernel 下发）
-    ├── spvv_kernel.cpp   # Kernel 侧向量化实现
-    ├── spvv_kernel.h     # kernel_do 启动器声明
-    └── spvv_tiling_data.h
+├── arch22/               # Atlas A2/A3 向量化实现
+└── arch35/               # Ascend 950 SIMT 实现
 ```
 
 测试代码位于 `test/spvv/`（README 见该目录）。

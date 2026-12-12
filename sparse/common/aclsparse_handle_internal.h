@@ -20,6 +20,7 @@
 #include <acl/acl.h>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 
 // Opaque-handle guard.  The public type is a void pointer, so every backend
 // must reject stale/arbitrary pointers before dereferencing the internal
@@ -66,6 +67,7 @@ struct aclsparseContext {
     uint32_t signature = kAclSparseHandleSignature;
     /* ========== Stream ========== */
     aclrtStream stream = nullptr;     ///< 当前 stream，用于 kernel 执行
+    aclrtContext stream_context = nullptr; // Binding-time hint, not proof of stream ownership.
     // Monotonically increasing generation.  A descriptor's preprocess result
     // is tied to both the stream and this generation, so switching A->B->A
     // cannot accidentally revive metadata produced on the old stream epoch.
@@ -77,12 +79,23 @@ struct aclsparseContext {
     /* ========== Default workspace (library managed) ========== */
     void* default_workspace = nullptr;
     size_t default_workspace_size = 0;
+    aclrtContext default_workspace_context = nullptr;
 
     /* ========== User workspace (user managed) ========== */
     void* user_workspace = nullptr;
     size_t user_workspace_size = 0;
 
     bool use_user_workspace = false;
+    std::mutex spvvMutex;
+    void *spvvPartials = nullptr;
+    aclrtContext spvvContext = nullptr;
+    aclrtStream spvvStream = nullptr;
+    aclrtEvent spvvDone = nullptr;
+    uint64_t spvvEpoch = 0;
+    bool spvvUntracked = false;
+    bool spvvDefaultStream = true;
+    bool spvvDestroying = false;
+    bool destroyStreamSynchronized = false; // Retain completed waits across failed destroy retries.
 };
 
 /**

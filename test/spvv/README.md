@@ -8,7 +8,7 @@ $$
 \text{result} = \sum_{i=0}^{\text{nnz}-1} x\_values[i] \cdot y[x\_indices[i]]
 $$
 
-其中 x 为稀疏向量（含 nnz 个非零元素，索引升序唯一），y 为稠密向量，结果恒为 FP32 标量。算子基于 aclsparse 统一接口。
+其中 x 为含 nnz 个非零元素的稀疏向量，y 为稠密向量。实数输入的结果为 FP32 标量，arch35 也支持 complex64 输入和输出。索引要求随架构而异。算子基于 aclsparse 统一接口。
 
 ## 支持的 AI 处理器
 
@@ -16,9 +16,9 @@ $$
 | ------------------------------------------- | :------: |
 | Atlas A2系列产品 |    √    |
 | Atlas A3系列产品 |    √    |
-| Ascend 950PR&950DT系列产品                      |    ×    |
+| Ascend 950PR&950DT系列产品                      |    √    |
 
-> 当前仅提供 arch22（DAV-2201）实现，覆盖 Atlas A2系列产品（ascend910b）与 Atlas A3系列产品（ascend910_93）。Ascend 950PR&950DT系列产品（arch35 / DAV-3510）尚未适配。
+> arch22（DAV-2201）覆盖 Atlas A2 系列产品（ascend910b）与 Atlas A3 系列产品（ascend910_93）。Ascend 950PR&950DT 系列产品使用 arch35（DAV-3510），测试方法参见 [arch35 验证说明](README.arch35.md)。
 
 ## 目录结构介绍
 
@@ -29,14 +29,21 @@ sparse/spvv/arch22/
 ├── spvv_host.cpp                     // Host 侧 API 实现（aclsparseSpvv）
 └── spvv_kernel.cpp                   // Kernel 侧向量化实现
 
+sparse/spvv/arch35/
+├── spvv_host.cpp                     // Host 侧校验及调度
+├── spvv_kernel.h                     // Kernel 启动器与 Tiling 数据
+└── spvv_kernel.cpp                   // Kernel 侧点积与归约
+
 test/spvv/
 ├── CMakeLists.txt                    // 调用 ops_sparse_add_test(spvv ${OPS_SPARSE})
 ├── README.md                         // 说明文档
-└── arch22/
-    └── spvv_test.cpp                 // 910B 算子调用样例（正确性 + 性能 + 随机 fuzz）
+├── arch22/spvv_test.cpp              // arch22 正确性和性能测试
+└── arch35/spvv_test.cpp              // arch35 测试用例与数据生成
 ```
 
 > SpVec 描述符的创建/销毁（`aclsparseCreateSpVec` / `aclsparseDestroySpVec` 等）由 `sparse/common/aclsparse_descr.cpp` 统一实现，不在 spvv 目录内。
+>
+> 以下算子行为、编译命令和接口说明适用于 arch22。arch35 的参数与测试命令见 [arch35 验证说明](README.arch35.md)。
 
 ## 算子描述
 

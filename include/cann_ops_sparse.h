@@ -1647,15 +1647,20 @@ aclsparseStatus_t aclsparseCreate(aclsparseHandle_t* handle);
  * @brief 销毁 ops-sparse handle
  *
  * 释放由 aclsparseCreate 创建的 handle 所占有的全部资源。
- * 若绑定 stream 同步失败，函数仍会释放内部资源并销毁 handle，随后返回
- * ACL_SPARSE_STATUS_INTERNAL_ERROR；此时原 handle 已失效，调用方应丢弃该句柄，
- * 不可使用同一指针重试。
+ * 调用方须保证销毁与同一 handle 的其它 API 调用串行执行。
+ * 销毁在资源所属的 ACL context 下等待任务并释放内存，随后恢复调用线程的 context。
+ * 若不能确认任务已结束、资源释放失败或 context 恢复失败，返回
+ * ACL_SPARSE_STATUS_EXECUTION_FAILED。handle 保留未完成清理的资源，此时仅可重试销毁。
+ * 某项清理失败后，仍会继续处理可独立确认完成的资源；已成功释放的资源及已完成的等待
+ * 在后续重试中跳过。默认 stream 在默认 workspace 记录的 context 下完成同步后释放该内存。
+ * 显式 stream 必须通过该 stream 的同步确认完成。绑定时的 context 仅用于重试同步，
+ * 该 context 的设备同步成功不能单独证明显式 stream 已完成。
  *
  * @param handle 要销毁的 handle
  * @return ACL_SPARSE_STATUS_SUCCESS 成功
  *         ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR handle 为空
  *         ACL_SPARSE_STATUS_INVALID_VALUE handle 非法
- *         ACL_SPARSE_STATUS_INTERNAL_ERROR 销毁前同步 stream 失败（handle 已释放失效）
+ *         ACL_SPARSE_STATUS_EXECUTION_FAILED 清理未完成（仅允许重试销毁）
  */
 aclsparseStatus_t aclsparseDestroy(aclsparseHandle_t handle);
 
@@ -1996,15 +2001,17 @@ aclsparseStatus_t aclsparseCcsrgeam2(
     aclsparseComplex64* csrSortedValC, int* csrSortedRowPtrC, int* csrSortedColIndC, void* pBuffer);
 
 /**
- * @brief 稀疏向量-稠密向量点积：result = sum(x_values[i] * y[x_indices[i]])
+ * @brief 稀疏向量-稠密向量点积：result = sum(x_values[i] * y[x_indices[i] - index_base])
  *
  * @param handle IN, HOST, 稀疏计算句柄。
- * @param op IN, HOST, 操作类型（仅支持 ACL_SPARSE_OP_NON_TRANSPOSE）。
- * @param x IN, HOST, 稀疏向量描述符（索引必须按升序排列）。
+ * @param op IN, HOST, 支持 ACL_SPARSE_OP_NON_TRANSPOSE。arch35 的 ACL_COMPLEX64 输入也支持
+ *           ACL_SPARSE_OP_CONJUGATE_TRANSPOSE，对稀疏向量 x 取共轭。
+ * @param x IN, HOST, 稀疏向量描述符。索引须唯一且在有效范围内；arch22 还要求升序。
  * @param y IN, HOST, 稠密向量描述符。
- * @param result IN/OUT, DEVICE, 指向设备端float结果的指针（1个float元素）。
- * @param computeType IN, HOST, 累加/输出类型，仅支持 ACL_FLOAT（与 valueType 相互独立）。
- *                    valueType（x/y 元素类型）可为 ACL_FLOAT 或 ACL_FLOAT16，核函数按 valueType 分发。
+ * @param result OUT, DEVICE, 指向一个设备端结果元素（float 或 aclsparseComplex）。
+ * @param computeType IN, HOST, 累加和输出类型。ACL_FLOAT、ACL_FLOAT16 和 arch35 的 ACL_BF16
+ *                    输入使用 ACL_FLOAT。arch35 的 ACL_COMPLEX64 输入使用 ACL_COMPLEX64。
+ *                    x/y 元素类型须一致。
  * @return aclsparseStatus_t 返回执行状态。
  */
 aclsparseStatus_t aclsparseSpvv(aclsparseHandle_t handle, aclsparseOperation_t op, aclsparseConstSpVecDescr_t x,

@@ -8,7 +8,7 @@ $$
 \text{result} = \sum_{i=0}^{\text{nnz}-1} x\_values[i] \cdot y[x\_indices[i]]
 $$
 
-In the formula, x is a sparse vector (containing nnz non-zero elements with unique indices in ascending order), y is a dense vector, and the result is always an FP32 scalar. The operator is based on the aclsparse unified interface.
+In the formula, x is a sparse vector containing nnz non-zero elements and y is a dense vector. Real inputs produce an FP32 scalar, and arch35 also supports complex64 input and output. Index requirements depend on the architecture. The operator uses the aclsparse unified interface.
 
 ## Supported AI processors
 
@@ -16,9 +16,9 @@ In the formula, x is a sparse vector (containing nnz non-zero elements with uniq
 | ------------------------------------------- | :------: |
 | Atlas A2 products |    √    |
 | Atlas A3 products |    √    |
-| Ascend 950PR&950DT products                      |    ×    |
+| Ascend 950PR&950DT products                      |    √    |
 
-> Currently only the arch22 (DAV-2201) implementation is provided, covering the Atlas A2 products (ascend910b) and the Atlas A3 products (ascend910_93). The Ascend 950PR&950DT products (arch35 / DAV-3510) are not yet adapted.
+> arch22 (DAV-2201) covers Atlas A2 products (ascend910b) and Atlas A3 products (ascend910_93). Ascend 950PR&950DT products use arch35 (DAV-3510). See the [arch35 validation guide](README.arch35_en.md) for test instructions.
 
 ## Directory structure description
 
@@ -29,14 +29,21 @@ sparse/spvv/arch22/
 ├── spvv_host.cpp                     // Host-side API implementation (aclsparseSpvv)
 └── spvv_kernel.cpp                   // Kernel-side vectorized implementation
 
+sparse/spvv/arch35/
+├── spvv_host.cpp                     // Host-side validation and dispatch
+├── spvv_kernel.h                     // Kernel launcher and tiling data
+└── spvv_kernel.cpp                   // Kernel-side dot product and reduction
+
 test/spvv/
 ├── CMakeLists.txt                    // calls ops_sparse_add_test(spvv ${OPS_SPARSE})
 ├── README.md                         // description document
-└── arch22/
-    └── spvv_test.cpp                 // 910B operator invocation sample (correctness + performance + random fuzz)
+├── arch22/spvv_test.cpp              // arch22 correctness and performance tests
+└── arch35/spvv_test.cpp              // arch35 test cases and input generation
 ```
 
 > The creation/destruction of the SpVec descriptor (`aclsparseCreateSpVec` / `aclsparseDestroySpVec`, and so on) is implemented uniformly by `sparse/common/aclsparse_descr.cpp` and is not in the spvv directory.
+>
+> The operator behavior, build commands, and interface details below apply to arch22. See the [arch35 validation guide](README.arch35_en.md) for arch35 parameters and test commands.
 
 ## Operator description
 

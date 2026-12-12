@@ -490,6 +490,11 @@ struct aclsparseSpVecDescr {
     aclDataType valueType{};
 };
 
+inline bool AreSpvvDescriptorsValid(aclsparseConstSpVecDescr_t x, aclsparseConstDnVecDescr_t y)
+{
+    return x != nullptr && y != nullptr && x->signature == kSpVecSignature && y->signature == kDnVecSignature;
+}
+
 // 稠密矩阵描述符内部结构（SpMM 的 B / C）。
 struct aclsparseDnMatDescr {
     uint32_t signature = 0;

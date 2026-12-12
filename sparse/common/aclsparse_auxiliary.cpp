@@ -34,13 +34,13 @@ inline aclsparseContext *ToInternal(aclsparseHandle_t handle)
 
 // handle 型 API 共用前置检查（#376：消 7 处重复块）：null 返回
 // HANDLE_IS_NULLPTR，签名不符返回 INVALID_VALUE，成功回写内部句柄。
-static aclsparseStatus_t ToInternalChecked(aclsparseHandle_t handle, aclsparseContext **h)
+static aclsparseStatus_t ToInternalChecked(aclsparseHandle_t handle, aclsparseContext **h, bool destroying = false)
 {
     if (handle == nullptr) {
         return ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR;
     }
     auto *ctx = ToInternal(handle);
-    if (ctx->signature != kAclSparseHandleSignature) {
+    if (ctx->signature != kAclSparseHandleSignature || (ctx->spvvDestroying && !destroying)) {
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
     *h = ctx;
@@ -50,12 +50,25 @@ static aclsparseStatus_t ToInternalChecked(aclsparseHandle_t handle, aclsparseCo
 /**
  * @brief 释放默认 workspace 设备内存
  */
-void freeDefaultWorkspace(aclsparseContext *h)
+aclsparseStatus_t freeDefaultWorkspace(aclsparseContext *h)
 {
-    if (h == nullptr || h->default_workspace == nullptr) { return; }
-    aclrtFree(h->default_workspace);
-    h->default_workspace = nullptr;
-    h->default_workspace_size = 0;
+    if (h == nullptr || h->default_workspace == nullptr) { return ACL_SPARSE_STATUS_SUCCESS; }
+    aclrtContext current = nullptr;
+    if (aclrtGetCurrentContext(&current) != ACL_SUCCESS || h->default_workspace_context == nullptr) {
+        return ACL_SPARSE_STATUS_EXECUTION_FAILED;
+    }
+    const bool switched = current != h->default_workspace_context;
+    if (switched && aclrtSetCurrentContext(h->default_workspace_context) != ACL_SUCCESS) {
+        return ACL_SPARSE_STATUS_EXECUTION_FAILED;
+    }
+    const auto released = aclrtFree(h->default_workspace);
+    if (released == ACL_SUCCESS) {
+        h->default_workspace = nullptr;
+        h->default_workspace_size = 0;
+        h->default_workspace_context = nullptr;
+    }
+    const bool restored = !switched || aclrtSetCurrentContext(current) == ACL_SUCCESS;
+    return released == ACL_SUCCESS && restored ? ACL_SPARSE_STATUS_SUCCESS : ACL_SPARSE_STATUS_EXECUTION_FAILED;
 }
 
 /**
@@ -64,12 +77,138 @@ void freeDefaultWorkspace(aclsparseContext *h)
 aclsparseStatus_t allocateDefaultWorkspace(aclsparseContext *h, size_t size)
 {
     if (h == nullptr || size == 0) { return ACL_SPARSE_STATUS_INVALID_VALUE; }
+    aclrtContext context = nullptr;
+    if (aclrtGetCurrentContext(&context) != ACL_SUCCESS || context == nullptr) {
+        return ACL_SPARSE_STATUS_INTERNAL_ERROR;
+    }
     void *ptr = nullptr;
     const aclError aclRet = aclrtMalloc(&ptr, size, ACL_MEM_MALLOC_HUGE_FIRST);
     if (aclRet != ACL_SUCCESS) { return ACL_SPARSE_STATUS_ALLOC_FAILED; }
     h->default_workspace = ptr;
     h->default_workspace_size = size;
+    h->default_workspace_context = context;
     return ACL_SPARSE_STATUS_SUCCESS;
+}
+
+aclsparseStatus_t releaseSpvvInCurrentContext(aclsparseContext *h)
+{
+    const bool waitFailed = !h->spvvUntracked && h->spvvDone != nullptr && h->spvvStream != nullptr &&
+        aclrtSynchronizeEvent(h->spvvDone) != ACL_SUCCESS;
+    const bool missingEvent = h->spvvStream != nullptr && h->spvvDone == nullptr;
+    if (h->spvvUntracked || missingEvent || waitFailed) {
+        const bool streamComplete = h->spvvStream != nullptr &&
+            aclrtSynchronizeStream(h->spvvStream) == ACL_SUCCESS;
+        if (!streamComplete && (!h->spvvDefaultStream || aclrtSynchronizeDevice() != ACL_SUCCESS)) {
+            return ACL_SPARSE_STATUS_EXECUTION_FAILED;
+        }
+    }
+    h->spvvUntracked = false;
+    // Completion is retained across retries even if releasing an event or
+    // allocation fails. Neither resource needs another wait after this point.
+    h->spvvStream = nullptr;
+    bool failed = false;
+    if (h->spvvDone != nullptr) {
+        if (aclrtDestroyEvent(h->spvvDone) == ACL_SUCCESS) {
+            h->spvvDone = nullptr;
+        } else {
+            failed = true;
+        }
+    }
+    if (h->spvvPartials != nullptr) {
+        if (aclrtFree(h->spvvPartials) == ACL_SUCCESS) {
+            h->spvvPartials = nullptr;
+        } else {
+            failed = true;
+        }
+    }
+    if (!failed) h->spvvContext = nullptr;
+    return failed ? ACL_SPARSE_STATUS_EXECUTION_FAILED : ACL_SPARSE_STATUS_SUCCESS;
+}
+
+aclsparseStatus_t releaseSpvvResources(aclsparseContext *h)
+{
+    if (h->spvvDone == nullptr && h->spvvPartials == nullptr) return ACL_SPARSE_STATUS_SUCCESS;
+    aclrtContext current = nullptr;
+    if (aclrtGetCurrentContext(&current) != ACL_SUCCESS || h->spvvContext == nullptr) {
+        return ACL_SPARSE_STATUS_EXECUTION_FAILED;
+    }
+    const bool switched = current != h->spvvContext;
+    if (switched && aclrtSetCurrentContext(h->spvvContext) != ACL_SUCCESS) {
+        return ACL_SPARSE_STATUS_EXECUTION_FAILED;
+    }
+    const auto status = releaseSpvvInCurrentContext(h);
+    if (switched && aclrtSetCurrentContext(current) != ACL_SUCCESS) return ACL_SPARSE_STATUS_EXECUTION_FAILED;
+    return status;
+}
+
+void markHandleStreamSynchronized(aclsparseContext *h)
+{
+    h->destroyStreamSynchronized = true;
+    h->stream = nullptr;
+    h->stream_context = nullptr;
+}
+
+aclsparseStatus_t synchronizeHandleStreamInContexts(aclsparseContext *h, aclrtContext spvvContext,
+                                                  aclrtContext current)
+{
+    const bool defaultStream = h->stream == nullptr;
+    const aclrtContext defaultContext = h->default_workspace_context;
+    const aclrtContext hints[] = {defaultStream ? defaultContext : h->stream_context,
+                                 defaultStream ? nullptr : spvvContext,
+                                 defaultStream ? nullptr : defaultContext};
+    bool restoreFailed = false;
+    for (size_t i = 0; i < sizeof(hints) / sizeof(hints[0]); ++i) {
+        const auto hint = hints[i];
+        if (hint == nullptr || hint == current) {
+            continue;
+        }
+        bool duplicate = false;
+        for (size_t prior = 0; prior < i; ++prior) {
+            duplicate |= hints[prior] == hint;
+        }
+        if (duplicate || aclrtSetCurrentContext(hint) != ACL_SUCCESS) {
+            continue;
+        }
+        const bool complete = aclrtSynchronizeStream(h->stream) == ACL_SUCCESS;
+        const bool restored = aclrtSetCurrentContext(current) == ACL_SUCCESS;
+        restoreFailed |= !restored;
+        if (complete) {
+            markHandleStreamSynchronized(h);
+            return restoreFailed ? ACL_SPARSE_STATUS_EXECUTION_FAILED : ACL_SPARSE_STATUS_SUCCESS;
+        }
+    }
+    return ACL_SPARSE_STATUS_EXECUTION_FAILED;
+}
+
+aclsparseStatus_t synchronizeHandleStream(aclsparseContext *h, aclrtContext spvvContext)
+{
+    if (h->destroyStreamSynchronized) {
+        return ACL_SPARSE_STATUS_SUCCESS;
+    }
+    // A null stream denotes the default stream of its context. The default
+    // workspace records that context, so synchronize there before releasing it.
+    const bool defaultStream = h->stream == nullptr;
+    if (defaultStream && h->default_workspace == nullptr) {
+        h->destroyStreamSynchronized = true;
+        return ACL_SPARSE_STATUS_SUCCESS;
+    }
+    if (!defaultStream && aclrtSynchronizeStream(h->stream) == ACL_SUCCESS) {
+        markHandleStreamSynchronized(h);
+        return ACL_SPARSE_STATUS_SUCCESS;
+    }
+    aclrtContext current = nullptr;
+    if (aclrtGetCurrentContext(&current) != ACL_SUCCESS) {
+        return ACL_SPARSE_STATUS_EXECUTION_FAILED;
+    }
+    const aclrtContext defaultContext = h->default_workspace_context;
+    if (defaultStream && defaultContext == nullptr) {
+        return ACL_SPARSE_STATUS_EXECUTION_FAILED;
+    }
+    if (defaultStream && current == defaultContext && aclrtSynchronizeStream(h->stream) == ACL_SUCCESS) {
+        markHandleStreamSynchronized(h);
+        return ACL_SPARSE_STATUS_SUCCESS;
+    }
+    return synchronizeHandleStreamInContexts(h, spvvContext, current);
 }
 
 } // namespace
@@ -79,6 +218,7 @@ aclsparseStatus_t aclsparseEnsureDefaultWorkspace(aclsparseContext *h, size_t si
     if (h == nullptr) {
         return ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR;
     }
+    if (h->spvvDestroying) return ACL_SPARSE_STATUS_INVALID_VALUE;
     if (size == 0) {
         return ACL_SPARSE_STATUS_SUCCESS;
     }
@@ -94,7 +234,8 @@ aclsparseStatus_t aclsparseEnsureDefaultWorkspace(aclsparseContext *h, size_t si
         return ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    freeDefaultWorkspace(h);
+    const auto status = freeDefaultWorkspace(h);
+    if (status != ACL_SPARSE_STATUS_SUCCESS) return status;
     return allocateDefaultWorkspace(h, size);
 }
 
@@ -133,19 +274,35 @@ aclsparseStatus_t aclsparseCreate(aclsparseHandle_t *handle)
 aclsparseStatus_t aclsparseDestroy(aclsparseHandle_t handle)
 {
     aclsparseContext *h = nullptr;
-    aclsparseStatus_t st = ToInternalChecked(handle, &h);
+    aclsparseStatus_t st = ToInternalChecked(handle, &h, true);
     if (st != ACL_SPARSE_STATUS_SUCCESS) {
         return st;
     }
 
-    // 同步 stream，等待设备完成所有操作
-    aclError syncErr = ACL_SUCCESS;
-    if (h->stream != nullptr) {
-        syncErr = aclrtSynchronizeStream(h->stream);
-    }
+    std::unique_lock<std::mutex> lock(h->spvvMutex);
+    h->spvvDestroying = true;
+    aclrtContext callerContext = nullptr;
+    const bool callerContextKnown = aclrtGetCurrentContext(&callerContext) == ACL_SUCCESS;
+    const auto spvvContext = h->spvvContext;
+    bool failed = releaseSpvvResources(h) != ACL_SPARSE_STATUS_SUCCESS;
+    // SpVV partials and the default workspace have independent completion
+    // requirements. Continue the other cleanup when one resource cannot finish.
+    failed |= synchronizeHandleStream(h, spvvContext) != ACL_SPARSE_STATUS_SUCCESS;
 
-    // 释放默认 workspace
-    freeDefaultWorkspace(h);
+    if (h->destroyStreamSynchronized) {
+        failed |= freeDefaultWorkspace(h) != ACL_SPARSE_STATUS_SUCCESS;
+    }
+    if (failed && callerContextKnown) {
+        // A failed restore in one helper must not prevent a final attempt to
+        // return the caller to its original context after independent cleanup.
+        aclrtContext current = nullptr;
+        if (aclrtGetCurrentContext(&current) != ACL_SUCCESS || current != callerContext) {
+            (void)aclrtSetCurrentContext(callerContext);
+        }
+    }
+    // A failed destroy keeps only unfinished resources and their ownership
+    // metadata. The handle remains valid exclusively for another destroy call.
+    if (failed) return ACL_SPARSE_STATUS_EXECUTION_FAILED;
 
     // 清除用户 workspace 引用（不释放用户内存）
     h->user_workspace = nullptr;
@@ -156,9 +313,9 @@ aclsparseStatus_t aclsparseDestroy(aclsparseHandle_t handle)
     h->stream = nullptr;
     h->signature = 0;
 
+    lock.unlock();
     delete h;
-    return (syncErr == ACL_SUCCESS) ? ACL_SPARSE_STATUS_SUCCESS
-                                    : ACL_SPARSE_STATUS_INTERNAL_ERROR;
+    return ACL_SPARSE_STATUS_SUCCESS;
 }
 
 aclsparseStatus_t aclsparseSetStream(aclsparseHandle_t handle, aclrtStream stream)
@@ -168,7 +325,12 @@ aclsparseStatus_t aclsparseSetStream(aclsparseHandle_t handle, aclrtStream strea
     if (st != ACL_SPARSE_STATUS_SUCCESS) {
         return st;
     }
+    std::lock_guard<std::mutex> lock(h->spvvMutex);
+    if (h->spvvDestroying) return ACL_SPARSE_STATUS_INVALID_VALUE;
     if (h->stream != stream) {
+        aclrtContext context = nullptr;
+        if (stream != nullptr && aclrtGetCurrentContext(&context) != ACL_SUCCESS) context = nullptr;
+        h->stream_context = context;
         ++h->stream_epoch;
         // Overflow is not observable in practice, but avoid wrapping to the
         // initial epoch if a long-lived handle is repeatedly retargeted.
