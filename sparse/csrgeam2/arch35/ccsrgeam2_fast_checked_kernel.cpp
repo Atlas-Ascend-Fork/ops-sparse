@@ -29,6 +29,12 @@ constexpr uint32_t kCcsrgeam2StagedOverlapWidth = kCsrgeam2WarpSize;
 constexpr uint32_t kCcsrgeam2StagedOverlapHalf = kCcsrgeam2StagedOverlapWidth / 2;
 constexpr uint32_t kCcsrgeam2StagedOverlapSpan = kCcsrgeam2StagedOverlapWidth + kCcsrgeam2StagedOverlapHalf;
 
+__aicore__ inline void WaitForStagedScalarReads()
+{
+    AscendC::SetFlag<AscendC::HardEvent::V_S>(EVENT_ID0);
+    AscendC::WaitFlag<AscendC::HardEvent::V_S>(EVENT_ID0);
+}
+
 __aicore__ inline void DmaCommitColumnsAndValues(
     __gm__ int32_t *colDst, __ubuf__ const int32_t *colSrc,
     __gm__ float *valDst, __ubuf__ const float *valSrc, uint32_t count)
@@ -664,7 +670,7 @@ __aicore__ inline bool Ccsrgeam2AnyWordFlag(__gm__ uint32_t *flags, uint32_t blo
 {
     if (blocks <= 64u) {
         asc_vf_call<Ccsrgeam2ReadAllFlags>(dim3{64}, flags, scratch, blocks);
-        AscendC::PipeBarrier<PIPE_ALL>();
+        WaitForStagedScalarReads();
         return (scratch[0] | scratch[1]) != 0u;
     }
     Ccsrgeam2InvalidateFlagLines(flags, blocks);
@@ -845,7 +851,12 @@ extern "C" __schedmode__(1) __global__ __aicore__ void ccsrgeam2_checked_staged_
         (__gm__ const int32_t *)rowC, range.flags, stagedCols, stagedVals, outMeta, warpErrors,
         range.first, range.end, t.m, check.n, t.nnzA, t.nnzB, t.baseA, t.baseB, t.baseC,
         check.disjointOutputLimit, range.block, alpha.real, alpha.imag, beta.real, beta.imag);
-    Ccsrgeam2SyncAllOrPipe(range.blocks);
+    if (range.blocks > 1) {
+        // All blocks must publish their flags before any block can commit output.
+        AscendC::SyncAll<true>();
+    } else {
+        WaitForStagedScalarReads();
+    }
     const uint32_t outStart = outMeta[0];
     const uint32_t outCount = outMeta[1];
     if (Ccsrgeam2AnyWordFlag(range.flags, range.blocks, warpErrors) || !outCount) {
@@ -883,7 +894,7 @@ extern "C" __global__ __aicore__ void ccsrgeam2_checked_small_kernel(
         (__gm__ const int32_t *)rowC, flags, stagedCols, stagedVals, outMeta, warpErrors,
         t.m, check.n, t.nnzA, t.nnzB, t.baseA, t.baseB, t.baseC, check.disjointOutputLimit,
         alpha.real, alpha.imag, beta.real, beta.imag);
-    AscendC::PipeBarrier<PIPE_ALL>();
+    WaitForStagedScalarReads();
     const uint32_t ok = outMeta[0];
     const uint32_t outCount = outMeta[1];
     if (!ok || !outCount) {
