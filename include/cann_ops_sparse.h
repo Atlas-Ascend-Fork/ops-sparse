@@ -2063,6 +2063,67 @@ aclsparseStatus_t aclsparseSgtsvInterleavedBatch_bufferSizeExt(aclsparseHandle_t
                                                                const float* dl, const float* d, const float* du,
                                                                const float* x, int batchCount,
                                                                size_t* pBufferSizeInBytes);
+// ============================================================================
+// Legacy API: aclsparseCgtsvInterleavedBatch
+// ============================================================================
+
+/**
+ * @brief Solve a batch of complex64 tridiagonal linear systems with interleaved data layout.
+ *
+ * Solves A^(k) * x^(k) = b^(k) for k = 0, ..., batchCount-1. Each A^(k) is an m x m
+ * tridiagonal matrix defined by lower diagonal dl, main diagonal d, and upper diagonal du.
+ * Data layout: row-major interleaved, array[row * batchCount + batch].
+ * dl[0][*] and du[m-1][*] lie outside the band and are never read.
+ *
+ * algo selects the solver; the value is never substituted:
+ *   0 = Thomas (LU without pivoting),
+ *   1 = LU with partial pivoting,
+ *   2 = QR with Givens rotations.
+ * x holds the right-hand side b on input and the solution on output (in place).
+ * dl, d and du are never modified although the ABI declares them writable.
+ *
+ * Singular or non-finite systems produce IEEE-754 Inf/NaN in the corresponding batch
+ * only; other batches are unaffected. The caller checks asynchronous errors at stream
+ * synchronization.
+ *
+ * @param handle        IN, HOST, aclsparse handle.
+ * @param algo          IN, HOST, algorithm selector (0, 1 or 2).
+ * @param m             IN, HOST, system size (>= 1).
+ * @param dl            IN/OUT, DEVICE, sub-diagonal [m * batchCount], read-only in practice.
+ * @param d             IN/OUT, DEVICE, main diagonal [m * batchCount], read-only in practice.
+ * @param du            IN/OUT, DEVICE, super-diagonal [m * batchCount], read-only in practice.
+ * @param x             IN/OUT, DEVICE, right-hand side b on input, solution x on output [m * batchCount].
+ * @param batchCount    IN, HOST, number of systems (>= 1).
+ * @param workspace     IN, DEVICE, 128-byte aligned workspace of at least the queried size.
+ * @return aclsparseStatus_t
+ */
+aclsparseStatus_t aclsparseCgtsvInterleavedBatch(aclsparseHandle_t handle, int algo, int m,
+                                                 aclsparseComplex64* dl, aclsparseComplex64* d,
+                                                 aclsparseComplex64* du, aclsparseComplex64* x,
+                                                 int batchCount, void* workspace);
+
+/**
+ * @brief Query workspace buffer size for aclsparseCgtsvInterleavedBatch.
+ *
+ * The same algo, m and batchCount always give the same byte count. The data pointers are
+ * ignored by the query and may be NULL.
+ *
+ * @param handle              IN, HOST, aclsparse handle.
+ * @param algo                IN, HOST, algorithm selector (0, 1 or 2).
+ * @param m                   IN, HOST, system size (m >= 1).
+ * @param dl                  IN, DEVICE, sub-diagonal (ignored; may be NULL).
+ * @param d                   IN, DEVICE, main diagonal (ignored; may be NULL).
+ * @param du                  IN, DEVICE, super-diagonal (ignored; may be NULL).
+ * @param x                   IN, DEVICE, right-hand side (ignored; may be NULL).
+ * @param batchCount          IN, HOST, number of systems (>= 1).
+ * @param bufferSizeInBytes   OUT, HOST, required workspace size in bytes.
+ * @return aclsparseStatus_t
+ */
+aclsparseStatus_t aclsparseCgtsvInterleavedBatch_bufferSizeExt(aclsparseHandle_t handle, int algo, int m,
+                                                               const aclsparseComplex64* dl, const aclsparseComplex64* d,
+                                                               const aclsparseComplex64* du,
+                                                               const aclsparseComplex64* x, int batchCount,
+                                                               size_t* bufferSizeInBytes);
 // Legacy API: aclsparseSgtsv2StridedBatch — Tridiagonal system solve (FP32)
 // ============================================================================
 

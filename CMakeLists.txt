@@ -196,6 +196,11 @@ elseif(SOC_VERSION_LOWER MATCHES "^ascend950" AND
     target_compile_definitions(${OPS_SPARSE} PRIVATE OPS_SPARSE_CGTSV2_ARCH35)
 endif()
 
+if(SOC_VERSION_LOWER MATCHES "^ascend950" AND
+   EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sparse/cgtsv_interleaved_batch/arch35/cgtsv_interleaved_batch_host.cpp")
+    target_compile_definitions(${OPS_SPARSE} PRIVATE OPS_SPARSE_CGTSV_INTERLEAVED_BATCH_ARCH35)
+endif()
+
 if(SOC_VERSION_LOWER MATCHES "^ascend950")
     # DAV-3510 Cube kernels use the CANN Tensor API in addition to the base
     # Ascend C headers. Keep these private to the core implementation.
