@@ -453,3 +453,9 @@ test/csr2gebsr/
     ├── csr2gebsr_test.cpp
     └── csr2gebsr_test.csv
 ```
+
+### aclsparseCcsr2gebsr_bufferSize / aclsparseXcsr2gebsrNnz / aclsparseCcsr2gebsr (Complex64)
+
+- **Prototypes**: Typed `aclsparseComplex64` variants (`aclsparseCcsr2gebsr_bufferSize`, `aclsparseCcsr2gebsr`) sharing `aclsparseXcsr2gebsrNnz`.
+- **Semantics**: Groups CSR entries by `(r // rowBlockDim, c // colBlockDim)` using stored coordinates (explicit zeros, `NaN`, `±Inf` preserved bit-for-bit; empty/tail slots zero-padded with `+0.0+0.0i`). Supports independent 0/1 index bases (`descrA`/`descrC`), `ROW`/`COLUMN` intra-block layout, `m == 0 || n == 0` full `bsrRowPtrC` initialization, and `HOST`/`DEVICE`/`nullptr` `nnzTotalDevHostPtr`.
+- **Workspace Upper Bound**: Constant `512 B` for all `rowBlockDim <= 32` via warp-parallel K-way merge; capped at `<= 64 MiB + 512 B` for `rowBlockDim > 32` (well below Ascend 950PR 112 MiB on-chip L2).

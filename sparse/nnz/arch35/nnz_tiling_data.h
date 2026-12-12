@@ -10,23 +10,35 @@
  * ----------------------------------------------------------------------------------------------------------
  */
 
-/*!
- * \file nnz_tiling_data.h
- * \brief aclsparseSnnz TilingData 结构体定义（Host / Kernel 共用）。
- */
-
 #ifndef NNZ_TILING_DATA_H_
 #define NNZ_TILING_DATA_H_
 
 #include <cstdint>
 
 constexpr uint32_t kNnzThreadsPerBlock = 64;
+constexpr uint32_t kCnnzThreadsPerBlock = 256;
+constexpr uint32_t kCnnzWarpSize = 32;
+constexpr uint32_t kCnnzMaxWarpsPerBlock = kCnnzThreadsPerBlock / kCnnzWarpSize;
+
+constexpr int32_t kCnnzModeRowDirect = 0;
+constexpr int32_t kCnnzModeRowSplit = 1;
+constexpr int32_t kCnnzModeColWarp = 2;
+constexpr int32_t kCnnzModeColBlock = 3;
 
 struct NnzTilingData {
-    int32_t lda;         // leading dimension
-    int32_t dirA;        // 0 = ROW, 1 = COLUMN
-    int32_t totalUnits;  // 待处理 unit 总数：m (ROW) 或 n (COLUMN)
-    int32_t unitSize;    // 每个 unit 的元素数：n (ROW) 或 m (COLUMN)
+    int32_t lda;
+    int32_t dirA;
+    int32_t totalUnits;
+    int32_t unitSize;
+};
+
+struct CnnzTilingData {
+    int32_t m;
+    int32_t n;
+    int32_t lda;
+    int32_t mode;
+    int32_t numBlocks;
+    int32_t useAtomicFallback;
 };
 
 #endif // NNZ_TILING_DATA_H_

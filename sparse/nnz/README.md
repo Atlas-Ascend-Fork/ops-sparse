@@ -19,6 +19,7 @@ nnzTotal = sum(nnzPerRow) = sum(nnzPerCol)
 | 接口名 | 功能简述 |
 |--------|---------|
 | aclsparseSnnz | 统计 FP32 稠密矩阵每行或每列的非零元素个数及总非零元素个数 |
+| aclsparseCnnz | 统计 Complex64（`aclsparseComplex64`）稠密矩阵每行或每列的非零元素个数及总非零元素个数 |
 
 ## 算子执行接口
 
@@ -262,3 +263,36 @@ nnzPerRow[1] is: 1
 nnzPerRow[2] is: 1
 nnzTotal is: 4
 ```
+
+### aclsparseCnnz
+
+#### 产品支持情况
+
+- Ascend 950PR&950DT系列产品：支持
+- Atlas A3系列产品：不支持
+- Atlas A2系列产品：不支持
+
+#### 函数原型
+
+```cpp
+aclsparseStatus_t aclsparseCnnz(
+    aclsparseHandle_t handle,
+    aclsparseDirection_t dirA,
+    int m,
+    int n,
+    const aclsparseMatDescr_t descrA,
+    const aclsparseComplex64 *A,
+    int lda,
+    int *nnzPerRowColumn,
+    int *nnzTotalDevHostPtr);
+```
+
+#### 语义与边界说明
+
+- **地址与布局**：矩阵 `A` 为列主序（column-major）存储，逻辑元素 `(i, j)` 位于 `A[j * lda + i]`（`0 <= i < m, 0 <= j < n`）；`lda >= max(1, m)`，行偏移 `m <= i < lda` 为填充区，读取时完全跳过且不修改只读输入。
+- **复数非零判定**：采用 IEEE-754 逐位复数非零判据 `((bits & 0x7FFFFFFF7FFFFFFFULL) != 0ULL)`，即实部或虚部任一不为 `±0.0` 即判为非零；`±0.0 + ±0.0i` 判为零，`NaN`、`±Inf` 及含非零单分量的复数均判为非零。
+- **空边界**：`m == 0` 或 `n == 0` 合法；按 `dirA` 长度将 `nnzPerRowColumn`（长度为 `m` 或 `n`）清零，并将 `nnzTotalDevHostPtr` 写为 `0`。
+- **Pointer Mode 与异步语义**：
+  - `ACL_SPARSE_POINTER_MODE_DEVICE`：`nnzTotalDevHostPtr` 位于 Device 侧，提交单次融合 Kernel 到 `handle->stream` 后异步返回；
+  - `ACL_SPARSE_POINTER_MODE_HOST`：`nnzTotalDevHostPtr` 位于 Host 侧，内部在 `handle->stream` 上完成 D2H 拷贝与流同步后返回。
+- **错误校验与容量**：校验 `handle`、`descrA`（`GENERAL` 类型与合法 index base）、`dirA`、负维度、`lda < max(1, m)`、`int32`/字节乘积溢出、空必需指针及指针别名冲突，非法输入返回对应 `aclsparseStatus_t` 错误码（不产生越界访存）。

@@ -10,17 +10,9 @@
  * ----------------------------------------------------------------------------------------------------------
  */
 
-/*!
- * \file gebsr2gebsc_host.cpp
- * \brief aclsparseGebsr2gebsc Host 侧实现：参数校验 + Kernel launch。
- *
- * 两个公共 API（type-generic，通过 valType 参数支持多种数据类型）。
- * 内部统一通过 valSize 分发，结构转换逻辑复用 csr2csc_ex2 的五阶段流水线。
- */
-
-#include <cstdint>
 #include <algorithm>
-#include <vector>
+#include <cstdint>
+#include <limits>
 
 #include "log/log.h"
 #include "cann_ops_sparse.h"
@@ -41,6 +33,11 @@ inline int32_t ToIndexBaseValue(aclsparseIndexBase_t idxBase)
     return (idxBase == ACL_SPARSE_INDEX_BASE_ONE) ? 1 : 0;
 }
 
+inline size_t AlignUp256(size_t v)
+{
+    return (v + 255u) & ~static_cast<size_t>(255u);
+}
+
 static uint32_t GetValSize(aclDataType valType)
 {
     switch (valType) {
@@ -52,6 +49,8 @@ static uint32_t GetValSize(aclDataType valType)
         case ACL_FLOAT:
         case ACL_INT32:
             return sizeof(uint32_t);
+        case ACL_COMPLEX64:
+            return sizeof(aclsparseComplex64);
         default:
             return 0;
     }
@@ -68,596 +67,335 @@ static int32_t DetermineCopyMode(int32_t rA, int32_t cA, int32_t rC, int32_t cC)
     return -1;
 }
 
-static uint32_t ComputeStripeCount(int32_t nnzb, int32_t nb, uint32_t aivCoreNum)
+static uint32_t ComputeNumBlocks(int32_t nnzb, int32_t nb, uint32_t aivCoreNum)
 {
-    uint32_t elementsPerStripe = kGebsr2GebscThreadsPerBlock;
-    uint32_t maxBlocks = aivCoreNum;
-    uint32_t numBlocks = std::min(
-        CeilDiv<uint32_t>(static_cast<uint32_t>(nnzb), elementsPerStripe),
-        maxBlocks);
-    size_t perStripeBytes = (static_cast<size_t>(nb) + 1) * sizeof(int32_t);
-    if (perStripeBytes > 0) {
-        uint32_t stripeCap = static_cast<uint32_t>(
-            kGebsr2GebscMaxStripeWorkspaceBytes / perStripeBytes);
-        if (stripeCap == 0) {
-            stripeCap = 1;
-        }
-        numBlocks = std::min(numBlocks, stripeCap);
+    if (aivCoreNum == 0) {
+        aivCoreNum = 1;
     }
-    if (numBlocks == 0) {
-        numBlocks = 1;
+    aivCoreNum = std::min(aivCoreNum, kGebsr2GebscMaxCores);
+    if (nnzb <= 0) {
+        return 1;
     }
-    return numBlocks;
+    uint32_t neededByNnzb = CeilDiv<uint32_t>(static_cast<uint32_t>(nnzb), 1024u);
+    uint32_t neededByNb = CeilDiv<uint32_t>(static_cast<uint32_t>(std::max(1, nb)), 1024u);
+    return std::max<uint32_t>(1u, std::min(aivCoreNum, std::max(neededByNnzb, neededByNb)));
 }
 
-static size_t ComputeWorkspaceBytes(int32_t nb, uint32_t stripeCount)
+static void ComputeRadixPlan(int32_t nb, int32_t &radixBits, int32_t &numPasses)
 {
-    size_t segmentBytes = (static_cast<size_t>(nb) + 1) * sizeof(int32_t);
-    return (static_cast<size_t>(kGebsr2GebscWorkspaceSegments) + stripeCount) *
-           segmentBytes;
+    radixBits = 8;
+    if (nb <= 256) {
+        numPasses = 1;
+    } else if (nb <= 65536) {
+        numPasses = 2;
+    } else if (nb <= 16777216) {
+        numPasses = 3;
+    } else {
+        numPasses = 4;
+    }
 }
 
-// ---------------------------------------------------------------------------
-// 参数校验
-// ---------------------------------------------------------------------------
-
-static aclsparseStatus_t ValidateGebsr2GebscEnumParams(
-    const char *apiName,
-    aclDataType valType,
-    aclsparseAction_t copyValues, aclsparseIndexBase_t idxBase)
+static bool ComputeLayout(
+    int32_t nnzb, uint32_t numBlocks,
+    Gebsr2GebscFusedTilingData &tiling, size_t &totalBytesOut)
 {
-    uint32_t valSize = GetValSize(valType);
-    if (valSize == 0) {
-        OP_LOGE(apiName, "unsupported valType: %d", static_cast<int>(valType));
-        return ACL_SPARSE_STATUS_NOT_SUPPORTED;
+    if (nnzb <= 0) {
+        totalBytesOut = 256u;
+        return true;
     }
-    if (copyValues != ACL_SPARSE_ACTION_SYMBOLIC &&
-        copyValues != ACL_SPARSE_ACTION_NUMERIC) {
-        OP_LOGE(apiName, "invalid copyValues: %d", static_cast<int>(copyValues));
-        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    uint64_t arrBytes64 = static_cast<uint64_t>(nnzb) * sizeof(int32_t);
+    if (arrBytes64 > std::numeric_limits<size_t>::max() / 8u) {
+        return false;
     }
-    if (idxBase != ACL_SPARSE_INDEX_BASE_ZERO &&
-        idxBase != ACL_SPARSE_INDEX_BASE_ONE) {
-        OP_LOGE(apiName, "invalid idxBase: %d", static_cast<int>(idxBase));
-        return ACL_SPARSE_STATUS_INVALID_VALUE;
-    }
-    return ACL_SPARSE_STATUS_SUCCESS;
+    size_t arrAligned = AlignUp256(static_cast<size_t>(arrBytes64));
+    size_t histBytes = AlignUp256(static_cast<size_t>(numBlocks) * kGebsr2GebscMaxRadixBins * sizeof(int32_t)) * 8u;
+    size_t warpOffBytes = AlignUp256(static_cast<size_t>(numBlocks) * kGebsr2GebscWarpsPerBlock *
+                                     kGebsr2GebscMaxRadixBins * sizeof(int32_t));
+
+    size_t off = 0;
+    tiling.offKeyA = static_cast<int64_t>(off); off += arrAligned;
+    tiling.offKeyB = static_cast<int64_t>(off); off += arrAligned;
+    tiling.offValA = static_cast<int64_t>(off); off += arrAligned;
+    tiling.offValB = static_cast<int64_t>(off); off += arrAligned;
+    tiling.offRowArr = static_cast<int64_t>(off); off += arrAligned;
+    tiling.offBlockHist = static_cast<int64_t>(off); off += histBytes;
+    tiling.offWarpOff = static_cast<int64_t>(off); off += warpOffBytes;
+
+    totalBytesOut = off;
+    return true;
 }
 
-static aclsparseStatus_t ValidateGebsr2GebscCommonParams(
-    const char *apiName,
-    aclsparseHandle_t handle, int mb, int nb, int nnzb,
-    int rowBlockDimA, int colBlockDimA,
-    aclsparseDirection_t dirA)
+static aclsparseStatus_t ValidateDimsAndOverflow(
+    const char *apiName, aclsparseHandle_t handle,
+    int mb, int nb, int nnzb, int rowBlockDim, int colBlockDim, uint32_t valSize)
 {
     if (handle == nullptr) {
         OP_LOGE(apiName, "handle is nullptr");
         return ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR;
     }
-    if (mb < 0) {
-        OP_LOGE(apiName, "invalid mb: %d", mb);
+    auto *h = ToInternalHandle(handle);
+    if (h->signature != kAclSparseHandleSignature) {
+        OP_LOGE(apiName, "invalid handle signature");
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
-    if (nb < 0) {
-        OP_LOGE(apiName, "invalid nb: %d", nb);
+    if (mb < 0 || nb < 0 || nnzb < 0 || rowBlockDim <= 0 || colBlockDim <= 0) {
+        OP_LOGE(apiName, "invalid dims: mb=%d nb=%d nnzb=%d R=%d C=%d", mb, nb, nnzb, rowBlockDim, colBlockDim);
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
-    if (nb > INT32_MAX - 1) {
-        OP_LOGE(apiName, "nb too large for int32 index: %d", nb);
+    if (static_cast<int64_t>(mb) + 1 > static_cast<int64_t>(std::numeric_limits<int32_t>::max()) ||
+        static_cast<int64_t>(nb) + 1 > static_cast<int64_t>(std::numeric_limits<int32_t>::max())) {
+        OP_LOGE(apiName, "mb+1 or nb+1 exceeds int32 max");
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
-    if (nnzb < 0) {
-        OP_LOGE(apiName, "invalid nnzb: %d", nnzb);
+    if ((mb == 0 || nb == 0) && nnzb > 0) {
+        OP_LOGE(apiName, "nnzb=%d > 0 while mb=%d nb=%d", nnzb, mb, nb);
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
-    if (rowBlockDimA <= 0) {
-        OP_LOGE(apiName, "invalid rowBlockDimA: %d", rowBlockDimA);
+    int64_t blockElems = static_cast<int64_t>(rowBlockDim) * static_cast<int64_t>(colBlockDim);
+    if (blockElems > static_cast<int64_t>(std::numeric_limits<int32_t>::max())) {
+        OP_LOGE(apiName, "rowBlockDim * colBlockDim overflows int32");
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
-    if (colBlockDimA <= 0) {
-        OP_LOGE(apiName, "invalid colBlockDimA: %d", colBlockDimA);
+    uint64_t totalValElems = static_cast<uint64_t>(nnzb) * static_cast<uint64_t>(blockElems);
+    if (valSize > 0 && totalValElems > std::numeric_limits<size_t>::max() / valSize) {
+        OP_LOGE(apiName, "nnzb * R * C * valSize overflows size_t");
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
-    if (dirA != ACL_SPARSE_DIRECTION_ROW &&
-        dirA != ACL_SPARSE_DIRECTION_COLUMN) {
+    return ACL_SPARSE_STATUS_SUCCESS;
+}
+
+static aclsparseStatus_t ComputeBufferSizeCommon(
+    const char *apiName, int nb, int nnzb, size_t *pBufferSizeInBytes)
+{
+    if (pBufferSizeInBytes == nullptr) {
+        OP_LOGE(apiName, "pBufferSizeInBytes is nullptr");
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    uint32_t aivCoreNum = GetAivCoreCount();
+    uint32_t numBlocks = ComputeNumBlocks(nnzb, nb, aivCoreNum);
+    Gebsr2GebscFusedTilingData dummy{};
+    size_t bytes = 0;
+    if (!ComputeLayout(nnzb, numBlocks, dummy, bytes)) {
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    *pBufferSizeInBytes = bytes;
+    return ACL_SPARSE_STATUS_SUCCESS;
+}
+
+static aclsparseStatus_t ValidateExecuteEnumsAndMode(
+    const char *apiName, int rowBlockDimA, int colBlockDimA, int rowBlockDimC, int colBlockDimC,
+    aclsparseAction_t copyValues, aclsparseIndexBase_t idxBase, aclsparseDirection_t dirA,
+    int32_t &copyModeOut)
+{
+    if (rowBlockDimC <= 0 || colBlockDimC <= 0) {
+        OP_LOGE(apiName, "invalid output block dims: rC=%d cC=%d", rowBlockDimC, colBlockDimC);
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    copyModeOut = DetermineCopyMode(rowBlockDimA, colBlockDimA, rowBlockDimC, colBlockDimC);
+    if (copyModeOut < 0) {
+        OP_LOGE(apiName, "incompatible block dims (%dx%d -> %dx%d)",
+                rowBlockDimA, colBlockDimA, rowBlockDimC, colBlockDimC);
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    if (copyValues != ACL_SPARSE_ACTION_SYMBOLIC && copyValues != ACL_SPARSE_ACTION_NUMERIC) {
+        OP_LOGE(apiName, "invalid copyValues: %d", static_cast<int>(copyValues));
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    if (idxBase != ACL_SPARSE_INDEX_BASE_ZERO && idxBase != ACL_SPARSE_INDEX_BASE_ONE) {
+        OP_LOGE(apiName, "invalid idxBase: %d", static_cast<int>(idxBase));
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    if (dirA != ACL_SPARSE_DIRECTION_ROW && dirA != ACL_SPARSE_DIRECTION_COLUMN) {
         OP_LOGE(apiName, "invalid dirA: %d", static_cast<int>(dirA));
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
     return ACL_SPARSE_STATUS_SUCCESS;
 }
 
-static aclsparseStatus_t ValidateBufferSizeParams(
-    const char *apiName,
-    aclsparseHandle_t handle, int mb, int nb, int nnzb,
-    int rowBlockDimA, int colBlockDimA,
-    aclsparseDirection_t dirA,
-    aclDataType valType,
-    size_t *pBufferSizeInBytes)
-{
-    aclsparseStatus_t st = ValidateGebsr2GebscCommonParams(
-        apiName, handle, mb, nb, nnzb, rowBlockDimA, colBlockDimA, dirA);
-    if (st != ACL_SPARSE_STATUS_SUCCESS) {
-        return st;
-    }
-    st = ValidateGebsr2GebscEnumParams(apiName, valType,
-        ACL_SPARSE_ACTION_SYMBOLIC, ACL_SPARSE_INDEX_BASE_ZERO);
-    if (st != ACL_SPARSE_STATUS_SUCCESS) {
-        return st;
-    }
-    if (pBufferSizeInBytes == nullptr) {
-        OP_LOGE(apiName, "pBufferSizeInBytes is nullptr");
-        return ACL_SPARSE_STATUS_INVALID_VALUE;
-    }
-    return ACL_SPARSE_STATUS_SUCCESS;
-}
-
-static aclsparseStatus_t ValidateGebsr2GebscPtrs(
-    int mb, int nnzb,
+static aclsparseStatus_t ValidateExecutePointers(
+    const char *apiName, int nnzb, aclsparseAction_t copyValues,
     const void *bsrValA, const int *bsrRowPtrA, const int *bsrColIndA,
-    void *bscVal, int *bscColPtr, int *bscRowInd,
-    aclsparseAction_t copyValues)
+    const void *bscVal, const int *bscColPtr, const int *bscRowInd, const void *pBuffer)
 {
-    if (mb > 0 && bsrRowPtrA == nullptr) {
-        OP_LOGE("gebsr2gebsc", "bsrRowPtrA is nullptr (mb=%d)", mb);
+    if (bsrRowPtrA == nullptr || bscColPtr == nullptr) {
+        OP_LOGE(apiName, "bsrRowPtrA or bscColPtr is nullptr");
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
-    if (nnzb > 0 && bsrColIndA == nullptr) {
-        OP_LOGE("gebsr2gebsc", "bsrColIndA is nullptr (nnzb=%d)", nnzb);
-        return ACL_SPARSE_STATUS_INVALID_VALUE;
-    }
-    if (nnzb > 0 && copyValues == ACL_SPARSE_ACTION_NUMERIC &&
-        bsrValA == nullptr) {
-        OP_LOGE("gebsr2gebsc", "bsrValA is nullptr (nnzb=%d, NUMERIC)", nnzb);
-        return ACL_SPARSE_STATUS_INVALID_VALUE;
-    }
-    if (bscColPtr == nullptr) {
-        OP_LOGE("gebsr2gebsc", "bscColPtr is nullptr");
-        return ACL_SPARSE_STATUS_INVALID_VALUE;
-    }
-    if (nnzb > 0 && bscRowInd == nullptr) {
-        OP_LOGE("gebsr2gebsc", "bscRowInd is nullptr (nnzb=%d)", nnzb);
-        return ACL_SPARSE_STATUS_INVALID_VALUE;
-    }
-    if (nnzb > 0 && copyValues == ACL_SPARSE_ACTION_NUMERIC &&
-        bscVal == nullptr) {
-        OP_LOGE("gebsr2gebsc", "bscVal is nullptr (nnzb=%d, NUMERIC)", nnzb);
-        return ACL_SPARSE_STATUS_INVALID_VALUE;
-    }
-    return ACL_SPARSE_STATUS_SUCCESS;
-}
-
-static aclsparseStatus_t ValidateGebsr2GebscParams(
-    const char *apiName,
-    aclsparseHandle_t handle, int mb, int nb, int nnzb,
-    const void *bsrValA, const int *bsrRowPtrA, const int *bsrColIndA,
-    int rowBlockDimA, int colBlockDimA,
-    void *bscVal, int *bscColPtr, int *bscRowInd,
-    int rowBlockDimC, int colBlockDimC,
-    aclsparseAction_t copyValues, aclsparseIndexBase_t idxBase,
-    aclsparseDirection_t dirA,
-    aclDataType valType)
-{
-    aclsparseStatus_t st = ValidateGebsr2GebscCommonParams(
-        apiName, handle, mb, nb, nnzb, rowBlockDimA, colBlockDimA, dirA);
-    if (st != ACL_SPARSE_STATUS_SUCCESS) {
-        return st;
-    }
-
-    if (rowBlockDimC <= 0) {
-        OP_LOGE(apiName, "invalid rowBlockDimC: %d", rowBlockDimC);
-        return ACL_SPARSE_STATUS_INVALID_VALUE;
-    }
-    if (colBlockDimC <= 0) {
-        OP_LOGE(apiName, "invalid colBlockDimC: %d", colBlockDimC);
-        return ACL_SPARSE_STATUS_INVALID_VALUE;
-    }
-
-    int32_t copyMode = DetermineCopyMode(
-        rowBlockDimA, colBlockDimA, rowBlockDimC, colBlockDimC);
-    if (copyMode < 0) {
-        OP_LOGE(apiName,
-                "unsupported block dim combination: A=(%d,%d) C=(%d,%d), "
-                "must be direct copy (rC==rA&&cC==cA) or transpose (rC==cA&&cC==rA)",
-                rowBlockDimA, colBlockDimA, rowBlockDimC, colBlockDimC);
-        return ACL_SPARSE_STATUS_NOT_SUPPORTED;
-    }
-
-    st = ValidateGebsr2GebscEnumParams(apiName, valType, copyValues, idxBase);
-    if (st != ACL_SPARSE_STATUS_SUCCESS) {
-        return st;
-    }
-
-    return ValidateGebsr2GebscPtrs(
-        mb, nnzb, bsrValA, bsrRowPtrA, bsrColIndA,
-        bscVal, bscColPtr, bscRowInd, copyValues);
-}
-
-// ---------------------------------------------------------------------------
-// nnzb==0 快路径
-// ---------------------------------------------------------------------------
-
-static aclsparseStatus_t HandleGebsr2GebscNnzbZero(
-    aclrtStream stream, int nb, int baseVal, int *bscColPtr)
-{
-    OP_LOGD("gebsr2gebsc", "nnzb=0, fill bscColPtr with idxBase=%d", baseVal);
-    size_t count = static_cast<size_t>(nb) + 1;
-    size_t sizeBytes = count * sizeof(int32_t);
-    if (baseVal == 0) {
-        aclError aclRet = aclrtMemsetAsync(bscColPtr, sizeBytes, 0, sizeBytes, stream);
-        CHECK_RET(aclRet == ACL_ERROR_NONE,
-                  OP_LOGE("gebsr2gebsc", "aclrtMemsetAsync failed, ret=%d", aclRet);
-                  return ACL_SPARSE_STATUS_EXECUTION_FAILED);
+    if (nnzb <= 0) {
         return ACL_SPARSE_STATUS_SUCCESS;
     }
-    std::vector<int32_t> hostBuf(count, static_cast<int32_t>(baseVal));
-    aclError aclRet = aclrtMemcpy(
-        bscColPtr, sizeBytes, hostBuf.data(), sizeBytes,
-        ACL_MEMCPY_HOST_TO_DEVICE);
-    CHECK_RET(aclRet == ACL_ERROR_NONE,
-              OP_LOGE("gebsr2gebsc", "aclrtMemcpy failed, ret=%d", aclRet);
-              return ACL_SPARSE_STATUS_EXECUTION_FAILED);
+    if (bsrColIndA == nullptr || bscRowInd == nullptr || pBuffer == nullptr) {
+        OP_LOGE(apiName, "bsrColIndA, bscRowInd, or pBuffer is nullptr while nnzb=%d", nnzb);
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    if (copyValues == ACL_SPARSE_ACTION_NUMERIC && (bsrValA == nullptr || bscVal == nullptr)) {
+        OP_LOGE(apiName, "bsrValA or bscVal is nullptr in NUMERIC mode while nnzb=%d", nnzb);
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
     return ACL_SPARSE_STATUS_SUCCESS;
 }
 
-// ---------------------------------------------------------------------------
-// Workspace 管理
-// ---------------------------------------------------------------------------
-
-static aclsparseStatus_t SetupGebsr2GebscWorkspace(
-    aclsparseHandle_t handle, void *buffer,
-    size_t requiredSize, void **outWorkspace)
+static bool InitFusedTiling(
+    int mb, int nb, int nnzb, int rowBlockDimA, int colBlockDimA,
+    int rowBlockDimC, int colBlockDimC, int32_t copyMode,
+    aclsparseAction_t copyValues, aclsparseIndexBase_t idxBase,
+    aclsparseDirection_t dirA, uint32_t valSize, uint32_t numBlocks,
+    Gebsr2GebscFusedTilingData &tiling)
 {
-    auto *h = ToInternalHandle(handle);
-    size_t workspaceSize = 0;
-
-    if (buffer != nullptr) {
-        *outWorkspace = buffer;
-        workspaceSize = requiredSize;
-    } else {
-        *outWorkspace = aclsparseGetEffectiveWorkspace(h);
-        workspaceSize = aclsparseGetEffectiveWorkspaceSize(h);
+    size_t requiredBytes = 0;
+    if (!ComputeLayout(nnzb, numBlocks, tiling, requiredBytes)) {
+        return false;
     }
-
-    if (*outWorkspace == nullptr) {
-        OP_LOGE("gebsr2gebsc",
-                "workspace is null (buffer=nullptr and handle has no workspace)");
-        return ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    if (buffer == nullptr && requiredSize > workspaceSize) {
-        OP_LOGE("gebsr2gebsc",
-                "handle workspace too small: %zu < %zu",
-                workspaceSize, requiredSize);
-        return ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    aclError aclRet = aclrtMemsetAsync(
-        *outWorkspace, requiredSize, 0, requiredSize, h->stream);
-    CHECK_RET(aclRet == ACL_ERROR_NONE,
-              OP_LOGE("gebsr2gebsc", "aclrtMemsetAsync workspace failed, ret=%d", aclRet);
-              return ACL_SPARSE_STATUS_EXECUTION_FAILED);
-    return ACL_SPARSE_STATUS_SUCCESS;
-}
-
-static GM_ADDR GetStripeHistPtr(void *workspace, int32_t nb)
-{
-    return reinterpret_cast<GM_ADDR>(
-        static_cast<uint8_t *>(workspace) +
-        static_cast<size_t>(kGebsr2GebscWorkspaceSegments) *
-        (static_cast<size_t>(nb) + 1) * sizeof(int32_t));
-}
-
-// ---------------------------------------------------------------------------
-// Kernel launch 子函数
-// ---------------------------------------------------------------------------
-
-static void LaunchCountCols(
-    GM_ADDR gmColInd, GM_ADDR gmStripeHist,
-    int32_t nnzb, int32_t nb, int32_t baseVal,
-    uint32_t numBlocks, int32_t stripeSize, aclrtStream stream)
-{
-    Gebsr2GebscCountTilingData tiling{};
-    tiling.nnzb = nnzb;
-    tiling.nb = nb;
-    tiling.idxBase = baseVal;
-    tiling.stripeCount = static_cast<int32_t>(numBlocks);
-    tiling.stripeSize = stripeSize;
-    gebsr2gebsc_count_kernel_do(gmColInd, gmStripeHist, tiling, numBlocks, stream);
-    OP_LOGD("gebsr2gebsc", "Kernel 1 (CountCols) launched, blocks=%u", numBlocks);
-}
-
-static void LaunchSumStripeHist(
-    GM_ADDR gmStripeHist, GM_ADDR gmWorkspace,
-    int32_t nb, uint32_t stripeCount, uint32_t numBlocks, aclrtStream stream)
-{
-    Gebsr2GebscSumStripeHistTilingData tiling{};
-    tiling.nb = nb;
-    tiling.stripeCount = static_cast<int32_t>(stripeCount);
-    gebsr2gebsc_sum_stripe_hist_kernel_do(gmStripeHist, gmWorkspace, tiling, numBlocks, stream);
-    OP_LOGD("gebsr2gebsc", "Kernel 1.5 (SumStripeHist) launched, blocks=%u", numBlocks);
-}
-
-static void LaunchPrefixSum(
-    GM_ADDR gmWorkspace, GM_ADDR gmBscColPtr,
-    int32_t nb, int32_t baseVal, aclrtStream stream)
-{
-    Gebsr2GebscPrefixSumTilingData tiling{};
-    tiling.nb = nb;
-    tiling.idxBase = baseVal;
-    gebsr2gebsc_prefixsum_kernel_do(gmWorkspace, gmBscColPtr, tiling, stream);
-    OP_LOGD("gebsr2gebsc", "Kernel 2 (PrefixSum) launched");
-}
-
-static void LaunchStripeBase(
-    GM_ADDR gmStripeHist, GM_ADDR gmBscColPtr,
-    int32_t nb, int32_t baseVal, uint32_t numBlocks, aclrtStream stream)
-{
-    Gebsr2GebscStripeBaseTilingData tiling{};
-    tiling.nb = nb;
-    tiling.idxBase = baseVal;
-    tiling.stripeCount = static_cast<int32_t>(numBlocks);
-    gebsr2gebsc_stripebase_kernel_do(gmStripeHist, gmBscColPtr, tiling, numBlocks, stream);
-    OP_LOGD("gebsr2gebsc", "Kernel 3 (StripeBase) launched, blocks=%u", numBlocks);
-}
-
-static void LaunchScatter(
-    GM_ADDR gmRowPtr, GM_ADDR gmColInd, GM_ADDR gmBsrVal,
-    GM_ADDR gmBscRowInd, GM_ADDR gmBscVal, GM_ADDR gmStripeHist,
-    int32_t mb, int32_t nb, int32_t nnzb, int32_t baseVal,
-    int32_t copyVal, int32_t stripeSize, uint32_t valSize,
-    int32_t rowBlockDimA, int32_t colBlockDimA,
-    int32_t rowBlockDimC, int32_t colBlockDimC,
-    int32_t copyMode, int32_t dirA,
-    uint32_t numBlocks, aclrtStream stream)
-{
-    Gebsr2GebscScatterTilingData tiling{};
+    uint32_t totalWarps = numBlocks * kGebsr2GebscWarpsPerBlock;
     tiling.mb = mb;
     tiling.nb = nb;
     tiling.nnzb = nnzb;
-    tiling.idxBase = baseVal;
-    tiling.copyValues = copyVal;
-    tiling.stripeSize = stripeSize;
-    tiling.valSize = valSize;
+    tiling.idxBase = ToIndexBaseValue(idxBase);
+    tiling.copyValues = (copyValues == ACL_SPARSE_ACTION_NUMERIC) ? kGebsr2GebscNumeric : kGebsr2GebscSymbolic;
+    tiling.valSize = static_cast<int32_t>(valSize);
     tiling.rowBlockDimA = rowBlockDimA;
     tiling.colBlockDimA = colBlockDimA;
     tiling.rowBlockDimC = rowBlockDimC;
     tiling.colBlockDimC = colBlockDimC;
     tiling.copyMode = copyMode;
-    tiling.dirA = dirA;
-    gebsr2gebsc_scatter_kernel_do(
-        gmRowPtr, gmColInd, gmBsrVal,
-        gmBscRowInd, gmBscVal, gmStripeHist,
-        tiling, numBlocks, stream);
-    OP_LOGD("gebsr2gebsc", "Kernel 4 (Scatter) launched, blocks=%u", numBlocks);
+    tiling.dirA = (dirA == ACL_SPARSE_DIRECTION_ROW) ? kGebsr2GebscDirRow : kGebsr2GebscDirColumn;
+    ComputeRadixPlan(nb, tiling.radixBits, tiling.numPasses);
+    tiling.numBlocks = static_cast<int32_t>(numBlocks);
+    tiling.totalWarps = static_cast<int32_t>(totalWarps);
+    tiling.warpChunk = static_cast<int32_t>(CeilDiv<uint32_t>(static_cast<uint32_t>(nnzb), totalWarps));
+    return true;
 }
 
-struct Gebsr2GebscLaunchParams {
-    uint32_t numBlocks;
-    int32_t stripeSize;
-    uint32_t valSize;
-    int32_t copyVal;
-    int32_t copyMode;
-    int32_t dirAVal;
-    size_t requiredSize;
-};
-
-static Gebsr2GebscLaunchParams ComputeGebsr2GebscLaunchParams(
-    int32_t nnzb, int32_t nb,
-    uint32_t valSize, aclsparseAction_t copyValues,
-    int32_t rowBlockDimA, int32_t colBlockDimA,
-    int32_t rowBlockDimC, int32_t colBlockDimC,
-    aclsparseDirection_t dirA,
-    uint32_t aivCoreNum)
+static aclsparseStatus_t LaunchEmptyGebsr2Gebsc(
+    int nb, aclsparseIndexBase_t idxBase, int *bscColPtr, uint32_t aivCoreNum, aclrtStream stream)
 {
-    Gebsr2GebscLaunchParams p{};
-    p.numBlocks = ComputeStripeCount(nnzb, nb, aivCoreNum);
-    p.stripeSize = static_cast<int32_t>(
-        CeilDiv<uint32_t>(static_cast<uint32_t>(nnzb), p.numBlocks));
-    if (p.stripeSize == 0) {
-        p.stripeSize = 1;
-    }
-    p.valSize = valSize;
-    p.copyVal = (copyValues == ACL_SPARSE_ACTION_NUMERIC)
-        ? kGebsr2GebscNumeric : kGebsr2GebscSymbolic;
-    p.copyMode = DetermineCopyMode(
-        rowBlockDimA, colBlockDimA, rowBlockDimC, colBlockDimC);
-    OP_LOGD("gebsr2gebsc", "copyMode=%d (0=direct,1=transpose)", p.copyMode);
-    p.dirAVal = (dirA == ACL_SPARSE_DIRECTION_COLUMN)
-        ? kGebsr2GebscDirColumn : kGebsr2GebscDirRow;
-    p.requiredSize = ComputeWorkspaceBytes(nb, p.numBlocks);
-    return p;
+    uint32_t tiles = CeilDiv<uint32_t>(static_cast<uint32_t>(nb + 1), kGebsr2GebscThreadsPerBlock);
+    uint32_t emptyBlocks = std::min(aivCoreNum, std::max<uint32_t>(1u, tiles));
+    gebsr2gebsc_empty_kernel_do(
+        reinterpret_cast<GM_ADDR>(bscColPtr), nb, ToIndexBaseValue(idxBase), emptyBlocks, stream);
+    return ACL_SPARSE_STATUS_SUCCESS;
 }
 
-static aclsparseStatus_t LaunchGebsr2GebscKernels(
-    int mb, int nb, int nnzb,
+static aclsparseStatus_t ExecuteCommon(
+    const char *apiName, aclsparseHandle_t handle, int mb, int nb, int nnzb,
     const void *bsrValA, const int *bsrRowPtrA, const int *bsrColIndA,
-    void *bscVal, int *bscColPtr, int *bscRowInd,
-    void *workspace, uint32_t valSize, int32_t copyVal,
-    int32_t baseVal, uint32_t numBlocks, int32_t stripeSize,
-    int32_t rowBlockDimA, int32_t colBlockDimA,
-    int32_t rowBlockDimC, int32_t colBlockDimC,
-    int32_t copyMode, int32_t dirAVal,
-    uint32_t aivCoreNum, aclrtStream stream)
+    int rowBlockDimA, int colBlockDimA, void *bscVal, int *bscColPtr, int *bscRowInd,
+    int rowBlockDimC, int colBlockDimC, aclsparseAction_t copyValues,
+    aclsparseIndexBase_t idxBase, aclsparseDirection_t dirA, uint32_t valSize, void *pBuffer)
 {
-    // clear-then-launch-then-peek（issue #357 分族）
-    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
+    aclsparseStatus_t st = ValidateDimsAndOverflow(
+        apiName, handle, mb, nb, nnzb, rowBlockDimA, colBlockDimA, valSize);
+    if (st != ACL_SPARSE_STATUS_SUCCESS) { return st; }
 
-    auto *gmColInd = reinterpret_cast<GM_ADDR>(const_cast<int *>(bsrColIndA));
-    auto *gmRowPtr = reinterpret_cast<GM_ADDR>(const_cast<int *>(bsrRowPtrA));
-    auto *gmBsrVal = reinterpret_cast<GM_ADDR>(const_cast<void *>(bsrValA));
-    auto *gmWorkspace = reinterpret_cast<GM_ADDR>(workspace);
-    auto *gmBscColPtr = reinterpret_cast<GM_ADDR>(bscColPtr);
-    auto *gmBscRowInd = reinterpret_cast<GM_ADDR>(bscRowInd);
-    auto *gmBscVal = reinterpret_cast<GM_ADDR>(bscVal);
-    auto *gmStripeHist = GetStripeHistPtr(workspace, nb);
+    int32_t copyMode = 0;
+    st = ValidateExecuteEnumsAndMode(
+        apiName, rowBlockDimA, colBlockDimA, rowBlockDimC, colBlockDimC,
+        copyValues, idxBase, dirA, copyMode);
+    if (st != ACL_SPARSE_STATUS_SUCCESS) { return st; }
 
-    LaunchCountCols(gmColInd, gmStripeHist,
-                    nnzb, nb, baseVal, numBlocks, stripeSize, stream);
-    LaunchSumStripeHist(gmStripeHist, gmWorkspace,
-                        nb, numBlocks, aivCoreNum, stream);
-    LaunchPrefixSum(gmWorkspace, gmBscColPtr, nb, baseVal, stream);
-    LaunchStripeBase(gmStripeHist, gmBscColPtr, nb, baseVal, numBlocks, stream);
-    LaunchScatter(gmRowPtr, gmColInd, gmBsrVal, gmBscRowInd, gmBscVal, gmStripeHist,
-                  mb, nb, nnzb, baseVal, copyVal, stripeSize, valSize,
-                  rowBlockDimA, colBlockDimA, rowBlockDimC, colBlockDimC,
-                  copyMode, dirAVal, numBlocks, stream);
-    if (aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL) != ACL_SUCCESS) {
-        OP_LOGE("gebsr2gebsc", "kernel enqueue failed");
+    st = ValidateExecutePointers(
+        apiName, nnzb, copyValues, bsrValA, bsrRowPtrA, bsrColIndA,
+        bscVal, bscColPtr, bscRowInd, pBuffer);
+    if (st != ACL_SPARSE_STATUS_SUCCESS) { return st; }
+
+    auto *h = ToInternalHandle(handle);
+    uint32_t aivCoreNum = GetAivCoreCount();
+    if (aivCoreNum == 0) {
         return ACL_SPARSE_STATUS_EXECUTION_FAILED;
     }
-    return ACL_SPARSE_STATUS_SUCCESS;
+    if (nnzb == 0) {
+        return LaunchEmptyGebsr2Gebsc(nb, idxBase, bscColPtr, aivCoreNum, h->stream);
+    }
 
-}
-
-static aclsparseStatus_t LaunchGebsr2GebscKernel(
-    aclsparseHandle_t handle, int mb, int nb, int nnzb,
-    const void *bsrValA, const int *bsrRowPtrA, const int *bsrColIndA,
-    int rowBlockDimA, int colBlockDimA,
-    void *bscVal, int *bscColPtr, int *bscRowInd,
-    int rowBlockDimC, int colBlockDimC,
-    uint32_t valSize, aclsparseAction_t copyValues,
-    aclsparseIndexBase_t idxBase, aclsparseDirection_t dirA,
-    void *buffer)
-{
-    auto *h = ToInternalHandle(handle);
-    int32_t baseVal = ToIndexBaseValue(idxBase);
-
-    if (nnzb > INT32_MAX - baseVal) {
-        OP_LOGE("gebsr2gebsc",
-                "nnzb + idxBase exceeds int32 range: nnzb=%d, baseVal=%d", nnzb, baseVal);
+    uint32_t numBlocks = ComputeNumBlocks(nnzb, nb, aivCoreNum);
+    Gebsr2GebscFusedTilingData tiling{};
+    if (!InitFusedTiling(mb, nb, nnzb, rowBlockDimA, colBlockDimA, rowBlockDimC, colBlockDimC,
+                         copyMode, copyValues, idxBase, dirA, valSize, numBlocks, tiling)) {
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
-
-    if (nnzb == 0) {
-        return HandleGebsr2GebscNnzbZero(h->stream, nb, baseVal, bscColPtr);
-    }
-
-    uint32_t aivCoreNum = GetAivCoreCount();
-    CHECK_RET(aivCoreNum > 0,
-              OP_LOGE("gebsr2gebsc", "GetAivCoreCount returned 0");
-              return ACL_SPARSE_STATUS_INTERNAL_ERROR);
-
-    auto lp = ComputeGebsr2GebscLaunchParams(
-        nnzb, nb, valSize, copyValues,
-        rowBlockDimA, colBlockDimA, rowBlockDimC, colBlockDimC,
-        dirA, aivCoreNum);
-
-    void *workspace = nullptr;
-    aclsparseStatus_t wsRet = SetupGebsr2GebscWorkspace(
-        handle, buffer, lp.requiredSize, &workspace);
-    if (wsRet != ACL_SPARSE_STATUS_SUCCESS) {
-        return wsRet;
-    }
-
-    OP_LOGD("gebsr2gebsc",
-            "tiling: mb=%d, nb=%d, nnzb=%d, idxBase=%d, copyValues=%d, "
-            "valSize=%u, numBlocks=%u, stripeSize=%d, wsBytes=%zu, "
-            "blockDimA=(%d,%d), blockDimC=(%d,%d), copyMode=%d, dirA=%d",
-            mb, nb, nnzb, baseVal, lp.copyVal, lp.valSize, lp.numBlocks,
-            lp.stripeSize, lp.requiredSize,
-            rowBlockDimA, colBlockDimA, rowBlockDimC, colBlockDimC,
-            lp.copyMode, lp.dirAVal);
-
-    aclsparseStatus_t launchSt = LaunchGebsr2GebscKernels(
-        mb, nb, nnzb, bsrValA, bsrRowPtrA, bsrColIndA,
-        bscVal, bscColPtr, bscRowInd,
-        workspace, lp.valSize, lp.copyVal, baseVal, lp.numBlocks, lp.stripeSize,
-        rowBlockDimA, colBlockDimA, rowBlockDimC, colBlockDimC,
-        lp.copyMode, lp.dirAVal, aivCoreNum, h->stream);
-    if (launchSt != ACL_SPARSE_STATUS_SUCCESS) {
-        return launchSt;
-    }
-
+    gebsr2gebsc_fused_kernel_do(
+        reinterpret_cast<GM_ADDR>(const_cast<int *>(bsrRowPtrA)),
+        reinterpret_cast<GM_ADDR>(const_cast<int *>(bsrColIndA)),
+        reinterpret_cast<GM_ADDR>(const_cast<void *>(bsrValA)),
+        reinterpret_cast<GM_ADDR>(bscColPtr), reinterpret_cast<GM_ADDR>(bscRowInd),
+        reinterpret_cast<GM_ADDR>(bscVal), reinterpret_cast<GM_ADDR>(pBuffer),
+        tiling, numBlocks, h->stream);
     return ACL_SPARSE_STATUS_SUCCESS;
 }
 
 }  // namespace
 
-// ----------------------------------------------------------------------------
-// Public APIs
-// ----------------------------------------------------------------------------
-
 extern "C" {
 
+// Generic API
 aclsparseStatus_t aclsparseGebsr2gebsc_bufferSize(
     aclsparseHandle_t handle, int mb, int nb, int nnzb,
     const void *bsrValA, const int *bsrRowPtrA, const int *bsrColIndA,
-    int rowBlockDimA, int colBlockDimA,
-    aclsparseDirection_t dirA,
-    aclDataType valType,
-    size_t *pBufferSizeInBytes)
+    int rowBlockDimA, int colBlockDimA, aclsparseDirection_t dirA,
+    aclDataType valType, size_t *pBufferSizeInBytes)
 {
-    const char *apiName = "aclsparseGebsr2gebsc_bufferSize";
-    aclsparseStatus_t st = ValidateBufferSizeParams(
-        apiName, handle, mb, nb, nnzb, rowBlockDimA, colBlockDimA,
-        dirA, valType, pBufferSizeInBytes);
-    if (st != ACL_SPARSE_STATUS_SUCCESS) { return st; }
-    if (mb == 0 && nnzb > 0) {
-        OP_LOGE(apiName, "invalid input: mb==0 but nnzb>0");
+    (void)bsrValA; (void)bsrRowPtrA; (void)bsrColIndA;
+    uint32_t valSize = GetValSize(valType);
+    if (valSize == 0) {
+        OP_LOGE("aclsparseGebsr2gebsc_bufferSize", "unsupported valType: %d", static_cast<int>(valType));
+        return ACL_SPARSE_STATUS_NOT_SUPPORTED;
+    }
+    if (dirA != ACL_SPARSE_DIRECTION_ROW && dirA != ACL_SPARSE_DIRECTION_COLUMN) {
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
-    if (nb == 0 && nnzb > 0) {
-        OP_LOGE(apiName, "invalid input: nb==0 but nnzb>0");
-        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    aclsparseStatus_t st = ValidateDimsAndOverflow(
+        "aclsparseGebsr2gebsc_bufferSize", handle, mb, nb, nnzb, rowBlockDimA, colBlockDimA, valSize);
+    if (st != ACL_SPARSE_STATUS_SUCCESS) {
+        return st;
     }
-    if (mb == 0 || nb == 0 || nnzb == 0) {
-        *pBufferSizeInBytes = 0;
-        return ACL_SPARSE_STATUS_SUCCESS;
-    }
-    uint32_t aivCoreNum = GetAivCoreCount();
-    CHECK_RET(aivCoreNum > 0,
-              OP_LOGE(apiName, "GetAivCoreCount returned 0");
-              return ACL_SPARSE_STATUS_INTERNAL_ERROR);
-    uint32_t stripeCount = ComputeStripeCount(nnzb, nb, aivCoreNum);
-    *pBufferSizeInBytes = ComputeWorkspaceBytes(nb, stripeCount);
-    OP_LOGD(apiName, "mb=%d, nb=%d, nnzb=%d, stripeCount=%u, wsBytes=%zu",
-            mb, nb, nnzb, stripeCount, *pBufferSizeInBytes);
-    return ACL_SPARSE_STATUS_SUCCESS;
+    return ComputeBufferSizeCommon("aclsparseGebsr2gebsc_bufferSize", nb, nnzb, pBufferSizeInBytes);
 }
 
 aclsparseStatus_t aclsparseGebsr2gebsc(
-    aclsparseHandle_t handle, int mb, int nb, int nnzb,
-    const void *bsrValA, const int *bsrRowPtrA, const int *bsrColIndA,
-    int rowBlockDimA, int colBlockDimA,
-    void *bscVal, int *bscColPtr, int *bscRowInd,
-    int rowBlockDimC, int colBlockDimC,
+    aclsparseHandle_t handle, int mb, int nb, int nnzb, const void *bsrValA,
+    const int *bsrRowPtrA, const int *bsrColIndA, int rowBlockDimA, int colBlockDimA,
+    void *bscVal, int *bscColPtr, int *bscRowInd, int rowBlockDimC, int colBlockDimC,
     aclsparseAction_t copyValues, aclsparseIndexBase_t idxBase,
-    aclsparseDirection_t dirA,
-    aclDataType valType,
-    void *pBuffer)
+    aclsparseDirection_t dirA, aclDataType valType, void *pBuffer)
 {
-    const char *apiName = "aclsparseGebsr2gebsc";
-    aclsparseStatus_t st = ValidateGebsr2GebscParams(
-        apiName, handle, mb, nb, nnzb,
-        bsrValA, bsrRowPtrA, bsrColIndA,
-        rowBlockDimA, colBlockDimA,
-        bscVal, bscColPtr, bscRowInd,
-        rowBlockDimC, colBlockDimC,
-        copyValues, idxBase, dirA, valType);
-    if (st != ACL_SPARSE_STATUS_SUCCESS) { return st; }
-    if (mb == 0 && nnzb > 0) {
-        OP_LOGE(apiName, "invalid input: mb==0 but nnzb>0");
-        return ACL_SPARSE_STATUS_INVALID_VALUE;
-    }
-    if (nb == 0 && nnzb > 0) {
-        OP_LOGE(apiName, "invalid input: nb==0 but nnzb>0");
-        return ACL_SPARSE_STATUS_INVALID_VALUE;
-    }
     uint32_t valSize = GetValSize(valType);
-    OP_LOGD(apiName,
-            "params OK: mb=%d, nb=%d, nnzb=%d, dimA=(%d,%d), dimC=(%d,%d), "
-            "copyValues=%d, idxBase=%d, dirA=%d, valType=%d",
-            mb, nb, nnzb, rowBlockDimA, colBlockDimA,
-            rowBlockDimC, colBlockDimC,
-            static_cast<int>(copyValues), static_cast<int>(idxBase),
-            static_cast<int>(dirA), static_cast<int>(valType));
-    return LaunchGebsr2GebscKernel(
-        handle, mb, nb, nnzb,
-        bsrValA, bsrRowPtrA, bsrColIndA,
-        rowBlockDimA, colBlockDimA,
-        bscVal, bscColPtr, bscRowInd,
-        rowBlockDimC, colBlockDimC,
-        valSize, copyValues, idxBase, dirA, pBuffer);
+    if (valSize == 0) {
+        OP_LOGE("aclsparseGebsr2gebsc", "unsupported valType: %d", static_cast<int>(valType));
+        return ACL_SPARSE_STATUS_NOT_SUPPORTED;
+    }
+    return ExecuteCommon("aclsparseGebsr2gebsc", handle, mb, nb, nnzb,
+                         bsrValA, bsrRowPtrA, bsrColIndA, rowBlockDimA, colBlockDimA,
+                         bscVal, bscColPtr, bscRowInd, rowBlockDimC, colBlockDimC,
+                         copyValues, idxBase, dirA, valSize, pBuffer);
+}
+
+// Complex64 API (output parameter order: bscVal, bscRowInd, bscColPtr)
+aclsparseStatus_t aclsparseCgebsr2gebsc_bufferSize(
+    aclsparseHandle_t handle, int mb, int nb, int nnzb,
+    const aclsparseComplex64 *bsrVal, const int *bsrRowPtr, const int *bsrColInd,
+    int rowBlockDim, int colBlockDim, size_t *pBufferSizeInBytes)
+{
+    (void)bsrVal; (void)bsrRowPtr; (void)bsrColInd;
+    aclsparseStatus_t st = ValidateDimsAndOverflow(
+        "aclsparseCgebsr2gebsc_bufferSize", handle, mb, nb, nnzb, rowBlockDim, colBlockDim,
+        static_cast<uint32_t>(sizeof(aclsparseComplex64)));
+    if (st != ACL_SPARSE_STATUS_SUCCESS) {
+        return st;
+    }
+    return ComputeBufferSizeCommon("aclsparseCgebsr2gebsc_bufferSize", nb, nnzb, pBufferSizeInBytes);
+}
+
+aclsparseStatus_t aclsparseCgebsr2gebsc(
+    aclsparseHandle_t handle, int mb, int nb, int nnzb,
+    const aclsparseComplex64 *bsrVal, const int *bsrRowPtr, const int *bsrColInd,
+    int rowBlockDim, int colBlockDim, aclsparseComplex64 *bscVal, int *bscRowInd, int *bscColPtr,
+    aclsparseAction_t copyValues, aclsparseIndexBase_t baseIdx, void *pBuffer)
+{
+    return ExecuteCommon("aclsparseCgebsr2gebsc", handle, mb, nb, nnzb,
+                         bsrVal, bsrRowPtr, bsrColInd, rowBlockDim, colBlockDim,
+                         bscVal, bscColPtr, bscRowInd, rowBlockDim, colBlockDim,
+                         copyValues, baseIdx, ACL_SPARSE_DIRECTION_ROW,
+                         static_cast<uint32_t>(sizeof(aclsparseComplex64)), pBuffer);
 }
 
 }  // extern "C"

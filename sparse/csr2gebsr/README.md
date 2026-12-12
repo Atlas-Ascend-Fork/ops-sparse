@@ -19,6 +19,7 @@ csr2gebsr 算子用于将 CSR（Compressed Sparse Row）格式的稀疏矩阵转
 | float16 | H | 2B |
 | bfloat16 | Bh | 2B |
 | int32 | I | 4B |
+| complex64 (`aclsparseComplex64`) | C | 8B |
 
 ### 支持产品系列
 
@@ -28,13 +29,13 @@ csr2gebsr 算子用于将 CSR（Compressed Sparse Row）格式的稀疏矩阵转
 
 ## 算子执行接口
 
-算子共提供 9 个公开接口（Legacy 三步法，4 精度版本 × bufferSize + Convert，1 个类型无关 Nnz）：
+算子共提供 11 个公开接口（Legacy 三步法，5 精度版本 × bufferSize + Convert，1 个类型无关 Nnz）：
 
 | 接口 | 说明 |
 |------|------|
-| `aclsparse{S\|H\|Bh\|I}csr2gebsr_bufferSize` | 查询 workspace 大小（4 精度版本） |
-| `aclsparseXcsr2gebsrNnz` | 计算 bsrRowPtrC 和 nnzb（类型无关） |
-| `aclsparse{S\|H\|Bh\|I}csr2gebsr` | 执行 CSR→GEBSR 转换（4 精度版本） |
+| `aclsparse{S\|H\|Bh\|I\|C}csr2gebsr_bufferSize` | 查询 workspace 大小（5 精度版本） |
+| `aclsparseXcsr2gebsrNnz` | 计算 bsrRowPtrC 和 nnzb（类型无关，支持 HOST/DEVICE/NULL 总块数指针） |
+| `aclsparse{S\|H\|Bh\|I\|C}csr2gebsr` | 执行 CSR→GEBSR 转换（5 精度版本） |
 
 ### aclsparseScsr2gebsr_bufferSize
 
@@ -453,3 +454,31 @@ test/csr2gebsr/
     ├── csr2gebsr_test.cpp
     └── csr2gebsr_test.csv
 ```
+
+### aclsparseCcsr2gebsr_bufferSize / aclsparseXcsr2gebsrNnz / aclsparseCcsr2gebsr（Complex64）
+
+#### 函数原型
+
+```cpp
+aclsparseStatus_t aclsparseCcsr2gebsr_bufferSize(
+    aclsparseHandle_t handle, aclsparseDirection_t dir, int m, int n,
+    const aclsparseMatDescr_t descrA, const aclsparseComplex64 *csrValA,
+    const int *csrRowPtrA, const int *csrColIndA, int rowBlockDim,
+    int colBlockDim, size_t *pBufferSizeInBytes);
+
+aclsparseStatus_t aclsparseCcsr2gebsr(
+    aclsparseHandle_t handle, aclsparseDirection_t dir, int m, int n,
+    const aclsparseMatDescr_t descrA, const aclsparseComplex64 *csrValA,
+    const int *csrRowPtrA, const int *csrColIndA,
+    const aclsparseMatDescr_t descrC, aclsparseComplex64 *bsrValC,
+    int *bsrRowPtrC, int *bsrColIndC, int rowBlockDim, int colBlockDim,
+    void *pBuffer);
+```
+
+#### 语义、Workspace 与边界说明
+
+- **块映射与布局**：`mb = ceil(m / rowBlockDim)`，`nb = ceil(n / colBlockDim)`。按存储坐标 `(r // rowBlockDim, c // colBlockDim)` 分组，显式零（`±0.0`）、`NaN`、`±Inf` 均参与块结构统计并按原始 64-bit 位级搬运；块内未命中坐标及非整除尾块补复数零 `+0.0+0.0i`。`dir = ROW` 按 `lr * colBlockDim + lc`、`dir = COLUMN` 按 `lc * rowBlockDim + lr` 排布。
+- **索引基数与空边界**：`descrA` 与 `descrC` 各自独立支持 0-based / 1-based；`m == 0` 或 `n == 0` 时填充全部 `mb + 1` 个 `bsrRowPtrC` 为 `baseC` 并写入 `nnzb = 0`。
+- **Pointer Mode 与异步语义**：`aclsparseXcsr2gebsrNnz` 支持 `HOST`、`DEVICE` 及 `nnzTotalDevHostPtr == nullptr`（调用方可从 `bsrRowPtrC[mb] - bsrRowPtrC[0]` 获取 `nnzb`）；`HOST` 模式内部完成 D2H 拷贝与流同步，`DEVICE`/`nullptr` 及 `aclsparseCcsr2gebsr` 异步提交到 `handle->stream`。
+- **O(1) 零标记工作区上界**：对 `rowBlockDim <= 32` 采用 Warp 并行 K-路归并，**全部规模工作区恒为 `512 B`**；对 `rowBlockDim > 32` 回退为按核分片标记数组，总工作区上限不超过 `64 MiB + 512 B`（远低于 Ascend 950PR 片上 L2 容量 `112 MiB`）。
+- **错误校验**：严格校验空指针、非法描述符/方向/索引基数、负尺寸、非正块尺寸及 `int32`/字节乘积溢出。

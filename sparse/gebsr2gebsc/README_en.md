@@ -318,3 +318,9 @@ test/gebsr2gebsc/
     ├── gebsr2gebsc_test.cpp
     └── gebsr2gebsc_test.csv
 ```
+
+### aclsparseCgebsr2gebsc_bufferSize / aclsparseCgebsr2gebsc (Complex64)
+
+- **Prototypes**: Typed `aclsparseComplex64` API following cuSPARSE parameter order (`bscVal, bscRowInd, bscColPtr`).
+- **Semantics**: Stable column-block transposition keeping intra-block element order intact (64-bit bitwise copy, no conjugation or intra-block transpose). `ACL_SPARSE_ACTION_SYMBOLIC` writes structure only without touching `bscVal`; `ACL_SPARSE_ACTION_NUMERIC` copies full blocks including explicit zeros, `NaN`, and `±Inf`. Empty `nnzb == 0` fills all `nb + 1` `bscColPtr` entries with `baseIdx`.
+- **Workspace Formula**: Single fused 8-bit radix-sort kernel requiring `5 * AlignUp256(4 * nnzb) + 8 * AlignUp256(numBlocks * 256 * 4) + AlignUp256(numBlocks * 8 * 256 * 4)` bytes (`256 B` when `nnzb == 0`, ~10.9 MiB at `nnzb = 524,288` << 112 MiB L2).

@@ -262,3 +262,34 @@ nnzPerRow[1] is: 1
 nnzPerRow[2] is: 1
 nnzTotal is: 4
 ```
+
+### aclsparseCnnz
+
+#### Product Support
+
+- Ascend 950PR & 950DT series: Supported
+- Atlas A3 series: Not supported
+- Atlas A2 series: Not supported
+
+#### Function Prototype
+
+```cpp
+aclsparseStatus_t aclsparseCnnz(
+    aclsparseHandle_t handle,
+    aclsparseDirection_t dirA,
+    int m,
+    int n,
+    const aclsparseMatDescr_t descrA,
+    const aclsparseComplex64 *A,
+    int lda,
+    int *nnzPerRowColumn,
+    int *nnzTotalDevHostPtr);
+```
+
+#### Semantics & Constraints
+
+- **Addressing & Layout**: Column-major `A[j * lda + i]` (`0 <= i < m, 0 <= j < n`), `lda >= max(1, m)`. Padding region `m <= i < lda` is ignored and read-only input is never modified.
+- **Complex64 Nonzero Criterion**: Exact IEEE-754 bitwise test `((bits & 0x7FFFFFFF7FFFFFFFULL) != 0ULL)`: nonzero iff either real or imag part is not `±0.0` (including `NaN` and `±Inf`).
+- **Empty Boundary**: `m == 0` or `n == 0` zeroes `nnzPerRowColumn` (length `m` or `n`) and sets `nnzTotalDevHostPtr = 0`.
+- **Pointer Mode & Async**: `DEVICE` mode returns asynchronously on `handle->stream`; `HOST` mode copies `nnzTotal` D2H and synchronizes `handle->stream` before returning.
+- **Validation**: Rejects null handle/descriptor/required pointers, invalid descriptor/direction/base, negative dims, `lda < max(1, m)`, int32/byte-product overflow, and pointer aliasing.

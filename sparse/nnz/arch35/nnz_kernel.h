@@ -10,11 +10,6 @@
  * ----------------------------------------------------------------------------------------------------------
  */
 
-/*!
- * \file nnz_kernel.h
- * \brief aclsparseSnnz kernel_do 声明（Host / Kernel 共用）。
- */
-
 #ifndef NNZ_KERNEL_H_
 #define NNZ_KERNEL_H_
 
@@ -29,6 +24,15 @@ extern "C" void nnz_kernel_do(
     GM_ADDR nnzPerRowColumn,
     GM_ADDR nnzTotal,
     NnzTilingData tiling,
+    uint32_t numBlocks,
+    void *stream);
+
+extern "C" void cnnz_kernel_do(
+    GM_ADDR A,
+    GM_ADDR nnzPerRowColumn,
+    GM_ADDR nnzTotal,
+    GM_ADDR workspace,
+    CnnzTilingData tiling,
     uint32_t numBlocks,
     void *stream);
 

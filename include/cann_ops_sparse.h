@@ -233,6 +233,16 @@ typedef struct aclsparseComplex64 {
     float imag;
 } aclsparseComplex64;
 
+#ifdef __cplusplus
+static_assert(sizeof(aclsparseComplex64) == 8, "aclsparseComplex64 must be 8 bytes");
+static_assert(offsetof(aclsparseComplex64, real) == 0, "aclsparseComplex64.real must be at offset 0");
+static_assert(offsetof(aclsparseComplex64, imag) == 4, "aclsparseComplex64.imag must be at offset 4");
+#elif defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)
+_Static_assert(sizeof(aclsparseComplex64) == 8, "aclsparseComplex64 must be 8 bytes");
+_Static_assert(offsetof(aclsparseComplex64, real) == 0, "aclsparseComplex64.real must be at offset 0");
+_Static_assert(offsetof(aclsparseComplex64, imag) == 4, "aclsparseComplex64.imag must be at offset 4");
+#endif
+
 // Computation direction (used by Legacy API, e.g. aclsparseSnnz).
 typedef enum aclsparseDirection_t {
     ACL_SPARSE_DIRECTION_ROW = 0,
@@ -1793,6 +1803,16 @@ aclsparseStatus_t aclsparseSnnz(aclsparseHandle_t handle, aclsparseDirection_t d
                                 const aclsparseMatDescr_t descrA, const float* A, int lda, int* nnzPerRowColumn,
                                 int* nnzTotalDevHostPtr);
 
+/**
+ * @brief Count non-zero complex64 elements per row or per column and total non-zeros
+ *        in a column-major dense matrix A (m x n, leading dimension lda >= max(1, m)).
+ *        Non-zero rule: (real != 0.0f) || (imag != 0.0f) under IEEE-754 semantics
+ *        (+0/-0 are zero; NaN and +/-Inf are non-zero). Padding rows [m, lda) are ignored.
+ */
+aclsparseStatus_t aclsparseCnnz(aclsparseHandle_t handle, aclsparseDirection_t dirA, int m, int n,
+                                const aclsparseMatDescr_t descrA, const aclsparseComplex64* A, int lda,
+                                int* nnzPerRowColumn, int* nnzTotalDevHostPtr);
+
 // ============================================================================
 // Legacy API: aclsparseScsrgeam2 — C = alpha * A + beta * B  (CSR, FP32)
 // ============================================================================
@@ -2469,6 +2489,24 @@ aclsparseStatus_t aclsparseGebsr2gebsc(aclsparseHandle_t handle, int mb, int nb,
                                        aclsparseAction_t copyValues, aclsparseIndexBase_t idxBase,
                                        aclsparseDirection_t dirA, aclDataType valType, void* pBuffer);
 
+/**
+ * @brief Query workspace size for complex64 GEBSR-to-GEBSC conversion.
+ */
+aclsparseStatus_t aclsparseCgebsr2gebsc_bufferSize(aclsparseHandle_t handle, int mb, int nb, int nnzb,
+                                                   const aclsparseComplex64* bsrVal, const int* bsrRowPtr,
+                                                   const int* bsrColInd, int rowBlockDim, int colBlockDim,
+                                                   size_t* pBufferSizeInBytes);
+
+/**
+ * @brief Convert complex64 GEBSR to GEBSC (SYMBOLIC or NUMERIC, preserving in-block layout).
+ */
+aclsparseStatus_t aclsparseCgebsr2gebsc(aclsparseHandle_t handle, int mb, int nb, int nnzb,
+                                        const aclsparseComplex64* bsrVal, const int* bsrRowPtr,
+                                        const int* bsrColInd, int rowBlockDim, int colBlockDim,
+                                        aclsparseComplex64* bscVal, int* bscRowInd, int* bscColPtr,
+                                        aclsparseAction_t copyValues, aclsparseIndexBase_t baseIdx,
+                                        void* pBuffer);
+
 // ============================================================================
 // Legacy API: aclsparseXcoosort — COO format in-place stable sort (dual-key)
 // ============================================================================
@@ -3120,6 +3158,14 @@ aclsparseStatus_t aclsparseIcsr2gebsr_bufferSize(aclsparseHandle_t handle, aclsp
                                                  const int* csrRowPtrA, const int* csrColIndA, int rowBlockDim,
                                                  int colBlockDim, size_t* pBufferSizeInBytes);
 
+/**
+ * @brief Query workspace size for CSR->GEBSR conversion (complex64).
+ */
+aclsparseStatus_t aclsparseCcsr2gebsr_bufferSize(aclsparseHandle_t handle, aclsparseDirection_t dir, int m, int n,
+                                                 const aclsparseMatDescr_t descrA, const aclsparseComplex64* csrValA,
+                                                 const int* csrRowPtrA, const int* csrColIndA, int rowBlockDim,
+                                                 int colBlockDim, size_t* pBufferSizeInBytes);
+
 // --- Step 2: Nnz (类型无关) ---
 
 /**
@@ -3210,6 +3256,15 @@ aclsparseStatus_t aclsparseIcsr2gebsr(aclsparseHandle_t handle, aclsparseDirecti
                                       const int* csrColIndA, const aclsparseMatDescr_t descrC, int* bsrValC,
                                       int* bsrRowPtrC, int* bsrColIndC, int rowBlockDim, int colBlockDim,
                                       void* pBuffer);
+
+/**
+ * @brief Execute CSR->GEBSR conversion (complex64), filling bsrColIndC and bsrValC.
+ */
+aclsparseStatus_t aclsparseCcsr2gebsr(aclsparseHandle_t handle, aclsparseDirection_t dir, int m, int n,
+                                      const aclsparseMatDescr_t descrA, const aclsparseComplex64* csrValA,
+                                      const int* csrRowPtrA, const int* csrColIndA, const aclsparseMatDescr_t descrC,
+                                      aclsparseComplex64* bsrValC, int* bsrRowPtrC, int* bsrColIndC,
+                                      int rowBlockDim, int colBlockDim, void* pBuffer);
 
 /** @brief Reusable three-stage CSR addition descriptor (Ascend 950). */
 aclsparseStatus_t aclsparseSpGEAM_createDescr(aclsparseSpGEAMDescr_t* descr);
