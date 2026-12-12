@@ -28,26 +28,33 @@ def install_namespace(torch_npu, facade_apis) -> ModuleType:
     current_attribute = getattr(torch_npu, "sparse", None)
     current_module = sys.modules.get(_MODULE_NAME)
 
-    if current_attribute is not None or current_module is not None:
-        if (
-            current_attribute is current_module
-            and current_module is not None
-            and getattr(current_module, _OWNER_MARKER, False)
-        ):
-            return current_module
+    namespace = current_attribute if current_attribute is not None else current_module
+    conflicting_bindings = (
+        current_attribute is not None
+        and current_module is not None
+        and current_attribute is not current_module
+    )
+    if conflicting_bindings or (
+        namespace is not None and not getattr(namespace, _OWNER_MARKER, False)
+    ):
         raise RuntimeError(
             "cannot register torch_npu.sparse: the namespace is already owned by "
             "another module"
         )
 
-    namespace = ModuleType(
-        _MODULE_NAME,
-        "Sparse ATen façades provided by the cann_ops_sparse package.",
-    )
+    if namespace is None:
+        namespace = ModuleType(
+            _MODULE_NAME,
+            "Sparse ATen façades provided by the cann_ops_sparse package.",
+        )
+        setattr(namespace, _OWNER_MARKER, True)
+    else:
+        for name in getattr(namespace, "__all__", ()):
+            if name not in facade_apis and name in vars(namespace):
+                delattr(namespace, name)
     for name, function in facade_apis.items():
         setattr(namespace, name, function)
     namespace.__all__ = sorted(facade_apis)
-    setattr(namespace, _OWNER_MARKER, True)
     setattr(torch_npu, "sparse", namespace)
     sys.modules[_MODULE_NAME] = namespace
     return namespace
