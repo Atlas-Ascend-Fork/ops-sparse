@@ -448,7 +448,8 @@ install_pigz() {
         fi
     fi
 
-    read -p "Install pigz? [Y/n] " -n 1 -r
+    # EOF in non-interactive runs skips this optional dependency.
+    read -p "Install pigz? [Y/n] " -n 1 -r || REPLY="n"
     echo
     if [[ -n "$REPLY" && ! $REPLY =~ ^[Yy]$ ]]; then
         echo "Skipping pigz installation"
