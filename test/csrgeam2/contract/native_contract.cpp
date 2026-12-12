@@ -247,19 +247,19 @@ extern "C" void ccsrgeam2_checked_w8_kernel_do(GM_ADDR, GM_ADDR, GM_ADDR, GM_ADD
 }
 
 extern "C" void ccsrgeam2_check_single_small_kernel_do(GM_ADDR, GM_ADDR, GM_ADDR, GM_ADDR, GM_ADDR flags,
-    const Ccsrgeam2SingleTiling &, uint32_t blocks, void *)
+    const Ccsrgeam2SingleTilingData &, uint32_t blocks, void *)
 {
     std::fill_n(reinterpret_cast<uint32_t *>(flags), blocks * 16u, uint32_t(1));
 }
 
 extern "C" void ccsrgeam2_check_single_w32_kernel_do(GM_ADDR, GM_ADDR, GM_ADDR, GM_ADDR, GM_ADDR flags,
-    const Ccsrgeam2SingleTiling &, uint32_t blocks, void *)
+    const Ccsrgeam2SingleTilingData &, uint32_t blocks, void *)
 {
     std::fill_n(reinterpret_cast<uint32_t *>(flags), blocks * 8u, uint32_t(1));
 }
 
 extern "C" void ccsrgeam2_scale_single_w32_kernel_do(GM_ADDR, GM_ADDR, GM_ADDR, GM_ADDR,
-    const Ccsrgeam2SingleTiling &, uint32_t, void *)
+    const Ccsrgeam2SingleTilingData &, uint32_t, void *)
 {
     Check(false, "unexpected scale single launch without proof");
 }
@@ -462,7 +462,8 @@ static void CheckedTilesContract(aclsparseHandle_t h, aclsparseMatDescr_t a, acl
 
 static uint32_t checkedSingleLaunches = 0;
 extern "C" void ccsrgeam2_checked_single_kernel_do(GM_ADDR rows, GM_ADDR empty, GM_ADDR cols, GM_ADDR,
-    GM_ADDR outRows, GM_ADDR, GM_ADDR, GM_ADDR workspace, const Ccsrgeam2SingleTiling &t, uint32_t blocks, void *stream)
+    GM_ADDR outRows, GM_ADDR, GM_ADDR, GM_ADDR workspace, const Ccsrgeam2SingleTilingData &t,
+    uint32_t blocks, void *stream)
 {
     Check(expectDeviceValidation && blocks > 0 && blocks <= grantedCores, "single uses granted vector cores");
     ++checkedSingleLaunches;

@@ -134,8 +134,11 @@ __simt_callee__ inline bool Csrgeam2IsRowBoundary(__gm__ const int32_t *rows, ui
     uint32_t lo = 1, hi = m;
     while (lo < hi) {
         const uint32_t mid = lo + (hi - lo) / 2;
-        if (rows[mid] < key) lo = mid + 1;
-        else hi = mid;
+        if (rows[mid] < key) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
     }
     return lo < m && rows[lo] == key;
 }

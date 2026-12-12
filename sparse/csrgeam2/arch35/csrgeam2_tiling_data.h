@@ -33,9 +33,8 @@ constexpr uint32_t kCsrgeam2WideThreadsPerBlock = 1024;
 
 /// Warp 大小（向上取整对齐用）
 constexpr uint32_t kCsrgeam2WarpSize = 32;
-constexpr uint32_t kCsrgeam2WarpsPerBlock = kCsrgeam2MaxThreadsPerBlock / kCsrgeam2WarpSize;
 
-// Each validation warp writes its own count into the existing caller workspace.
+// 每个校验 warp 将计数写入调用方已有的 workspace。
 constexpr int32_t kCsrgeam2SingleWarpEntriesPerRow = 16;
 constexpr uint32_t kCsrgeam2MaxValidationBlocks = 64;
 constexpr uint32_t kCsrgeam2MaxValidationWarpsPerBlock = 16;
@@ -132,7 +131,7 @@ struct Ccsrgeam2CheckedTiles {
     uint32_t disjointOutputLimit;
 };
 
-struct Ccsrgeam2SingleTiling {
+struct Ccsrgeam2SingleTilingData {
     int32_t m, n, nnz;
     int32_t base, emptyBase, outBase;
     Ccsrgeam2Coefficient scalar;

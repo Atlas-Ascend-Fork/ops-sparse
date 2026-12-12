@@ -55,16 +55,16 @@ void csrgeam2_compute_kernel_do(
     void *stream);
 
 void ccsrgeam2_checked_single_kernel_do(GM_ADDR rows, GM_ADDR emptyRows, GM_ADDR cols, GM_ADDR values,
-    GM_ADDR outRows, GM_ADDR outCols, GM_ADDR outValues, GM_ADDR flags, const Ccsrgeam2SingleTiling &tiling,
+    GM_ADDR outRows, GM_ADDR outCols, GM_ADDR outValues, GM_ADDR flags, const Ccsrgeam2SingleTilingData &tiling,
     uint32_t blocks, void *stream);
 
 void ccsrgeam2_check_single_small_kernel_do(GM_ADDR rows, GM_ADDR emptyRows, GM_ADDR cols, GM_ADDR outRows,
-    GM_ADDR flags, const Ccsrgeam2SingleTiling &tiling, uint32_t blocks, void *stream);
+    GM_ADDR flags, const Ccsrgeam2SingleTilingData &tiling, uint32_t blocks, void *stream);
 void ccsrgeam2_check_single_w32_kernel_do(GM_ADDR rows, GM_ADDR emptyRows, GM_ADDR cols, GM_ADDR outRows,
-    GM_ADDR flags, const Ccsrgeam2SingleTiling &tiling, uint32_t blocks, void *stream);
+    GM_ADDR flags, const Ccsrgeam2SingleTilingData &tiling, uint32_t blocks, void *stream);
 
 void ccsrgeam2_scale_single_w32_kernel_do(GM_ADDR cols, GM_ADDR values, GM_ADDR outCols, GM_ADDR outValues,
-    const Ccsrgeam2SingleTiling &tiling, uint32_t blocks, void *stream);
+    const Ccsrgeam2SingleTilingData &tiling, uint32_t blocks, void *stream);
 
 void ccsrgeam2_check_w32_kernel_do(GM_ADDR rowA, GM_ADDR colA, GM_ADDR rowB, GM_ADDR colB, GM_ADDR rowC,
     GM_ADDR flags, const Ccsrgeam2TilingData &tiling, const Ccsrgeam2CheckedTiles &check,

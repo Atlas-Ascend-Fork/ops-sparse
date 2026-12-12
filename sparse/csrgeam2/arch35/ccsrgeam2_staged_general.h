@@ -244,7 +244,7 @@ __simt_callee__ __attribute__((always_inline)) inline bool Ccsrgeam2StageHeavyRo
             valid = false;
             continue;
         }
-        Ccsrgeam2MergeSliceToUb(slice.pA, slice.qA, slice.pB, slice.qB,
+        Ccsrgeam2MergeSliceToUb(slice.beginA, slice.endA, slice.beginB, slice.endB,
             (c0 - outStart) + uint32_t(scan - cnt),
             colA, valA, colB, valB, stagedCols, stagedVals, baseA, baseB, baseC, alpha, beta);
     }

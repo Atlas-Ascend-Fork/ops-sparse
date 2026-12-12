@@ -46,7 +46,7 @@ __simt_callee__ inline bool Ccsrgeam2PackedColumnsOrdered(Ccsrgeam2Int4 v, int32
 // True-length ranges also handle valid but nonuniform rows within a uniform-average batch.
 __simt_callee__ inline bool Ccsrgeam2CheckIrregularSingle(__gm__ const int32_t *rows, __gm__ const int32_t *empty,
     __gm__ const int32_t *cols, __gm__ const int32_t *output, uint32_t first, uint32_t last,
-    uint32_t lane, const Ccsrgeam2SingleTiling &t)
+    uint32_t lane, const Ccsrgeam2SingleTilingData &t)
 {
     bool valid = true;
     if (lane == 0) {

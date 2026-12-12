@@ -26,19 +26,19 @@ __simt_callee__ __attribute__((always_inline)) inline void Ccsrgeam2MergePartiti
     Ccsrgeam2Coefficient alpha, Ccsrgeam2Coefficient beta)
 {
     const int32_t size = outEnd - out;
-    const int32_t sizeA = iter.qA - iter.pA;
-    const int32_t sizeB = iter.qB - iter.pB;
+    const int32_t sizeA = iter.endA - iter.beginA;
+    const int32_t sizeB = iter.endB - iter.beginB;
     const auto slice = Csrgeam2Partition(iter, colA, colB, baseA, baseB, lane, false);
     int32_t offset = 0;
     if (size == sizeA || size == sizeB) {
-        offset = size == sizeA ? slice.pA - iter.pA : slice.pB - iter.pB;
+        offset = size == sizeA ? slice.beginA - iter.beginA : slice.beginB - iter.beginB;
     } else if (size - sizeA == sizeB) {
-        offset = (slice.pA - iter.pA) + (slice.pB - iter.pB);
+        offset = (slice.beginA - iter.beginA) + (slice.beginB - iter.beginB);
     } else {
         const int32_t count = Csrgeam2CountRow(slice, colA, colB, baseA, baseB);
         offset = Csrgeam2WarpScan(count, lane) - count;
     }
-    Ccsrgeam2MergeRow(slice.pA, slice.qA, slice.pB, slice.qB, out + offset,
+    Ccsrgeam2MergeRow(slice.beginA, slice.endA, slice.beginB, slice.endB, out + offset,
                       colA, valA, colB, valB, colC, valC, baseA, baseB, baseC, alpha, beta);
 }
 
@@ -51,25 +51,25 @@ __simt_callee__ __attribute__((always_inline)) inline bool Ccsrgeam2TryContiguou
     int32_t baseA, int32_t baseB, int32_t baseC,
     Ccsrgeam2Coefficient alpha, Ccsrgeam2Coefficient beta)
 {
-    const int32_t firstA = colA[row.pA] - baseA;
-    const int32_t firstB = colB[row.pB] - baseB;
-    const int32_t lastA = colA[row.qA - 1] - baseA;
-    const int32_t lastB = colB[row.qB - 1] - baseB;
+    const int32_t firstA = colA[row.beginA] - baseA;
+    const int32_t firstB = colB[row.beginB] - baseB;
+    const int32_t lastA = colA[row.endA - 1] - baseA;
+    const int32_t lastB = colB[row.endB - 1] - baseB;
     const int32_t first = firstA < firstB ? firstA : firstB;
     const int32_t last = lastA > lastB ? lastA : lastB;
     if (last - first != outputLength - 1) {
         return false;
     }
     if constexpr (FixedRowTiles && ProbePairedSuffix) {
-        const int32_t lenA = row.qA - row.pA;
-        if (lenA == 4 * kCsrgeam2WarpSize && row.qB - row.pB == lenA &&
-            Ccsrgeam2WriteFourDisjointTiles(row.pA, row.pB, out, first, lane,
+        const int32_t lenA = row.endA - row.beginA;
+        if (lenA == 4 * kCsrgeam2WarpSize && row.endB - row.beginB == lenA &&
+            Ccsrgeam2WriteFourDisjointTiles(row.beginA, row.beginB, out, first, lane,
                 colA, valA, colB, valB, colC, valC, baseA, baseB, baseC, alpha, beta)) {
             return true;
         }
     }
-    Ccsrgeam2WriteDisjointSpan(row.pA, row.qA, out, first, baseA, baseC, lane, colA, valA, colC, valC, alpha);
-    Ccsrgeam2WriteDisjointSpan(row.pB, row.qB, out, first, baseB, baseC, lane, colB, valB, colC, valC, beta);
+    Ccsrgeam2WriteDisjointSpan(row.beginA, row.endA, out, first, baseA, baseC, lane, colA, valA, colC, valC, alpha);
+    Ccsrgeam2WriteDisjointSpan(row.beginB, row.endB, out, first, baseB, baseC, lane, colB, valB, colC, valC, beta);
     return true;
 }
 
@@ -82,32 +82,32 @@ __simt_callee__ __attribute__((always_inline)) inline bool Ccsrgeam2TryFastWarpR
     int32_t baseA, int32_t baseB, int32_t baseC,
     Ccsrgeam2Coefficient alpha, Ccsrgeam2Coefficient beta, bool &shortPair)
 {
-    const int32_t lenA = row.qA - row.pA;
-    const int32_t lenB = row.qB - row.pB;
+    const int32_t lenA = row.endA - row.beginA;
+    const int32_t lenB = row.endB - row.beginB;
     if (lenA == lenB && lenA == outputLength) {
         for (uint32_t i = lane; i < static_cast<uint32_t>(lenA); i += kCsrgeam2WarpSize) {
-            const auto va = Ccsrgeam2Scale(alpha, valA, row.pA + i);
-            const auto vb = Ccsrgeam2Scale(beta, valB, row.pB + i);
-            Ccsrgeam2WriteValue(colC, valC, out + i, (colA[row.pA + i] - baseA) + baseC,
+            const auto va = Ccsrgeam2Scale(alpha, valA, row.beginA + i);
+            const auto vb = Ccsrgeam2Scale(beta, valB, row.beginB + i);
+            Ccsrgeam2WriteValue(colC, valC, out + i, (colA[row.beginA + i] - baseA) + baseC,
                                 {va.real + vb.real, va.imag + vb.imag});
         }
         return true;
     }
     if constexpr (PackedSparse) {
         if (lenA == kCsrgeam2WarpSize && lenB == lenA && outputLength == 2 * lenA &&
-            Ccsrgeam2TryPackedWarp(row.pA, row.pB, outputLength, out, lane,
+            Ccsrgeam2TryPackedWarp(row.beginA, row.beginB, outputLength, out, lane,
                 colA, valA, colB, valB, colC, valC, baseA, baseB, baseC, alpha, beta)) {
             return true;
         }
     }
     if (ProbePairedSuffix && lenA == lenB && lenA >= int32_t(2 * kCsrgeam2WarpSize) &&
-        Ccsrgeam2TryPairedSuffix(row.pA, row.pB, lenA, outputLength, out, lane,
+        Ccsrgeam2TryPairedSuffix(row.beginA, row.beginB, lenA, outputLength, out, lane,
             colA, valA, colB, valB, colC, valC, baseA, baseB, baseC, alpha, beta)) {
         return true;
     }
     const bool disjoint = outputLength - lenA == lenB;
     shortPair = !disjoint && lenA == lenB && static_cast<uint32_t>(lenA) <= kCsrgeam2WarpSize;
-    if (shortPair && Ccsrgeam2TryShortRow(row.pA, row.pB, lenA, out, lane,
+    if (shortPair && Ccsrgeam2TryShortRow(row.beginA, row.beginB, lenA, out, lane,
             colA, valA, colB, valB, colC, valC, baseA, baseB, baseC, alpha, beta)) {
         return true;
     }
@@ -140,15 +140,15 @@ __simt_callee__ __attribute__((always_inline)) inline void Ccsrgeam2ComputeWarpR
                 baseA, baseB, baseC, alpha, beta, shortPair)) {
             continue;
         }
-        const bool single = (row.qA == row.pA) || (row.qB == row.pB);
-        if (single || ((row.qA - row.pA == row.qB - row.pB) && !shortPair)) {
+        const bool single = (row.endA == row.beginA) || (row.endB == row.beginB);
+        if (single || ((row.endA - row.beginA == row.endB - row.beginB) && !shortPair)) {
             const uint32_t done = Ccsrgeam2WritePairedPrefix(row, out, single, lane,
                 colA, valA, colB, valB, colC, valC, baseA, baseB, baseC, alpha, beta);
             if (out == outEnd) {
                 continue;
             }
-            row.pA += done;
-            row.pB += done;
+            row.beginA += done;
+            row.beginB += done;
         }
         Ccsrgeam2MergePartitionedRow(row, out, outEnd, lane, colA, valA, colB, valB, colC, valC,
                                      baseA, baseB, baseC, alpha, beta);
@@ -381,15 +381,15 @@ __simt_vf__ __aicore__ __launch_bounds__(512) inline void Ccsrgeam2ShortRows(
     const uint32_t lane = threadIdx.x % kCsrgeam2WarpSize;
     for (int64_t r = int64_t(start) + threadIdx.x / kCsrgeam2WarpSize; r < end; r += 512 / kCsrgeam2WarpSize) {
         const auto row = Csrgeam2LoadRow(rowA, rowB, 0, static_cast<int32_t>(r), baseA, baseB);
-        const int32_t length = row.qA - row.pA;
+        const int32_t length = row.endA - row.beginA;
         const int32_t out = rowC[r] - baseC;
-        if (length == row.qB - row.pB && static_cast<uint32_t>(length) <= kCsrgeam2WarpSize &&
-            Ccsrgeam2TryShortRow(row.pA, row.pB, length, out, lane, colA, valA, colB, valB, colC, valC,
+        if (length == row.endB - row.beginB && static_cast<uint32_t>(length) <= kCsrgeam2WarpSize &&
+            Ccsrgeam2TryShortRow(row.beginA, row.beginB, length, out, lane, colA, valA, colB, valB, colC, valC,
                                  baseA, baseB, baseC, {ar, ai}, {br, bi})) {
             continue;
         }
         if (lane == 0) {
-            Ccsrgeam2MergeRow(row.pA, row.qA, row.pB, row.qB, out, colA, valA, colB, valB, colC, valC,
+            Ccsrgeam2MergeRow(row.beginA, row.endA, row.beginB, row.endB, out, colA, valA, colB, valB, colC, valC,
                               baseA, baseB, baseC, {ar, ai}, {br, bi});
         }
     }
@@ -1277,7 +1277,7 @@ __simt_vf__ __aicore__ __launch_bounds__(256) inline void Ccsrgeam2ComputeLean(
             const auto slice = Csrgeam2Partition(row, colA, colB, baseA, baseB, lane, false);
             const int32_t cnt = Csrgeam2CountRow(slice, colA, colB, baseA, baseB);
             const int32_t scan = Csrgeam2WarpScan(cnt, lane);
-            Ccsrgeam2MergeRow(slice.pA, slice.qA, slice.pB, slice.qB, rowOut + scan - cnt,
+            Ccsrgeam2MergeRow(slice.beginA, slice.endA, slice.beginB, slice.endB, rowOut + scan - cnt,
                               colA, valA, colB, valB, colC, valC, baseA, baseB, baseC, alpha, beta);
         }
     }
@@ -1579,8 +1579,8 @@ extern "C" __global__ __aicore__ void ccsrgeam2_compute_sub8_kernel(
     GM_ADDR rowC, GM_ADDR colC, GM_ADDR valC, Ccsrgeam2TilingData t)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
-    const int32_t wA = t.m > 0 && t.nnzA % t.m == 0 ? t.nnzA / t.m : 0;
-    const int32_t wB = t.m > 0 && t.nnzB % t.m == 0 ? t.nnzB / t.m : 0;
+    const int32_t wA = (t.m > 0 && t.nnzA % t.m == 0) ? t.nnzA / t.m : 0;
+    const int32_t wB = (t.m > 0 && t.nnzB % t.m == 0) ? t.nnzB / t.m : 0;
     if (wA >= 1 && wA <= 8 && wB >= 1 && wB <= 4 && t.itemsPerBlock <= 64u) {
         asc_vf_call<Ccsrgeam2ComputeSub8Ballot>(dim3{512},
             (__gm__ const int32_t *)colA, (__gm__ const float *)valA,

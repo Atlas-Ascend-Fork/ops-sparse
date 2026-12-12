@@ -78,7 +78,7 @@ struct RowCase {
     Ccsrgeam2Coefficient alpha, beta;
 };
 
-void AddCase(std::vector<RowCase> &rows, std::vector<int32_t> a, std::vector<int32_t> b, int bases)
+void AddCase(std::vector<RowCase> &rows, const std::vector<int32_t> &a, const std::vector<int32_t> &b, int bases)
 {
     const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
     const float inputs[]{0.0F, -0.0F, 3.0F, -4.0F, inf, -inf, nan};

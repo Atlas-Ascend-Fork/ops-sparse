@@ -110,7 +110,9 @@ __simt_vf__ __aicore__ __launch_bounds__(kCcsrgeam2MixedThreads) inline void Ccs
     uint32_t outputLimit, uint32_t block)
 {
     constexpr uint32_t width = kCsrgeam2WarpSize, outWidth = 2 * width;
-    const uint32_t tid = threadIdx.x, lane = tid % width, r = first + tid;
+    const uint32_t tid = threadIdx.x;
+    const uint32_t lane = tid % width;
+    const uint32_t r = first + tid;
     bool bad = m * outWidth > outputLimit || rowA[0] != int32_t(baseA) ||
                rowB[0] != int32_t(baseB) || rowC[0] != int32_t(baseC);
     if (r <= end) {
@@ -124,15 +126,7 @@ __simt_vf__ __aicore__ __launch_bounds__(kCcsrgeam2MixedThreads) inline void Ccs
         const uint32_t previous = asc_shfl_up(high, 1);
         bad |= x >= n || y >= n || x == y || (lane && previous >= low);
     }
-    const uint32_t mask = asc_ballot(bad);
-    if (!lane) errors[tid / width] = mask;
-    asc_syncthreads();
-    if (!tid) {
-        uint32_t any = 0;
-        for (uint32_t w = 0; w < kCcsrgeam2MixedThreads / width; ++w) any |= errors[w];
-        flags[block] = any ? 1u : 0u;
-    }
-    asc_threadfence();
+    Ccsrgeam2CommitMixedFlag(bad, tid, lane, errors, flags, block);
 }
 
 __simt_vf__ __aicore__ __launch_bounds__(kCcsrgeam2MixedThreads) inline void Ccsrgeam2WriteDisjointW32(

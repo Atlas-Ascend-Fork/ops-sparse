@@ -107,7 +107,7 @@ __simt_vf__ __aicore__ __launch_bounds__(kCsrgeam2SingleCheckThreads) inline voi
 
 extern "C" __schedmode__(1) __global__ __aicore__ void ccsrgeam2_checked_single_kernel(GM_ADDR rowAddr,
     GM_ADDR emptyRowAddr, GM_ADDR colAddr, GM_ADDR valAddr, GM_ADDR outRowAddr, GM_ADDR outColAddr,
-    GM_ADDR outValAddr, GM_ADDR flagAddr, Ccsrgeam2SingleTiling t)
+    GM_ADDR outValAddr, GM_ADDR flagAddr, Ccsrgeam2SingleTilingData t)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIV_1_0);
     const auto *rows = (__gm__ const int32_t *)rowAddr;
@@ -142,7 +142,7 @@ extern "C" __schedmode__(1) __global__ __aicore__ void ccsrgeam2_checked_single_
 template <uint32_t Width>
 __simt_vf__ __aicore__ __launch_bounds__(kCsrgeam2SingleCheckThreads) inline void Ccsrgeam2CheckPackedSingle(
     __gm__ const int32_t *rows, __gm__ const int32_t *empty, __gm__ const int32_t *cols,
-    __gm__ const int32_t *output, __gm__ uint32_t *flags, Ccsrgeam2SingleTiling t,
+    __gm__ const int32_t *output, __gm__ uint32_t *flags, Ccsrgeam2SingleTilingData t,
     uint32_t block, uint32_t blocks)
 {
     constexpr uint32_t warps = kCsrgeam2SingleCheckThreads / kCsrgeam2WarpSize;
@@ -202,7 +202,7 @@ __simt_vf__ __aicore__ __launch_bounds__(kCsrgeam2SingleCheckThreads) inline voi
 
 extern "C" __schedmode__(1) __global__ __aicore__ void ccsrgeam2_checked_packed_single_kernel(GM_ADDR rowAddr,
     GM_ADDR emptyAddr, GM_ADDR colAddr, GM_ADDR valAddr, GM_ADDR outRowAddr, GM_ADDR outColAddr,
-    GM_ADDR outValAddr, GM_ADDR flagAddr, Ccsrgeam2SingleTiling t)
+    GM_ADDR outValAddr, GM_ADDR flagAddr, Ccsrgeam2SingleTilingData t)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIV_1_0);
     const auto *rows = (__gm__ const int32_t *)rowAddr;
@@ -234,7 +234,7 @@ extern "C" __schedmode__(1) __global__ __aicore__ void ccsrgeam2_checked_packed_
 template <uint32_t Width, bool Stage>
 __simt_callee__ __attribute__((always_inline)) inline bool Ccsrgeam2StageSingleCols(
     __gm__ const Ccsrgeam2Int4 *packs, __ubuf__ int32_t *storage,
-    uint32_t baseRow, uint32_t first, uint32_t last, uint32_t lane, bool regular, Ccsrgeam2SingleTiling t)
+    uint32_t baseRow, uint32_t first, uint32_t last, uint32_t lane, bool regular, Ccsrgeam2SingleTilingData t)
 {
     constexpr uint32_t rowGroups = Width / 4;
     auto *stagedCols = reinterpret_cast<__ubuf__ Ccsrgeam2Int4 *>(storage);
@@ -280,7 +280,7 @@ __simt_vf__ __aicore__ __launch_bounds__(kCsrgeam2SingleCheckThreads) inline voi
     __gm__ const int32_t *rows, __gm__ const int32_t *empty, __gm__ const int32_t *columns,
     __gm__ const int32_t *outRows, __gm__ const Ccsrgeam2Float4 *values, __gm__ uint32_t *flags,
     __ubuf__ int32_t *storage, __ubuf__ Ccsrgeam2Float4 *stagedValues,
-    __ubuf__ uint32_t *warpErrors, Ccsrgeam2SingleTiling t, uint32_t baseRow, uint32_t rowCount,
+    __ubuf__ uint32_t *warpErrors, Ccsrgeam2SingleTilingData t, uint32_t baseRow, uint32_t rowCount,
     uint32_t block, float sr, float si)
 {
     constexpr uint32_t warps = kCsrgeam2SingleCheckThreads / kCsrgeam2WarpSize;
@@ -334,7 +334,7 @@ template <uint32_t Width, bool Stage>
 __simt_vf__ __aicore__ __launch_bounds__(kCsrgeam2SingleCheckThreads) inline void Ccsrgeam2CommitSingle(
     __gm__ const Ccsrgeam2Int4 *cols, __gm__ const Ccsrgeam2Float4 *values, __gm__ Ccsrgeam2Int4 *outCols,
     __gm__ Ccsrgeam2Float4 *outValues, __gm__ uint32_t *flags, __ubuf__ const int32_t *storage,
-    __ubuf__ const Ccsrgeam2Float4 *stagedValues, Ccsrgeam2SingleTiling t,
+    __ubuf__ const Ccsrgeam2Float4 *stagedValues, Ccsrgeam2SingleTilingData t,
     uint32_t baseRow, uint32_t rowCount, uint32_t blocks, float sr, float si)
 {
     constexpr uint32_t rowGroups = Width / 4;
@@ -379,7 +379,7 @@ __simt_vf__ __aicore__ __launch_bounds__(kCsrgeam2SingleCheckThreads) inline voi
 template <uint32_t Width, bool Stage>
 __aicore__ inline void Ccsrgeam2RunStagedSingle(GM_ADDR rowAddr, GM_ADDR emptyAddr, GM_ADDR colAddr,
     GM_ADDR valAddr, GM_ADDR outRowAddr, GM_ADDR outColAddr, GM_ADDR outValAddr, GM_ADDR flagAddr,
-    const Ccsrgeam2SingleTiling &t, __ubuf__ int32_t *storage, __ubuf__ Ccsrgeam2Float4 *values,
+    const Ccsrgeam2SingleTilingData &t, __ubuf__ int32_t *storage, __ubuf__ Ccsrgeam2Float4 *values,
     __ubuf__ uint32_t *warpErrors)
 {
     const uint32_t block = AscendC::GetBlockIdx();
@@ -417,7 +417,7 @@ __aicore__ inline void Ccsrgeam2RunStagedSingle(GM_ADDR rowAddr, GM_ADDR emptyAd
 
 extern "C" __schedmode__(1) __global__ __aicore__ void ccsrgeam2_staged_single_kernel(GM_ADDR rows,
     GM_ADDR empty, GM_ADDR cols, GM_ADDR vals, GM_ADDR outRows, GM_ADDR outCols, GM_ADDR outVals,
-    GM_ADDR flags, Ccsrgeam2SingleTiling t)
+    GM_ADDR flags, Ccsrgeam2SingleTilingData t)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIV_1_0);
     __ubuf__ uint32_t warpErrors[kCsrgeam2SingleCheckThreads / kCsrgeam2WarpSize];
@@ -435,7 +435,7 @@ extern "C" __schedmode__(1) __global__ __aicore__ void ccsrgeam2_staged_single_k
 
 extern "C" __schedmode__(1) __global__ __aicore__ void ccsrgeam2_seeded_single_kernel(GM_ADDR rows,
     GM_ADDR empty, GM_ADDR cols, GM_ADDR vals, GM_ADDR outRows, GM_ADDR outCols, GM_ADDR outVals,
-    GM_ADDR flags, Ccsrgeam2SingleTiling t)
+    GM_ADDR flags, Ccsrgeam2SingleTilingData t)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIV_1_0);
     __ubuf__ uint32_t warpErrors[kCsrgeam2SingleCheckThreads / kCsrgeam2WarpSize];
@@ -450,7 +450,7 @@ extern "C" __schedmode__(1) __global__ __aicore__ void ccsrgeam2_seeded_single_k
 }
 
 extern "C" void ccsrgeam2_checked_single_kernel_do(GM_ADDR rows, GM_ADDR emptyRows, GM_ADDR cols, GM_ADDR values,
-    GM_ADDR outRows, GM_ADDR outCols, GM_ADDR outValues, GM_ADDR flags, const Ccsrgeam2SingleTiling &tiling,
+    GM_ADDR outRows, GM_ADDR outCols, GM_ADDR outValues, GM_ADDR flags, const Ccsrgeam2SingleTilingData &tiling,
     uint32_t blocks, void *stream)
 {
     if (blocks == 0u) {
@@ -529,7 +529,7 @@ __simt_vf__ __aicore__ __launch_bounds__(256) inline void Ccsrgeam2CheckSingleW3
 }
 
 extern "C" __global__ __aicore__ void ccsrgeam2_check_single_w32_kernel(
-    GM_ADDR rows, GM_ADDR empty, GM_ADDR cols, GM_ADDR outRows, GM_ADDR flagAddr, Ccsrgeam2SingleTiling t)
+    GM_ADDR rows, GM_ADDR empty, GM_ADDR cols, GM_ADDR outRows, GM_ADDR flagAddr, Ccsrgeam2SingleTilingData t)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
     const uint32_t block = AscendC::GetBlockIdx();
@@ -544,7 +544,7 @@ extern "C" __global__ __aicore__ void ccsrgeam2_check_single_w32_kernel(
 }
 
 extern "C" void ccsrgeam2_check_single_w32_kernel_do(GM_ADDR rows, GM_ADDR emptyRows, GM_ADDR cols, GM_ADDR outRows,
-    GM_ADDR flags, const Ccsrgeam2SingleTiling &tiling, uint32_t blocks, void *stream)
+    GM_ADDR flags, const Ccsrgeam2SingleTilingData &tiling, uint32_t blocks, void *stream)
 {
     ccsrgeam2_check_single_w32_kernel<<<blocks, nullptr, stream>>>(rows, emptyRows, cols, outRows, flags, tiling);
 }
@@ -571,7 +571,7 @@ __simt_vf__ __aicore__ __launch_bounds__(512) inline void Ccsrgeam2ScalePairsFus
 }
 
 extern "C" __global__ __aicore__ void ccsrgeam2_scale_single_w32_kernel(
-    GM_ADDR cols, GM_ADDR vals, GM_ADDR outCols, GM_ADDR outVals, Ccsrgeam2SingleTiling t)
+    GM_ADDR cols, GM_ADDR vals, GM_ADDR outCols, GM_ADDR outVals, Ccsrgeam2SingleTilingData t)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
     const uint32_t total2 = uint32_t(t.nnz) >> 1;
@@ -628,7 +628,7 @@ __simt_vf__ __aicore__ __launch_bounds__(512) inline void Ccsrgeam2CheckSingleSm
 }
 
 extern "C" __global__ __aicore__ void ccsrgeam2_check_single_small_kernel(
-    GM_ADDR rows, GM_ADDR emptyRows, GM_ADDR cols, GM_ADDR outRows, GM_ADDR flags, Ccsrgeam2SingleTiling t)
+    GM_ADDR rows, GM_ADDR emptyRows, GM_ADDR cols, GM_ADDR outRows, GM_ADDR flags, Ccsrgeam2SingleTilingData t)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
     asc_vf_call<Ccsrgeam2CheckSingleSmall>(dim3{512}, (__gm__ const int32_t *)rows,
@@ -638,13 +638,13 @@ extern "C" __global__ __aicore__ void ccsrgeam2_check_single_small_kernel(
 }
 
 extern "C" void ccsrgeam2_check_single_small_kernel_do(GM_ADDR rows, GM_ADDR emptyRows, GM_ADDR cols, GM_ADDR outRows,
-    GM_ADDR flags, const Ccsrgeam2SingleTiling &tiling, uint32_t blocks, void *stream)
+    GM_ADDR flags, const Ccsrgeam2SingleTilingData &tiling, uint32_t blocks, void *stream)
 {
     ccsrgeam2_check_single_small_kernel<<<blocks, nullptr, stream>>>(rows, emptyRows, cols, outRows, flags, tiling);
 }
 
 extern "C" void ccsrgeam2_scale_single_w32_kernel_do(GM_ADDR cols, GM_ADDR values, GM_ADDR outCols, GM_ADDR outValues,
-    const Ccsrgeam2SingleTiling &tiling, uint32_t blocks, void *stream)
+    const Ccsrgeam2SingleTilingData &tiling, uint32_t blocks, void *stream)
 {
     ccsrgeam2_scale_single_w32_kernel<<<blocks, nullptr, stream>>>(cols, values, outCols, outValues, tiling);
 }

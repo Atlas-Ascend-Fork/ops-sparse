@@ -23,11 +23,11 @@
 #include "ccsrgeam2_packed_single.h"
 
 struct Csrgeam2RowIter {
-    int32_t r;
-    int32_t pA;
-    int32_t qA;
-    int32_t pB;
-    int32_t qB;
+    int32_t row;
+    int32_t beginA;
+    int32_t endA;
+    int32_t beginB;
+    int32_t endB;
 };
 
 __simt_callee__ __aicore__ __attribute__((always_inline)) inline Csrgeam2RowIter Csrgeam2LoadRow(
@@ -35,11 +35,11 @@ __simt_callee__ __aicore__ __attribute__((always_inline)) inline Csrgeam2RowIter
     int32_t rowStart, int32_t row, int32_t baseA, int32_t baseB)
 {
     Csrgeam2RowIter it;
-    it.r = rowStart + row;
-    it.pA = rowPtrA[it.r] - baseA;
-    it.qA = rowPtrA[it.r + 1] - baseA;
-    it.pB = rowPtrB[it.r] - baseB;
-    it.qB = rowPtrB[it.r + 1] - baseB;
+    it.row = rowStart + row;
+    it.beginA = rowPtrA[it.row] - baseA;
+    it.endA = rowPtrA[it.row + 1] - baseA;
+    it.beginB = rowPtrB[it.row] - baseB;
+    it.endB = rowPtrB[it.row + 1] - baseB;
     return it;
 }
 
@@ -103,28 +103,28 @@ __simt_callee__ __aicore__ inline int32_t Csrgeam2CountRowMerge(
     int32_t baseA, int32_t baseB)
 {
     int32_t count = 0;
-    while (it.pA < it.qA && it.pB < it.qB) {
-        const int32_t colA0 = colIndA[it.pA] - baseA;
-        const int32_t colB0 = colIndB[it.pB] - baseB;
+    while (it.beginA < it.endA && it.beginB < it.endB) {
+        const int32_t colA0 = colIndA[it.beginA] - baseA;
+        const int32_t colB0 = colIndB[it.beginB] - baseB;
         if (colA0 < colB0) {
-            ++it.pA;
+            ++it.beginA;
         } else if (colA0 > colB0) {
-            ++it.pB;
+            ++it.beginB;
         } else {
-            ++it.pA;
-            ++it.pB;
+            ++it.beginA;
+            ++it.beginB;
         }
         ++count;
     }
-    return count + (it.qA - it.pA) + (it.qB - it.pB);
+    return count + (it.endA - it.beginA) + (it.endB - it.beginB);
 }
 
 __simt_callee__ __aicore__ inline int32_t Csrgeam2CountRow(
     Csrgeam2RowIter it, __gm__ const int32_t *colIndA, __gm__ const int32_t *colIndB,
     int32_t baseA, int32_t baseB)
 {
-    const int32_t lenA = it.qA - it.pA;
-    const int32_t lenB = it.qB - it.pB;
+    const int32_t lenA = it.endA - it.beginA;
+    const int32_t lenB = it.endB - it.beginB;
     const bool longerA = lenA >= lenB;
     const int32_t longer = longerA ? lenA : lenB;
     const int32_t shorter = longerA ? lenB : lenA;
@@ -133,9 +133,9 @@ __simt_callee__ __aicore__ inline int32_t Csrgeam2CountRow(
     }
     const auto *longCols = longerA ? colIndA : colIndB;
     const auto *shortCols = longerA ? colIndB : colIndA;
-    const int32_t longStart = longerA ? it.pA : it.pB;
-    const int32_t longEnd = longerA ? it.qA : it.qB;
-    const int32_t shortStart = longerA ? it.pB : it.pA;
+    const int32_t longStart = longerA ? it.beginA : it.beginB;
+    const int32_t longEnd = longerA ? it.endA : it.endB;
+    const int32_t shortStart = longerA ? it.beginB : it.beginA;
     const int32_t longBase = longerA ? baseA : baseB;
     const int32_t shortBase = longerA ? baseB : baseA;
     if (longer >= 256) {
@@ -170,8 +170,8 @@ __simt_callee__ __aicore__ inline int32_t Csrgeam2CountPairedRow(
     Csrgeam2RowIter row, __gm__ const int32_t *colA, __gm__ const int32_t *colB,
     int32_t baseA, int32_t baseB, uint32_t lane, int32_t n = INT32_MAX)
 {
-    const uint32_t size = row.qA - row.pA;
-    const uint32_t sizeB = row.qB - row.pB;
+    const uint32_t size = row.endA - row.beginA;
+    const uint32_t sizeB = row.endB - row.beginB;
     if (size == 0 || sizeB == 0) {
         if constexpr (Check) {
             return -1;
@@ -185,8 +185,10 @@ __simt_callee__ __aicore__ inline int32_t Csrgeam2CountPairedRow(
     int32_t count = 0;
     for (uint32_t tile = 0; tile < size; tile += kCsrgeam2WarpSize) {
         const uint32_t pos = tile + lane;
-        const int32_t a = pos < size ? static_cast<int32_t>(uint32_t(colA[row.pA + pos]) - uint32_t(baseA)) : INT32_MAX;
-        const int32_t b = pos < size ? static_cast<int32_t>(uint32_t(colB[row.pB + pos]) - uint32_t(baseB)) : INT32_MAX;
+        const int32_t a = pos < size ?
+            static_cast<int32_t>(uint32_t(colA[row.beginA + pos]) - uint32_t(baseA)) : INT32_MAX;
+        const int32_t b = pos < size ?
+            static_cast<int32_t>(uint32_t(colB[row.beginB + pos]) - uint32_t(baseB)) : INT32_MAX;
         if constexpr (Check) {
             if (asc_ballot(pos < size && (uint32_t(a) >= uint32_t(n) || uint32_t(b) >= uint32_t(n)))) {
                 return -2;
@@ -247,10 +249,10 @@ __simt_callee__ __aicore__ __attribute__((always_inline)) inline bool Ccsrgeam2P
     const int32_t high = a > b ? a : b;
     int32_t next = asc_shfl_down(low, 1);
     if (lane == kCsrgeam2WarpSize - 1 && pos + 1 < size) {
-        const uint32_t sizeA = static_cast<uint32_t>(row.qA - row.pA);
-        const uint32_t sizeB = static_cast<uint32_t>(row.qB - row.pB);
-        const int32_t nextA = (pos + 1 < sizeA) ? (colA[row.pA + pos + 1] - baseA) : INT32_MAX;
-        const int32_t nextB = (pos + 1 < sizeB) ? (colB[row.pB + pos + 1] - baseB) : INT32_MAX;
+        const uint32_t sizeA = static_cast<uint32_t>(row.endA - row.beginA);
+        const uint32_t sizeB = static_cast<uint32_t>(row.endB - row.beginB);
+        const int32_t nextA = (pos + 1 < sizeA) ? (colA[row.beginA + pos + 1] - baseA) : INT32_MAX;
+        const int32_t nextB = (pos + 1 < sizeB) ? (colB[row.beginB + pos + 1] - baseB) : INT32_MAX;
         next = nextA < nextB ? nextA : nextB;
     }
     return asc_ballot(pos + 1 < size && high >= next) == 0;
@@ -262,22 +264,22 @@ __simt_callee__ __aicore__ __attribute__((always_inline)) inline uint32_t Ccsrge
     __gm__ const float *valB, __gm__ int32_t *colC, __gm__ float *valC,
     int32_t baseA, int32_t baseB, int32_t baseC, Ccsrgeam2Coefficient alpha, Ccsrgeam2Coefficient beta)
 {
-    const uint32_t sizeA = row.qA - row.pA;
-    const uint32_t sizeB = row.qB - row.pB;
+    const uint32_t sizeA = row.endA - row.beginA;
+    const uint32_t sizeB = row.endB - row.beginB;
     const uint32_t size = sizeA > sizeB ? sizeA : sizeB;
     for (uint32_t tile = 0; tile < size; tile += kCsrgeam2WarpSize) {
         const uint32_t pos = tile + lane;
         const bool hasA = pos < sizeA;
         const bool hasB = pos < sizeB;
-        const int32_t a = hasA ? colA[row.pA + pos] - baseA : INT32_MAX;
-        const int32_t b = hasB ? colB[row.pB + pos] - baseB : INT32_MAX;
+        const int32_t a = hasA ? colA[row.beginA + pos] - baseA : INT32_MAX;
+        const int32_t b = hasB ? colB[row.beginB + pos] - baseB : INT32_MAX;
         if (!direct && !Ccsrgeam2PairTileSeparated(a, b, pos, size, lane, row, colA, colB, baseA, baseB)) {
             return tile;
         }
         const uint32_t extra = direct ? 0U : asc_ballot(a != b);
         if (pos < size) {
             const int32_t out = cursor + lane + __builtin_popcount(extra & ((1U << lane) - 1));
-            Ccsrgeam2WritePairedSlot(out, a, b, hasA, hasB, row.pA + pos, row.pB + pos,
+            Ccsrgeam2WritePairedSlot(out, a, b, hasA, hasB, row.beginA + pos, row.beginB + pos,
                                      valA, valB, colC, valC, baseC, alpha, beta);
         }
         const uint32_t active = size - tile < kCsrgeam2WarpSize ? size - tile : kCsrgeam2WarpSize;
@@ -290,11 +292,11 @@ __simt_callee__ __aicore__ inline Csrgeam2RowIter Csrgeam2Partition(
     Csrgeam2RowIter row, __gm__ const int32_t *colA, __gm__ const int32_t *colB,
     int32_t baseA, int32_t baseB, uint32_t lane, bool identical)
 {
-    const bool majorA = row.qA - row.pA >= row.qB - row.pB;
-    const int32_t major = majorA ? row.pA : row.pB;
-    const int32_t size = (majorA ? row.qA : row.qB) - major;
-    const int32_t minor = majorA ? row.pB : row.pA;
-    const int32_t minorEnd = majorA ? row.qB : row.qA;
+    const bool majorA = row.endA - row.beginA >= row.endB - row.beginB;
+    const int32_t major = majorA ? row.beginA : row.beginB;
+    const int32_t size = (majorA ? row.endA : row.endB) - major;
+    const int32_t minor = majorA ? row.beginB : row.beginA;
+    const int32_t minorEnd = majorA ? row.endB : row.endA;
     const auto *majorCol = majorA ? colA : colB;
     const auto *minorCol = majorA ? colB : colA;
     const int32_t majorBase = majorA ? baseA : baseB;
@@ -313,7 +315,7 @@ __simt_callee__ __aicore__ inline Csrgeam2RowIter Csrgeam2Partition(
     if (lane + 1 == kCsrgeam2WarpSize) {
         next = minorEnd;
     }
-    return {row.r, majorA ? major + begin : split, majorA ? major + end : next,
+    return {row.row, majorA ? major + begin : split, majorA ? major + end : next,
             majorA ? split : major + begin, majorA ? next : major + end};
 }
 
@@ -435,7 +437,7 @@ __aicore__ inline void Ccsrgeam2ReadScalars(
     }
 }
 
-__aicore__ inline Ccsrgeam2Coefficient Ccsrgeam2ReadSingleScalar(const Ccsrgeam2SingleTiling &t)
+__aicore__ inline Ccsrgeam2Coefficient Ccsrgeam2ReadSingleScalar(const Ccsrgeam2SingleTilingData &t)
 {
     if (!t.scalarPtr) {
         return t.scalar;

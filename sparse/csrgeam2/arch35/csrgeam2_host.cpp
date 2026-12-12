@@ -100,7 +100,7 @@ static bool Aliased(std::initializer_list<Csrgeam2Region> writes, std::initializ
 
 // The minimum output prefix has already been checked against all read operands,
 // workspace and the other output. Larger prefixes extend both outputs monotonically.
-static uint32_t DisjointOutputLimit(uint32_t minimum, uint32_t upper, void *valC, void *colC,
+static uint32_t DisjointOutputLimit(uint32_t minimum, uint32_t upper, const void *valC, const void *colC,
     Csrgeam2Region workspace, std::initializer_list<Csrgeam2Region> inputs)
 {
     static_assert(sizeof(size_t) >= sizeof(uint64_t), "CSR output sizes require 64-bit size_t");
@@ -334,7 +334,7 @@ static uint32_t CheckedSingleBlocks(aclrtStream stream, int m, uint32_t nnz)
 
 struct SingleLaunchArgs {
     const aclsparseContext *context;
-    Ccsrgeam2SingleTiling tiling;
+    Ccsrgeam2SingleTilingData tiling;
     const int *rows;
     const int *emptyRows;
     const int *cols;
@@ -415,7 +415,7 @@ static bool TryLaunchSingleW32(const SingleLaunchArgs &s, uint32_t span, aclspar
     return true;
 }
 
-static aclsparseStatus_t LaunchCheckedSingle(const aclsparseContext *context, Ccsrgeam2SingleTiling t,
+static aclsparseStatus_t LaunchCheckedSingle(const aclsparseContext *context, Ccsrgeam2SingleTilingData t,
     const aclsparseComplex64 *scalar, const int *rows, const int *emptyRows, const int *cols,
     const aclsparseComplex64 *values, int *outRows, int *outCols, aclsparseComplex64 *outValues,
     void *workspace, uint32_t blocks)
@@ -948,13 +948,14 @@ static aclsparseStatus_t LaunchNnzKernel(
 // ===========================================================================
 // Scsrgeam2 / Ccsrgeam2 - 公共参数校验与 FP32 Kernel launch
 // ===========================================================================
+template<typename Scalar>
 static aclsparseStatus_t ValidateCsrgeam2Compute(
     const char *opName, bool allowEmptyOutput,
-    int m, int n, const void *alpha, const void *beta,
-    const aclsparseMatDescr_t descrA, int nnzA, const void *csrSortedValA, const int *csrSortedRowPtrA,
-    const int *csrSortedColIndA, const aclsparseMatDescr_t descrB, int nnzB, const void *csrSortedValB,
+    int m, int n, const Scalar *alpha, const Scalar *beta,
+    const aclsparseMatDescr_t descrA, int nnzA, const Scalar *csrSortedValA, const int *csrSortedRowPtrA,
+    const int *csrSortedColIndA, const aclsparseMatDescr_t descrB, int nnzB, const Scalar *csrSortedValB,
     const int *csrSortedRowPtrB, const int *csrSortedColIndB, const aclsparseMatDescr_t descrC,
-    void *csrSortedValC, int *csrSortedRowPtrC, int *csrSortedColIndC, void *pBuffer)
+    Scalar *csrSortedValC, int *csrSortedRowPtrC, int *csrSortedColIndC, void *pBuffer)
 {
     aclsparseStatus_t st = ValidateCommonCsrgeam2Args(
         opName, m, n,
@@ -1105,12 +1106,12 @@ static aclsparseStatus_t QueryCsrgeam2Workspace(
 // ===========================================================================
 
 enum class Ccsrgeam2CheckedPath {
-    None,
-    Small,
-    Sub8,
+    NONE,
+    SMALL,
+    SUB8,
     W8,
-    General,
-    Tiles
+    GENERAL,
+    TILES
 };
 
 struct Ccsrgeam2Args {
@@ -1200,18 +1201,18 @@ static Ccsrgeam2CheckedPath SelectCheckedPath(const Ccsrgeam2Args &a, uint32_t &
         blocks = 0;
     }
     if (a.m == 0 || a.n == 0 || (a.nnzA == 0 && a.nnzB == 0)) {
-        return blocks ? Ccsrgeam2CheckedPath::Tiles : Ccsrgeam2CheckedPath::None;
+        return blocks ? Ccsrgeam2CheckedPath::TILES : Ccsrgeam2CheckedPath::NONE;
     }
     if (CanCheckedSmall(a.context->stream, a.m, a.n, a.nnzA, a.nnzB)) {
         blocks = 1;
-        return Ccsrgeam2CheckedPath::Small;
+        return Ccsrgeam2CheckedPath::SMALL;
     }
     if (blocks) {
-        return Ccsrgeam2CheckedPath::Tiles;
+        return Ccsrgeam2CheckedPath::TILES;
     }
     blocks = CheckedSub8Blocks(a.context->stream, a.m, a.n, a.nnzA, a.nnzB, a.valA, a.valB, a.valC, itemsPerBlock);
     if (blocks) {
-        return Ccsrgeam2CheckedPath::Sub8;
+        return Ccsrgeam2CheckedPath::SUB8;
     }
     blocks = CheckedW8Blocks(a.context->stream, a.m, a.n, a.nnzA, a.nnzB, a.colA, a.colB, a.valA, a.valB,
                              a.colC, a.valC, itemsPerBlock);
@@ -1220,7 +1221,7 @@ static Ccsrgeam2CheckedPath SelectCheckedPath(const Ccsrgeam2Args &a, uint32_t &
     }
     blocks = CheckedGeneralBlocks(a.context->stream, a.m, a.n, a.nnzA, a.nnzB, a.colA, a.colB, a.valA, a.valB,
                                   a.colC, a.valC, itemsPerBlock);
-    return blocks ? Ccsrgeam2CheckedPath::General : Ccsrgeam2CheckedPath::None;
+    return blocks ? Ccsrgeam2CheckedPath::GENERAL : Ccsrgeam2CheckedPath::NONE;
 }
 
 static aclsparseStatus_t FallbackValidateAndSplit(const Ccsrgeam2Args &a, const Ccsrgeam2CheckedTiles &check,
@@ -1381,12 +1382,17 @@ static aclsparseStatus_t TryCheckedMixedMedPath(const Ccsrgeam2Args &a, const Cc
 
 static bool SupportsCheckedW32Fast(const Ccsrgeam2Args &a, uint32_t itemsPerBlock)
 {
+    // Preserve the tuned split-W32 and mixed-medium UB thresholds independently.
+    constexpr uint32_t splitW32MaxItems = 80;
+    constexpr uint32_t mixedMediumMaxItems = 340;
+    constexpr uint64_t splitW32MinUbBytes = 96 * 1024;
     const uintptr_t align16 = reinterpret_cast<uintptr_t>(a.colA) | reinterpret_cast<uintptr_t>(a.colB) |
                               reinterpret_cast<uintptr_t>(a.valC);
     const uintptr_t align8 = reinterpret_cast<uintptr_t>(a.valA) | reinterpret_cast<uintptr_t>(a.valB) |
                              reinterpret_cast<uintptr_t>(a.colC);
-    const bool ubOk = (itemsPerBlock <= 80 && GetUbSize() >= 96 * 1024) ||
-                      (itemsPerBlock > 80 && itemsPerBlock <= 340 && GetUbSize() >= kCcsrgeam2GeneralMinUbBytes);
+    const bool ubOk = (itemsPerBlock <= splitW32MaxItems && GetUbSize() >= splitW32MinUbBytes) ||
+                      (itemsPerBlock > splitW32MaxItems && itemsPerBlock <= mixedMediumMaxItems &&
+                       GetUbSize() >= kCcsrgeam2GeneralMinUbBytes);
     return a.n < INT32_MAX && !(align16 & 15u) && !(align8 & 7u) && a.nnzA == a.nnzB &&
            a.nnzA == int64_t(a.m) * kCsrgeam2WarpSize && a.m <= INT32_MAX / (2 * kCsrgeam2WarpSize) && ubOk;
 }
@@ -1431,10 +1437,10 @@ static aclsparseStatus_t RunCheckedTilesOrStagedPath(const Ccsrgeam2Args &a, Ccs
     const Ccsrgeam2CheckedTiles &check, Ccsrgeam2TilingData &tiling, uint32_t &blocks, bool &provenPairs, bool &done)
 {
     bool needsNumeric = false;
-    if (path == Ccsrgeam2CheckedPath::Small) {
+    if (path == Ccsrgeam2CheckedPath::SMALL) {
         ccsrgeam2_checked_small_kernel_do(ToGm(a.rowA), ToGm(a.colA), ToGm(a.valA), ToGm(a.rowB), ToGm(a.colB),
             ToGm(a.valB), ToGm(a.rowC), ToGm(a.colC), ToGm(a.valC), tiling, check, a.context->stream);
-    } else if (path == Ccsrgeam2CheckedPath::General) {
+    } else if (path == Ccsrgeam2CheckedPath::GENERAL) {
         ccsrgeam2_checked_staged_general_kernel_do(ToGm(a.rowA), ToGm(a.colA), ToGm(a.valA), ToGm(a.rowB),
             ToGm(a.colB), ToGm(a.valB), ToGm(a.rowC), ToGm(a.colC), ToGm(a.valC), tiling, check, blocks,
             a.context->stream);
@@ -1543,7 +1549,7 @@ static aclsparseStatus_t ExecuteCcsrgeam2(const Ccsrgeam2Args &a, size_t rowByte
     if (checkedBlocks) {
         bool done = false;
         aclsparseStatus_t st = ACL_SPARSE_STATUS_SUCCESS;
-        if (path == Ccsrgeam2CheckedPath::Sub8) {
+        if (path == Ccsrgeam2CheckedPath::SUB8) {
             st = RunCheckedSub8Path(a, check, tiling, blocks, provenPairs, provenSub8, done);
         } else if (path == Ccsrgeam2CheckedPath::W8) {
             st = RunCheckedW8Path(a, check, tiling, blocks, provenPairs, done);
@@ -1692,7 +1698,7 @@ aclsparseStatus_t aclsparseCcsrgeam2(
     const uint32_t singleBlocks = singleOperand ? CheckedSingleBlocks(args.context->stream, m, uint32_t(minOut)) : 0;
     if (singleBlocks) {
         const bool useA = nnzB == 0;
-        const Ccsrgeam2SingleTiling t{m, n, static_cast<int32_t>(minOut),
+        const Ccsrgeam2SingleTilingData t{m, n, static_cast<int32_t>(minOut),
             Csrgeam2GetBase(useA ? descrA : descrB), Csrgeam2GetBase(useA ? descrB : descrA),
             Csrgeam2GetBase(descrC), {}, 0};
         return LaunchCheckedSingle(args.context, t, useA ? alpha : beta,

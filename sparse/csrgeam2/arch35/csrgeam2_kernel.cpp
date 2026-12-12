@@ -257,28 +257,28 @@ Csrgeam2ComputeSimtCompute(
     const int32_t rangeLen = rowEnd - rowStart;
     for (int32_t row = static_cast<int32_t>(threadIdx.x); row < rangeLen; row += threadsPerCore) {
         Csrgeam2RowIter it = Csrgeam2LoadRow(rowPtrA, rowPtrB, rowStart, row, baseA, baseB);
-        int32_t pC = rowPtrC[it.r] - baseC;
-        while (it.pA < it.qA && it.pB < it.qB) {
-            int32_t colA0 = colIndA[it.pA] - baseA;
-            int32_t colB0 = colIndB[it.pB] - baseB;
+        int32_t pC = rowPtrC[it.row] - baseC;
+        while (it.beginA < it.endA && it.beginB < it.endB) {
+            int32_t colA0 = colIndA[it.beginA] - baseA;
+            int32_t colB0 = colIndB[it.beginB] - baseB;
             if (colA0 < colB0) {
                 colIndC[pC] = colA0 + baseC;
-                valC[pC++] = alpha * valA[it.pA++];
+                valC[pC++] = alpha * valA[it.beginA++];
             } else if (colA0 > colB0) {
                 colIndC[pC] = colB0 + baseC;
-                valC[pC++] = beta * valB[it.pB++];
+                valC[pC++] = beta * valB[it.beginB++];
             } else {
                 colIndC[pC] = colA0 + baseC;
-                valC[pC++] = alpha * valA[it.pA++] + beta * valB[it.pB++];
+                valC[pC++] = alpha * valA[it.beginA++] + beta * valB[it.beginB++];
             }
         }
-        while (it.pA < it.qA) {
-            colIndC[pC] = (colIndA[it.pA] - baseA) + baseC;
-            valC[pC++] = alpha * valA[it.pA++];
+        while (it.beginA < it.endA) {
+            colIndC[pC] = (colIndA[it.beginA] - baseA) + baseC;
+            valC[pC++] = alpha * valA[it.beginA++];
         }
-        while (it.pB < it.qB) {
-            colIndC[pC] = (colIndB[it.pB] - baseB) + baseC;
-            valC[pC++] = beta * valB[it.pB++];
+        while (it.beginB < it.endB) {
+            colIndC[pC] = (colIndB[it.beginB] - baseB) + baseC;
+            valC[pC++] = beta * valB[it.beginB++];
         }
     }
 }
