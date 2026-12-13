@@ -19,6 +19,7 @@ $$
 主要特性：
 - **纯数据搬运**：kernel 仅执行 `B[idx] = A.val[p]` 的 scatter 写操作，无任何算术运算、无类型转换，输入输出同 dtype，故**零精度损失**（bit-exact）
 - **三格式支持**：CSR、CSC、COO 三种稀疏格式，通过描述符 `format` 字段自动分流
+- **arch35 CSR 元素步长**：通过 `aclsparseCsrSetStrides` 分别设置行偏移、列索引和值数组的正步长，默认均为 1。逻辑元素 i 对应各自数组的物理元素 i × 步长，填充元素不参与转换。
 - **Reg 优先（asc-devkit）**：arch35 使用 `AscendC::Reg::Scatter` / `Duplicate` 在 UB 条带内离散写回再 `DataCopyPad`；禁止与 SIMT 混编
 - **多核并行**：按输出布局主轴（ROW→行 / COL→列）切分 AI Core；次轴按 `tileLen` 切 UB 条带
 - **全 dtype 输出同型**：直接以原始 dtype 读写，不做 float 中转；含 COMPLEX64（按 uint64 bit-copy）

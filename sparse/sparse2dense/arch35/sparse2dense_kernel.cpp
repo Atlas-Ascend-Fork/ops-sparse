@@ -41,14 +41,14 @@ __simt_callee__ __aicore__ inline uint64_t DenseOff(
 
 /** Largest seg in [0, nSeg) with ptr[seg]-base <= p (nnz index). */
 __simt_callee__ __aicore__ inline int32_t FindSegByNnz(
-    __gm__ const int32_t *ptr, int32_t nSeg, int32_t base, int32_t p)
+    __gm__ const int32_t *ptr, int32_t nSeg, int32_t base, int32_t p, uint64_t ptrStride)
 {
     int32_t lo = 0;
     int32_t hi = nSeg - 1;
     while (lo < hi) {
         // Avoid int32 overflow of (lo + hi + 1) when nSeg is large (e.g. m~1.5e9).
         const int32_t mid = lo + ((hi - lo + 1) >> 1);
-        if (ptr[mid] - base <= p) {
+        if (ptr[static_cast<uint64_t>(mid) * ptrStride] - base <= p) {
             lo = mid;
         } else {
             hi = mid - 1;
@@ -91,7 +91,7 @@ Sparse2DenseCsrSimt(
     __gm__ const int32_t *rowPtr, __gm__ const int32_t *colInd,
     __gm__ const ValT *values, __gm__ ValT *dense,
     int32_t rows, uint64_t nnz, int32_t ld, int32_t indexBase, int32_t isColMajor,
-    uint32_t numBlocks)
+    uint32_t numBlocks, uint64_t rowStride, uint64_t colStride, uint64_t valueStride)
 {
     const uint64_t tid =
         static_cast<uint64_t>(blockIdx.x) * static_cast<uint64_t>(blockDim.x) +
@@ -100,9 +100,9 @@ Sparse2DenseCsrSimt(
         static_cast<uint64_t>(numBlocks) * static_cast<uint64_t>(blockDim.x);
     const int32_t base = indexBase;
     for (uint64_t p = tid; p < nnz; p += stride) {
-        const int32_t row = FindSegByNnz(rowPtr, rows, base, static_cast<int32_t>(p));
-        const int32_t c = colInd[p] - base;
-        dense[DenseOff(row, c, ld, isColMajor)] = values[p];
+        const int32_t row = FindSegByNnz(rowPtr, rows, base, static_cast<int32_t>(p), rowStride);
+        const int32_t c = colInd[p * colStride] - base;
+        dense[DenseOff(row, c, ld, isColMajor)] = values[p * valueStride];
     }
 }
 
@@ -121,7 +121,7 @@ Sparse2DenseCscSimt(
         static_cast<uint64_t>(numBlocks) * static_cast<uint64_t>(blockDim.x);
     const int32_t base = indexBase;
     for (uint64_t p = tid; p < nnz; p += stride) {
-        const int32_t col = FindSegByNnz(colPtr, cols, base, static_cast<int32_t>(p));
+        const int32_t col = FindSegByNnz(colPtr, cols, base, static_cast<int32_t>(p), 1);
         const int32_t r = rowInd[p] - base;
         dense[DenseOff(r, col, ld, isColMajor)] = values[p];
     }
@@ -174,7 +174,7 @@ __aicore__ inline void DispatchByFormat(
             dim3{kSparse2DenseMaxThreadsPerBlock},
             offsets, indices, values, dense,
             tiling.m, tiling.nnz, tiling.ld, tiling.indexBase, tiling.isColMajor,
-            tiling.numBlocks);
+            tiling.numBlocks, tiling.rowStride, tiling.colStride, tiling.valueStride);
     }
 }
 

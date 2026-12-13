@@ -304,6 +304,35 @@ TEST_P(Sparse2DenseL2Test, NegativeCase) {
 
 using Sparse2DenseUnboundPointerTest = Sparse2DenseAclEnvironment<testing::Test>;
 
+TEST_F(Sparse2DenseUnboundPointerTest, ReadsIndependentCsrStrides) {
+    for (int32_t base : {0, 1}) {
+        SCOPED_TRACE(base);
+        const int32_t offsets[] = {base, base, base + 1, base + 1, base + 1, base + 1, base + 3};
+        const int32_t columns[] = {base + 2, base, base + 1, base, base, base, base + 1};
+        const float values[] = {4, -1, -1, -1, 5, -1, -1, -1, 6};
+        auto rows = DeviceBuffer::copyFrom(offsets, sizeof(offsets));
+        auto cols = DeviceBuffer::copyFrom(columns, sizeof(columns));
+        auto vals = DeviceBuffer::copyFrom(values, sizeof(values));
+        auto sparse = SpMatManager::createCsr(3, 3, 3, rows.get(), cols.get(), vals.get(),
+            ACL_SPARSE_INDEX_32I, ACL_SPARSE_INDEX_32I,
+            base == 0 ? ACL_SPARSE_INDEX_BASE_ZERO : ACL_SPARSE_INDEX_BASE_ONE, ACL_FLOAT);
+        ASSERT_EQ(aclsparseCsrSetStrides(sparse.get(), 2, 3, 4), ACL_SPARSE_STATUS_SUCCESS);
+        std::array<float, 9> actual{};
+        auto output = DeviceBuffer::alloc(sizeof(actual));
+        auto dense = DnMatManager::create(3, 3, 3, output.get(), ACL_FLOAT, ACL_SPARSE_ORDER_ROW);
+        size_t workspace = 0;
+        ASSERT_EQ(aclsparseSparseToDense_bufferSize(handle_->get(), sparse.get(), dense.get(),
+            ACL_SPARSE_SPARSETODENSE_ALG_DEFAULT, &workspace), ACL_SPARSE_STATUS_SUCCESS);
+        ASSERT_EQ(workspace, 0U);
+        ASSERT_EQ(aclsparseSparseToDense(handle_->get(), sparse.get(), dense.get(),
+            ACL_SPARSE_SPARSETODENSE_ALG_DEFAULT, nullptr), ACL_SPARSE_STATUS_SUCCESS);
+        ASSERT_EQ(aclrtSynchronizeStream(env_->stream()), ACL_SUCCESS);
+        output.copyToHost(actual.data(), sizeof(actual));
+        const std::array<float, 9> expected{0, 0, 4, 0, 0, 0, 5, 6, 0};
+        EXPECT_EQ(actual, expected);
+    }
+}
+
 TEST_F(Sparse2DenseUnboundPointerTest, RejectsUnboundPointersInBothStages) {
     auto dDense = DeviceBuffer::alloc(4 * sizeof(float));
     const std::array<const char *, 3> formats = {"CSR", "CSC", "COO"};

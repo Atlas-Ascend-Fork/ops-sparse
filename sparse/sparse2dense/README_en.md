@@ -19,6 +19,7 @@ where:
 Main features:
 - **Pure data movement**: the kernel only performs the scatter write operation `B[idx] = A.val[p]`, with no arithmetic operations and no type conversion, and the input and output have the same dtype, so **there is zero precision loss** (bit-exact)
 - **Three-format support**: three sparse formats, CSR, CSC, and COO, automatically routed by the `format` field of the descriptor
+- **CSR element strides on arch35**: Use `aclsparseCsrSetStrides` to set independent positive strides for row offsets, column indices and values. Each defaults to 1. Logical element i is read at element offset i × stride within its array. Padding is ignored.
 - **Reg first (asc-devkit)**: arch35 uses `AscendC::Reg::Scatter` / `Duplicate` to write back discretely within UB strips and then `DataCopyPad`; mixing with SIMT is forbidden
 - **Multi-core parallelism**: AI Cores are split by the primary axis of the output layout (ROW→rows / COL→columns), and the secondary axis splits UB strips by `tileLen`
 - **Output of the same type for all dtypes**: data is read and written directly in the original dtype without float intermediate conversion, including COMPLEX64 (bit-copy by uint64)

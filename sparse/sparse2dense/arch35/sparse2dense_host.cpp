@@ -44,6 +44,12 @@ namespace {
 // 公共参数校验
 // ===========================================================================
 
+static bool FitsElementSpan(uint64_t count, int64_t stride, size_t bytes)
+{
+    return stride > 0 && bytes != 0 && (count <= 1 ||
+        static_cast<uint64_t>(stride) <= (SIZE_MAX / bytes - 1) / (count - 1));
+}
+
 static aclsparseStatus_t ValidateSparseDescriptor(const aclsparseSpMatDescr *matInner)
 {
     if (matInner->format != ACL_SPARSE_FORMAT_CSR &&
@@ -75,6 +81,13 @@ static aclsparseStatus_t ValidateSparseDescriptor(const aclsparseSpMatDescr *mat
         matInner->cols > static_cast<uint64_t>(INT32_MAX)) {
         OP_LOGE(kTag, "m or n exceeds INT32_MAX, not supported");
         return ACL_SPARSE_STATUS_NOT_SUPPORTED;
+    }
+    if (matInner->format == ACL_SPARSE_FORMAT_CSR && matInner->nnz != 0 &&
+        (!FitsElementSpan(matInner->rows + 1, matInner->ptrStride, sizeof(int32_t)) ||
+         !FitsElementSpan(matInner->nnz, matInner->idxStride, sizeof(int32_t)) ||
+         !FitsElementSpan(matInner->nnz, matInner->valueStride, AclDataTypeSize(valType)))) {
+        OP_LOGE(kTag, "invalid CSR storage span");
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
     return ACL_SPARSE_STATUS_SUCCESS;
 }
@@ -318,6 +331,11 @@ static aclsparseStatus_t LaunchSparseToDenseKernel(
     tiling.ld = static_cast<int32_t>(dnInner->ld);
     tiling.format = Sparse2DenseFormatFromAcl(matInner->format);
     tiling.nnz = matInner->nnz;
+    if (matInner->format == ACL_SPARSE_FORMAT_CSR) {
+        tiling.rowStride = static_cast<uint64_t>(matInner->ptrStride);
+        tiling.colStride = static_cast<uint64_t>(matInner->idxStride);
+        tiling.valueStride = static_cast<uint64_t>(matInner->valueStride);
+    }
     tiling.denseBytes = static_cast<uint64_t>(dnMatBytes);
     (void)elemSize;
 

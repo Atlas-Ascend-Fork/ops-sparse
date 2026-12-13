@@ -45,6 +45,9 @@ struct Sparse2DenseTilingData {
     int32_t ld;
     int32_t format;
     uint64_t nnz;
+    uint64_t rowStride;
+    uint64_t colStride;
+    uint64_t valueStride;
     uint64_t denseBytes; ///< full dense storage bytes (kernel zeros as uint64 words)
     uint32_t numBlocks;
 };
