@@ -112,41 +112,70 @@ __simt_callee__ inline void CopyGroupOut(const UbArena &ub, __gm__ Complex *x, i
     }
 }
 
-// algo=0: Thomas, reciprocal formulation, entirely in UB.
-__simt_callee__ inline void SolveThomasUb(const UbArena &ub, int32_t t)
+template <bool Mixed>
+__simt_callee__ inline void ThomasBackUb(const UbArena &ub, int32_t t, int32_t split, Complex bp, Complex q)
 {
     const int32_t m = ub.m;
-    Complex q = Reciprocal(UbLoad(ub, kUbD, 0, t));
-    Complex bp = UbLoad(ub, kUbX, 0, t);
-    Complex duPrev = UbLoad(ub, kUbDu, 0, t);
-    UbStore(ub, kUbQ, 0, t, q);
-    for (int32_t row = 1; row < m; ++row) {
-        const Complex w = Mul(UbLoad(ub, kUbDl, row, t), q);
-        const Complex dn = Sub(UbLoad(ub, kUbD, row, t), Mul(w, duPrev));
-        bp = Sub(UbLoad(ub, kUbX, row, t), Mul(w, bp));
-        q = Reciprocal(dn);
-        duPrev = UbLoad(ub, kUbDu, row, t);
-        UbStore(ub, kUbQ, row, t, q);
-        UbStore(ub, kUbX, row, t, bp);
-    }
-    Complex xn = Mul(bp, q);
+    Complex xn = ApplyPivot(bp, q);
     UbStore(ub, kUbX, m - 1, t, xn);
     for (int32_t row = m - 2; row >= 0; --row) {
-        xn = Mul(Sub(UbLoad(ub, kUbX, row, t), Mul(UbLoad(ub, kUbDu, row, t), xn)), UbLoad(ub, kUbQ, row, t));
+        xn = BackDivide<Mixed>(row, split, Sub(UbLoad(ub, kUbX, row, t), Mul(UbLoad(ub, kUbDu, row, t), xn)),
+            UbLoad(ub, kUbQ, row, t));
         UbStore(ub, kUbX, row, t, xn);
     }
 }
 
-// LU (algo=1) and QR (algo=2) share this back substitution: x = (b' - U1 x1 - U2 x2) * q.
-__simt_callee__ inline void BackSubstituteUb(const UbArena &ub, int32_t t)
+// algo=0: Thomas, pivot formulation, entirely in UB.
+__simt_callee__ inline void SolveThomasUb(const UbArena &ub, int32_t t)
+{
+    const int32_t m = ub.m;
+    Complex q = UbLoad(ub, kUbD, 0, t);
+    Complex bp = UbLoad(ub, kUbX, 0, t);
+    Complex duPrev = UbLoad(ub, kUbDu, 0, t);
+    int32_t row = 1;
+    for (; row < m; ++row) {
+        Complex reciprocal;
+        if (!TryReciprocal(q, reciprocal)) {
+            break;
+        }
+        const Complex w = Mul(UbLoad(ub, kUbDl, row, t), reciprocal);
+        UbStore(ub, kUbQ, row - 1, t, reciprocal);
+        const Complex dn = Sub(UbLoad(ub, kUbD, row, t), Mul(w, duPrev));
+        bp = Sub(UbLoad(ub, kUbX, row, t), Mul(w, bp));
+        q = dn;
+        duPrev = UbLoad(ub, kUbDu, row, t);
+        UbStore(ub, kUbX, row, t, bp);
+    }
+    // Keep raw pivots only in the suffix beginning at the first exceptional row.
+    const int32_t split = row - 1;
+    for (; row < m; ++row) {
+        const Complex w = ApplyPivot(UbLoad(ub, kUbDl, row, t), q);
+        UbStore(ub, kUbQ, row - 1, t, q);
+        const Complex dn = Sub(UbLoad(ub, kUbD, row, t), Mul(w, duPrev));
+        bp = Sub(UbLoad(ub, kUbX, row, t), Mul(w, bp));
+        q = dn;
+        duPrev = UbLoad(ub, kUbDu, row, t);
+        UbStore(ub, kUbX, row, t, bp);
+    }
+    if (split == m - 1) {
+        ThomasBackUb<false>(ub, t, split, bp, q);
+    } else {
+        ThomasBackUb<true>(ub, t, split, bp, q);
+    }
+}
+
+// LU and QR back substitution: x = (b' - U1 x1 - U2 x2) / D. Cache 1/D before split, D otherwise.
+template <bool Mixed>
+__simt_callee__ inline void BackSubstituteUb(const UbArena &ub, int32_t t, int32_t split)
 {
     const int32_t last = ub.m - 1;
     Complex x2{0.0f, 0.0f};
-    Complex x1 = Mul(UbLoad(ub, kUbX, last, t), UbLoad(ub, kUbQ, last, t));
+    Complex x1 = ApplyPivot(UbLoad(ub, kUbX, last, t), UbLoad(ub, kUbQ, last, t));
     UbStore(ub, kUbX, last, t, x1);
     for (int32_t row = last - 1; row >= 0; --row) {
-        const Complex xn = Mul(Sub(UbLoad(ub, kUbX, row, t), Add(Mul(UbLoad(ub, kUbU1, row, t), x1),
-            Mul(UbLoad(ub, kUbU2, row, t), x2))), UbLoad(ub, kUbQ, row, t));
+        const Complex upper = Add(Mul(UbLoad(ub, kUbU1, row, t), x1), Mul(UbLoad(ub, kUbU2, row, t), x2));
+        const Complex rhs = Sub(UbLoad(ub, kUbX, row, t), upper);
+        const Complex xn = BackDivide<Mixed>(row, split, rhs, UbLoad(ub, kUbQ, row, t));
         x2 = x1;
         x1 = xn;
         UbStore(ub, kUbX, row, t, xn);
@@ -154,28 +183,49 @@ __simt_callee__ inline void BackSubstituteUb(const UbArena &ub, int32_t t)
 }
 
 // algo=1: one elimination step; both pivot outcomes reduce to one formula (no divergent branch).
-__simt_callee__ inline void LuStepUb(const UbArena &ub, int32_t t, int32_t row, Complex &a, Complex &u, Complex &u2,
-                                     Complex &bb)
+template <bool Fast>
+__simt_callee__ inline bool LuStepUb(const UbArena &ub, int32_t t, int32_t row, Complex &a, Complex &u, Complex &u2,
+                                     Complex &bb, int32_t &split)
 {
     const Complex low = UbLoad(ub, kUbDl, row + 1, t);
     const Complex nextDiag = UbLoad(ub, kUbD, row + 1, t);
     const Complex nextUp = UbLoad(ub, kUbDu, row + 1, t);
     const Complex nextRhs = UbLoad(ub, kUbX, row + 1, t);
-    const bool swap = Modulus(low) > Modulus(a);
-    const Complex pa = swap ? low : a;
+    float square;
+    bool swap;
+    if constexpr (Fast) {
+        const float dl = fmaf(low.real, low.real, low.imag * low.imag);
+        const float da = fmaf(a.real, a.real, a.imag * a.imag);
+        const float sum = da + dl;
+        if (!(sum >= 0x1p-110f && sum <= 0x1p+120f)) {
+            return false;
+        }
+        swap = __sqrtf(dl) > __sqrtf(da);
+        square = swap ? dl : da;
+    } else {
+        swap = SwapPivot(low, a, square);
+    }
+    Complex q = swap ? low : a;
     const Complex pu = swap ? nextDiag : u;
     const Complex pu2 = swap ? nextUp : u2;
     const Complex pb = swap ? nextRhs : bb;
-    const Complex q = Reciprocal(pa);
-    const Complex mult = Mul(swap ? a : low, q);
-    a = Sub(swap ? u : nextDiag, Mul(mult, pu));
-    u = Sub(swap ? u2 : nextUp, Mul(mult, pu2));
+    Row other{swap ? a : low, swap ? u : nextDiag, swap ? u2 : nextUp, swap ? bb : nextRhs};
+    Complex mult;
+    if constexpr (Fast) {
+        q = Scale(1.0f / square, Conj(q));
+        mult = Mul(other.dl, q);
+    } else {
+        mult = LuFactor(other, q, square, row, split);
+    }
+    a = Sub(other.d, Mul(mult, pu));
+    u = Sub(other.du, Mul(mult, pu2));
     u2 = Complex{0.0f, 0.0f};
-    bb = Sub(swap ? bb : nextRhs, Mul(mult, pb));
+    bb = Sub(other.x, Mul(mult, pb));
     UbStore(ub, kUbQ, row, t, q);
     UbStore(ub, kUbU1, row, t, pu);
     UbStore(ub, kUbU2, row, t, pu2);
     UbStore(ub, kUbX, row, t, pb);
+    return true;
 }
 
 __simt_callee__ inline void SolveLuUb(const UbArena &ub, int32_t t)
@@ -185,36 +235,40 @@ __simt_callee__ inline void SolveLuUb(const UbArena &ub, int32_t t)
     Complex u = UbLoad(ub, kUbDu, 0, t);
     Complex u2{0.0f, 0.0f};
     Complex bb = UbLoad(ub, kUbX, 0, t);
-    for (int32_t row = 0; row + 1 < ub.m; ++row) {
-        LuStepUb(ub, t, row, a, u, u2, bb);
+    int32_t split = last;
+    int32_t row = 0;
+    for (; row < last; ++row) {
+        if (!LuStepUb<true>(ub, t, row, a, u, u2, bb, split)) {
+            break;
+        }
     }
-    UbStore(ub, kUbQ, last, t, Reciprocal(a));
+    for (; row < last; ++row) {
+        LuStepUb<false>(ub, t, row, a, u, u2, bb, split);
+    }
+    UbStore(ub, kUbQ, last, t, a);
     UbStore(ub, kUbU1, last, t, u);
     UbStore(ub, kUbU2, last, t, u2);
     UbStore(ub, kUbX, last, t, bb);
-    BackSubstituteUb(ub, t);
+    if (split == last) {
+        BackSubstituteUb<false>(ub, t, split);
+    } else {
+        BackSubstituteUb<true>(ub, t, split);
+    }
 }
 
 // algo=2: one complex Givens rotation. A zero (diagonal, sub-diagonal) pair is an identity rotation.
 __simt_callee__ inline void QrStepUb(const UbArena &ub, int32_t t, int32_t row, Complex &a, Complex &r1, Complex &r2,
                                      Complex &bb)
 {
-    const Complex low = UbLoad(ub, kUbDl, row + 1, t);
-    const Complex nextDiag = UbLoad(ub, kUbD, row + 1, t);
-    const Complex nextUp = UbLoad(ub, kUbDu, row + 1, t);
-    const Complex nextRhs = UbLoad(ub, kUbX, row + 1, t);
-    const float na = Modulus(a);
-    const float norm = Modulus(Complex{na, Modulus(low)});
-    const bool nonzero = norm > 0.0f;
-    const float inverse = nonzero ? 1.0f / norm : 0.0f;
-    const float cosine = nonzero ? na * inverse : 1.0f;
-    Complex alpha{1.0f, 0.0f};
-    if (na > 0.0f) {
-        alpha = Scale(1.0f / na, a);
-    }
-    const Complex sine = Scale(inverse, Mul(alpha, Conj(low)));
+    Complex low = UbLoad(ub, kUbDl, row + 1, t);
+    Complex nextDiag = UbLoad(ub, kUbD, row + 1, t);
+    Complex nextUp = UbLoad(ub, kUbDu, row + 1, t);
+    Complex nextRhs = UbLoad(ub, kUbX, row + 1, t);
+    const Givens rotation = MakeGivens(a, low, nextDiag, nextUp, nextRhs, r1, r2, bb);
+    const float cosine = rotation.cosine;
+    const Complex sine = rotation.sine;
     const Complex conjSine = Conj(sine);
-    UbStore(ub, kUbQ, row, t, Reciprocal(Scale(norm, alpha)));
+    UbStore(ub, kUbQ, row, t, rotation.pivot);
     UbStore(ub, kUbU1, row, t, Add(Scale(cosine, r1), Mul(sine, nextDiag)));
     UbStore(ub, kUbU2, row, t, Add(Scale(cosine, r2), Mul(sine, nextUp)));
     UbStore(ub, kUbX, row, t, Add(Scale(cosine, bb), Mul(sine, nextRhs)));
@@ -234,11 +288,11 @@ __simt_callee__ inline void SolveQrUb(const UbArena &ub, int32_t t)
     for (int32_t row = 0; row + 1 < ub.m; ++row) {
         QrStepUb(ub, t, row, a, r1, r2, bb);
     }
-    UbStore(ub, kUbQ, last, t, Reciprocal(a));
+    UbStore(ub, kUbQ, last, t, a);
     UbStore(ub, kUbU1, last, t, r1);
     UbStore(ub, kUbU2, last, t, r2);
     UbStore(ub, kUbX, last, t, bb);
-    BackSubstituteUb(ub, t);
+    BackSubstituteUb<true>(ub, t, 0);
 }
 
 __simt_callee__ inline void SolveUb(const UbArena &ub, int32_t t, int32_t algo)

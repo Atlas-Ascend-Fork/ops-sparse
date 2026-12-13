@@ -49,18 +49,30 @@ __simt_callee__ inline BackRow LoadBackRow(const System &sys, int64_t index, int
     BackRow back;
     back.b = LoadComplex(sys.x, index);
     back.du = LoadComplex(sys.du, index);
-    back.q = LoadComplex(sys.scratch, row);
+    back.q = LoadComplex(sys.scratch, row * sys.scratchStride);
     return back;
 }
 
-// Forward sweep of Thomas (two-row software pipeline): q[i] = 1 / d'[i] goes to scratch, b'[i] to x.
-// On return q = 1 / d'[m-1] and bp = b'[m-1], where the back substitution starts.
-__simt_callee__ inline void ThomasForward(const System &sys, int64_t base, Complex &q, Complex &bp)
+__simt_callee__ inline Complex ThomasTailFactor(Complex low, Complex &pivot, int32_t row, int32_t &split)
 {
-    q = Reciprocal(LoadComplex(sys.d, base));
+    Complex reciprocal;
+    if (row <= split && TryReciprocal(pivot, reciprocal)) {
+        pivot = reciprocal;
+        return Mul(low, pivot);
+    }
+    if (row <= split) {
+        split = row - 1;
+    }
+    return ApplyPivot(low, pivot);
+}
+
+// Store reciprocals before split and raw pivots from split onward. The RHS is updated in place.
+// On return q = d'[m-1] and bp = b'[m-1], where the back substitution starts.
+__simt_callee__ inline void ThomasForward(const System &sys, int64_t base, Complex &q, Complex &bp, int32_t &split)
+{
+    q = LoadComplex(sys.d, base);
     bp = LoadComplex(sys.x, base);
     Complex duPrev = LoadComplex(sys.du, base);
-    StoreComplex(sys.scratch, 0, q);
     if (sys.m > 1) {
         Row cur = LoadRow(sys, base + sys.step);
         Row nxt{{0.0f, 0.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}};
@@ -70,33 +82,43 @@ __simt_callee__ inline void ThomasForward(const System &sys, int64_t base, Compl
         int32_t row = 1;
         for (; row + 2 < sys.m; ++row) {
             Row nn = LoadRow(sys, base + static_cast<int64_t>(row + 2) * sys.step);
-            const Complex w = Mul(cur.dl, q);
+            Complex reciprocal;
+            if (!TryReciprocal(q, reciprocal)) {
+                split = row - 1;
+                break;
+            }
+            const Complex w = Mul(cur.dl, reciprocal);
             const Complex dn = Sub(cur.d, Mul(w, duPrev));
             bp = Sub(cur.x, Mul(w, bp));
-            q = Reciprocal(dn);
+            StoreComplex(sys.scratch, (row - 1) * sys.scratchStride, reciprocal);
+            q = dn;
             duPrev = cur.du;
-            StoreComplex(sys.scratch, row, q);
             StoreComplex(sys.x, base + static_cast<int64_t>(row) * sys.step, bp);
             cur = nxt;
             nxt = nn;
         }
         for (; row < sys.m; ++row) {
-            const Complex w = Mul(cur.dl, q);
+            if (row - 1 > split) {
+                cur = LoadRow(sys, base + static_cast<int64_t>(row) * sys.step);
+            }
+            const Complex w = ThomasTailFactor(cur.dl, q, row, split);
             const Complex dn = Sub(cur.d, Mul(w, duPrev));
             bp = Sub(cur.x, Mul(w, bp));
-            q = Reciprocal(dn);
+            StoreComplex(sys.scratch, (row - 1) * sys.scratchStride, q);
+            q = dn;
             duPrev = cur.du;
-            StoreComplex(sys.scratch, row, q);
             StoreComplex(sys.x, base + static_cast<int64_t>(row) * sys.step, bp);
             cur = nxt;
         }
     }
 }
 
-// Back substitution of Thomas (two-row software pipeline): x[i] = (b'[i] - du[i] * x[i+1]) * q[i].
-__simt_callee__ inline void ThomasBackSubstitute(const System &sys, int64_t base, const Complex &q, const Complex &bp)
+// Back substitution of Thomas (two-row software pipeline): x[i] = (b'[i] - du[i] * x[i+1]) / d'[i].
+template <bool Mixed>
+__simt_callee__ inline void ThomasBackSubstitute(const System &sys, int64_t base, const Complex &q,
+    const Complex &bp, int32_t split)
 {
-    Complex xn = Mul(bp, q);
+    Complex xn = ApplyPivot(bp, q);
     const int64_t last = base + static_cast<int64_t>(sys.m - 1) * sys.step;
     StoreComplex(sys.x, last, xn);
     if (sys.m > 2) {
@@ -105,18 +127,19 @@ __simt_callee__ inline void ThomasBackSubstitute(const System &sys, int64_t base
         int32_t row = sys.m - 2;
         for (; row - 2 >= 0; --row) {
             BackRow nn = LoadBackRow(sys, base + static_cast<int64_t>(row - 2) * sys.step, row - 2);
-            xn = Mul(Sub(cur.b, Mul(cur.du, xn)), cur.q);
+            xn = BackDivide<Mixed>(row, split, Sub(cur.b, Mul(cur.du, xn)), cur.q);
             StoreComplex(sys.x, base + static_cast<int64_t>(row) * sys.step, xn);
             cur = nxt;
             nxt = nn;
         }
         for (; row >= 0; --row) {
-            xn = Mul(Sub(cur.b, Mul(cur.du, xn)), cur.q);
+            xn = BackDivide<Mixed>(row, split, Sub(cur.b, Mul(cur.du, xn)), cur.q);
             StoreComplex(sys.x, base + static_cast<int64_t>(row) * sys.step, xn);
             cur = nxt;
         }
     } else if (sys.m == 2) {
-        xn = Mul(Sub(LoadComplex(sys.x, base), Mul(LoadComplex(sys.du, base), xn)), LoadComplex(sys.scratch, 0));
+        xn = BackDivide<Mixed>(0, split, Sub(LoadComplex(sys.x, base), Mul(LoadComplex(sys.du, base), xn)),
+            LoadComplex(sys.scratch, 0));
         StoreComplex(sys.x, base, xn);
     }
 }
@@ -126,12 +149,17 @@ __simt_callee__ inline void SolveThomas(const System &sys, int64_t batch)
     const int64_t base = batch;
     Complex q;
     Complex bp;
-    ThomasForward(sys, base, q, bp);
-    ThomasBackSubstitute(sys, base, q, bp);
+    int32_t split = sys.m - 1;
+    ThomasForward(sys, base, q, bp, split);
+    if (split == sys.m - 1) {
+        ThomasBackSubstitute<false>(sys, base, q, bp, split);
+    } else {
+        ThomasBackSubstitute<true>(sys, base, q, bp, split);
+    }
 }
 
-// LU (algo=1) and QR (algo=2) share this back substitution (2-row software pipeline):
-//   x[i] = (b'[i] - U1[i] * x[i+1] - U2[i] * x[i+2]) * q[i],  q[i] = 1 / D[i]
+// LU and QR back substitution (2-row software pipeline):
+//   x[i] = (b'[i] - U1[i] * x[i+1] - U2[i] * x[i+2]) / D[i]. Cache 1/D before split, D otherwise.
 // b'[m-1] is already in x; scratch layout per slot: [q][U1][U2], m values each.
 struct BackRow4 {
     Complex b;
@@ -145,22 +173,26 @@ __simt_callee__ inline BackRow4 LoadBackRow4(const System &sys, int64_t index, i
     const int64_t rows = sys.m;
     BackRow4 back;
     back.b = LoadComplex(sys.x, index);
-    back.u1 = LoadComplex(sys.scratch, rows + row);
-    back.u2 = LoadComplex(sys.scratch, 2 * rows + row);
-    back.q = LoadComplex(sys.scratch, row);
+    back.u1 = LoadComplex(sys.scratch, (rows + row) * sys.scratchStride);
+    back.u2 = LoadComplex(sys.scratch, (2 * rows + row) * sys.scratchStride);
+    back.q = LoadComplex(sys.scratch, row * sys.scratchStride);
     return back;
 }
 
-__simt_callee__ inline Complex BackStep(const BackRow4 &cur, const Complex &x1, const Complex &x2)
+template <bool Mixed>
+__simt_callee__ inline Complex BackStep(int32_t row, int32_t split, const BackRow4 &cur, const Complex &x1,
+    const Complex &x2)
 {
-    return Mul(Sub(cur.b, Add(Mul(cur.u1, x1), Mul(cur.u2, x2))), cur.q);
+    return BackDivide<Mixed>(row, split, Sub(cur.b, Add(Mul(cur.u1, x1), Mul(cur.u2, x2))), cur.q);
 }
 
-__simt_callee__ inline void BackSubstitute(const System &sys, int64_t base)
+template <bool Mixed>
+__simt_callee__ inline void BackSubstitute(const System &sys, int64_t base, int32_t split)
 {
     const int64_t last = static_cast<int64_t>(sys.m - 1);
     Complex x2{0.0f, 0.0f};
-    Complex x1 = Mul(LoadComplex(sys.x, base + last * sys.step), LoadComplex(sys.scratch, last));
+    Complex x1 = ApplyPivot(LoadComplex(sys.x, base + last * sys.step), LoadComplex(sys.scratch,
+        last * sys.scratchStride));
     StoreComplex(sys.x, base + last * sys.step, x1);
     if (sys.m > 2) {
         BackRow4 cur = LoadBackRow4(sys, base + (last - 1) * sys.step, sys.m - 2);
@@ -168,7 +200,7 @@ __simt_callee__ inline void BackSubstitute(const System &sys, int64_t base)
         int32_t row = sys.m - 2;
         for (; row - 2 >= 0; --row) {
             BackRow4 nn = LoadBackRow4(sys, base + static_cast<int64_t>(row - 2) * sys.step, row - 2);
-            const Complex xn = BackStep(cur, x1, x2);
+            const Complex xn = BackStep<Mixed>(row, split, cur, x1, x2);
             StoreComplex(sys.x, base + static_cast<int64_t>(row) * sys.step, xn);
             x2 = x1;
             x1 = xn;
@@ -176,14 +208,14 @@ __simt_callee__ inline void BackSubstitute(const System &sys, int64_t base)
             nxt = nn;
         }
         for (; row >= 0; --row) {
-            const Complex xn = BackStep(cur, x1, x2);
+            const Complex xn = BackStep<Mixed>(row, split, cur, x1, x2);
             StoreComplex(sys.x, base + static_cast<int64_t>(row) * sys.step, xn);
             x2 = x1;
             x1 = xn;
             cur = nxt;
         }
     } else if (sys.m == 2) {
-        x1 = BackStep(LoadBackRow4(sys, base, 0), x1, x2);
+        x1 = BackStep<Mixed>(0, split, LoadBackRow4(sys, base, 0), x1, x2);
         StoreComplex(sys.x, base, x1);
     }
 }
@@ -192,33 +224,35 @@ __simt_callee__ inline void BackSubstitute(const System &sys, int64_t base)
 // Rows i and i+1 are swapped when |dl[i+1]| > |a|; both cases reduce to
 //   mult = o0 * (1 / pa);  next row = (o1 - mult * pu, o2 - mult * pu2, 0, ob - mult * pb)
 // which keeps the pivot decision free of divergent branches.
-__simt_callee__ inline void LuStep(const System &sys, int64_t base, int32_t row, const Row &nx, Complex &a, Complex &u, Complex &u2,
-                                   Complex &bb)
+__simt_callee__ inline void LuStep(const System &sys, int64_t base, int32_t row, const Row &nx, Complex &a,
+    Complex &u, Complex &u2,
+                                   Complex &bb, int32_t &split)
 {
     const int64_t rows = sys.m;
-    const bool swap = Modulus(nx.dl) > Modulus(a);
-    const Complex pa = swap ? nx.dl : a;
+    float square;
+    const bool swap = SwapPivot(nx.dl, a, square);
+    Complex q = swap ? nx.dl : a;
     const Complex pu = swap ? nx.d : u;
     const Complex pu2 = swap ? nx.du : u2;
     const Complex pb = swap ? nx.x : bb;
-    const Complex q = Reciprocal(pa);
-    const Complex mult = Mul(swap ? a : nx.dl, q);
-    a = Sub(swap ? u : nx.d, Mul(mult, pu));
-    u = Sub(swap ? u2 : nx.du, Mul(mult, pu2));
+    Row other{swap ? a : nx.dl, swap ? u : nx.d, swap ? u2 : nx.du, swap ? bb : nx.x};
+    const Complex mult = LuFactor(other, q, square, row, split);
+    a = Sub(other.d, Mul(mult, pu));
+    u = Sub(other.du, Mul(mult, pu2));
     u2 = Complex{0.0f, 0.0f};
-    bb = Sub(swap ? bb : nx.x, Mul(mult, pb));
-    StoreComplex(sys.scratch, row, q);
-    StoreComplex(sys.scratch, rows + row, pu);
-    StoreComplex(sys.scratch, 2 * rows + row, pu2);
+    bb = Sub(other.x, Mul(mult, pb));
+    StoreComplex(sys.scratch, row * sys.scratchStride, q);
+    StoreComplex(sys.scratch, (rows + row) * sys.scratchStride, pu);
+    StoreComplex(sys.scratch, (2 * rows + row) * sys.scratchStride, pu2);
     StoreComplex(sys.x, base + static_cast<int64_t>(row) * sys.step, pb);
 }
 
 // LU and QR share one elimination driver; the algorithm is selected by the step type.
 struct LuElimination {
     __simt_callee__ inline void operator()(const System &sys, int64_t base, int32_t row, const Row &nx, Complex &a,
-                                           Complex &u, Complex &u2, Complex &bb) const
+                                           Complex &u, Complex &u2, Complex &bb, int32_t &split) const
     {
-        LuStep(sys, base, row, nx, a, u, u2, bb);
+        LuStep(sys, base, row, nx, a, u, u2, bb, split);
     }
 };
 
@@ -229,6 +263,7 @@ template <typename Step>
 __simt_callee__ inline void Eliminate(const System &sys, int64_t base, Complex &a, Complex &u, Complex &u2, Complex &bb)
 {
     const int64_t rows = sys.m;
+    int32_t split = sys.m - 1;
     if (sys.m > 1) {
         Row cur = LoadRow(sys, base + sys.step);
         Row nxt{{0.0f, 0.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}};
@@ -239,7 +274,7 @@ __simt_callee__ inline void Eliminate(const System &sys, int64_t base, Complex &
         // row is solved from the data of row + 1 (cur); nxt and nn are the two rows prefetched ahead.
         for (; row + 3 < sys.m; ++row) {
             Row nn = LoadRow(sys, base + static_cast<int64_t>(row + 3) * sys.step);
-            Step{}(sys, base, row, cur, a, u, u2, bb);
+            Step{}(sys, base, row, cur, a, u, u2, bb, split);
             cur = nxt;
             nxt = nn;
         }
@@ -248,16 +283,20 @@ __simt_callee__ inline void Eliminate(const System &sys, int64_t base, Complex &
                 // The last row has no super-diagonal: du[m-1] is outside the band and is not used.
                 cur.du = Complex{0.0f, 0.0f};
             }
-            Step{}(sys, base, row, cur, a, u, u2, bb);
+            Step{}(sys, base, row, cur, a, u, u2, bb, split);
             cur = nxt;
         }
     }
     const int64_t last = static_cast<int64_t>(sys.m - 1);
-    StoreComplex(sys.scratch, last, Reciprocal(a));
-    StoreComplex(sys.scratch, rows + last, u);
-    StoreComplex(sys.scratch, 2 * rows + last, u2);
+    StoreComplex(sys.scratch, last * sys.scratchStride, a);
+    StoreComplex(sys.scratch, (rows + last) * sys.scratchStride, u);
+    StoreComplex(sys.scratch, (2 * rows + last) * sys.scratchStride, u2);
     StoreComplex(sys.x, base + last * sys.step, bb);
-    BackSubstitute(sys, base);
+    if (split == last) {
+        BackSubstitute<false>(sys, base, split);
+    } else {
+        BackSubstitute<true>(sys, base, split);
+    }
 }
 
 __simt_callee__ inline void SolveLu(const System &sys, int64_t batch)
@@ -274,35 +313,31 @@ __simt_callee__ inline void SolveLu(const System &sys, int64_t batch)
 //   row i   <- (alpha * r, c * r1 + s * d, c * r2 + s * du, c * b + s * rhs)
 //   row i+1 <- (-conj(s) * r1 + c * d, -conj(s) * r2 + c * du, 0, -conj(s) * b + c * rhs)
 // A zero column pair is an identity rotation.
-__simt_callee__ inline void QrStep(const System &sys, int64_t base, int32_t row, const Row &nx, Complex &a, Complex &r1, Complex &r2,
+__simt_callee__ inline void QrStep(const System &sys, int64_t base, int32_t row, const Row &nx, Complex &a,
+    Complex &r1, Complex &r2,
                                    Complex &bb)
 {
     const int64_t rows = sys.m;
-    const float na = Modulus(a);
-    const float norm = Modulus(Complex{na, Modulus(nx.dl)});
-    const bool nonzero = norm > 0.0f;
-    const float inverse = nonzero ? 1.0f / norm : 0.0f;
-    const float cosine = nonzero ? na * inverse : 1.0f;
-    Complex alpha{1.0f, 0.0f};
-    if (na > 0.0f) {
-        alpha = Scale(1.0f / na, a);
-    }
-    const Complex sine = Scale(inverse, Mul(alpha, Conj(nx.dl)));
+    Row next = nx;
+    const Givens rotation = MakeGivens(a, next.dl, next.d, next.du, next.x, r1, r2, bb);
+    const float cosine = rotation.cosine;
+    const Complex sine = rotation.sine;
     const Complex conjSine = Conj(sine);
-    StoreComplex(sys.scratch, row, Reciprocal(Scale(norm, alpha)));
-    StoreComplex(sys.scratch, rows + row, Add(Scale(cosine, r1), Mul(sine, nx.d)));
-    StoreComplex(sys.scratch, 2 * rows + row, Add(Scale(cosine, r2), Mul(sine, nx.du)));
-    StoreComplex(sys.x, base + static_cast<int64_t>(row) * sys.step, Add(Scale(cosine, bb), Mul(sine, nx.x)));
-    a = Sub(Scale(cosine, nx.d), Mul(conjSine, r1));
-    r1 = Sub(Scale(cosine, nx.du), Mul(conjSine, r2));
+    StoreComplex(sys.scratch, row * sys.scratchStride, rotation.pivot);
+    StoreComplex(sys.scratch, (rows + row) * sys.scratchStride, Add(Scale(cosine, r1), Mul(sine, next.d)));
+    StoreComplex(sys.scratch, (2 * rows + row) * sys.scratchStride, Add(Scale(cosine, r2), Mul(sine, next.du)));
+    StoreComplex(sys.x, base + static_cast<int64_t>(row) * sys.step, Add(Scale(cosine, bb), Mul(sine, next.x)));
+    a = Sub(Scale(cosine, next.d), Mul(conjSine, r1));
+    r1 = Sub(Scale(cosine, next.du), Mul(conjSine, r2));
     r2 = Complex{0.0f, 0.0f};
-    bb = Sub(Scale(cosine, nx.x), Mul(conjSine, bb));
+    bb = Sub(Scale(cosine, next.x), Mul(conjSine, bb));
 }
 
 struct QrElimination {
     __simt_callee__ inline void operator()(const System &sys, int64_t base, int32_t row, const Row &nx, Complex &a,
-                                           Complex &r1, Complex &r2, Complex &bb) const
+                                           Complex &r1, Complex &r2, Complex &bb, int32_t &split) const
     {
+        split = 0;
         QrStep(sys, base, row, nx, a, r1, r2, bb);
     }
 };
@@ -323,9 +358,7 @@ __simt_vf__ __aicore__ __launch_bounds__(kCgtsvInterleavedBatchMaxThreads) inlin
     const int32_t rank = static_cast<int32_t>(blockDim.x) * blockId + static_cast<int32_t>(threadIdx.x);
     // One in-flight system per active thread; rank >= activeThreads has no work and no slot.
     if (rank < activeThreads) {
-        const int64_t arrays = algo == 0 ? 1 : 3;
-        const System sys{dl, d, du, x, scratch + static_cast<int64_t>(rank) * arrays * m, batchCount, m};
-        // The increment after the last batch can exceed the public int32_t batch count.
+        const System sys{dl, d, du, x, scratch + rank, batchCount, m, activeThreads};
         if (algo == 0) {
             for (int64_t batch = rank; batch < batchCount; batch += activeThreads) {
                 SolveThomas(sys, batch);
