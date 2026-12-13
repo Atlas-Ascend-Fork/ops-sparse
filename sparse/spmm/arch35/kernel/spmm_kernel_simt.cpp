@@ -568,6 +568,25 @@ __simt_callee__ __aicore__ inline void StoreSpmmFloatCsr(
     }
 }
 
+__simt_callee__ __aicore__ inline int32_t SaturateSpmmIntResult(int64_t dot, int32_t alpha, int64_t bias)
+{
+    // The INT8 dot fits int64. If its whole 2^31 units alone exceed 2^62
+    // after scaling, the remainder has the same sign and |beta * C| <= 2^62.
+    constexpr int64_t unit = 1LL << 31;
+    constexpr int64_t upper = unit - 1;
+    constexpr int64_t lower = -unit;
+    const int64_t whole = (dot / unit) * alpha;
+    if (whole > unit) return static_cast<int32_t>(upper);
+    if (whole < -unit) return static_cast<int32_t>(lower);
+
+    // Now |alpha * dot| <= 2^62 + (2^31 - 1) * 2^31. Compare before
+    // adding the bias because the sum itself can still exceed int64.
+    const int64_t scaled = dot * alpha;
+    if (scaled > upper - bias) return static_cast<int32_t>(upper);
+    if (scaled < lower - bias) return static_cast<int32_t>(lower);
+    return static_cast<int32_t>(scaled + bias);
+}
+
 template<int32_t Chunk>
 __simt_callee__ __aicore__ inline void StoreSpmmIntCsr(
     __gm__ const int32_t *initialC, __gm__ int32_t *matC,
@@ -578,15 +597,12 @@ __simt_callee__ __aicore__ inline void StoreSpmmIntCsr(
     for (int j = 0; j < Chunk; ++j) {
         if (tile.colFirst + j >= n) break;
         const uint64_t cIdx = tile.cBase + static_cast<uint64_t>(j) * cStride;
-        int64_t value = alpha == 1 ? acc[j] : static_cast<int64_t>(alpha) * acc[j];
+        int64_t bias = 0;
         if (!flags.betaZero) {
             const int64_t oldValue = static_cast<int64_t>(initialC[cIdx]);
-            value += flags.betaOne ? oldValue : static_cast<int64_t>(beta) * oldValue;
+            bias = flags.betaOne ? oldValue : static_cast<int64_t>(beta) * oldValue;
         }
-        constexpr int64_t kInt32Max = 2147483647LL;
-        constexpr int64_t kInt32Min = -2147483648LL;
-        value = value > kInt32Max ? kInt32Max : (value < kInt32Min ? kInt32Min : value);
-        matC[cIdx] = static_cast<int32_t>(value);
+        matC[cIdx] = SaturateSpmmIntResult(acc[j], alpha, bias);
     }
 }
 

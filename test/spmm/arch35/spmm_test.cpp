@@ -17,7 +17,7 @@
 // Coverage:
 //   FP32: opB N/T x B/C row/column-major, padded leading dimensions, beta
 //   FP16: A(fp16) * B(fp16) -> C(fp16),  computeType=fp32  (accumulate in fp32)
-//   INT8: A(int8) * B(int8) -> C(int32), computeType=int32 (accumulate in int32)
+//   INT8: A(int8) * B(int8) -> C(int32), computeType=int32 (int64 dot product, saturated output)
 
 #include <acl/acl.h>
 #include <cann_ops_sparse.h>
@@ -31,6 +31,7 @@
 #include <cstring>
 #include <iostream>
 #include <new>
+#include <numeric>
 #include <set>
 #include <string>
 #include <vector>
@@ -315,11 +316,9 @@ void SpmmCpuInt8(int32_t m, int32_t n,
             int64_t cIdx = cRowMajor
                 ? static_cast<int64_t>(r) * ldc + j
                 : static_cast<int64_t>(j) * ldc + r;
-            int64_t cWide = static_cast<int64_t>(alpha) * acc +
-                            static_cast<int64_t>(beta) *
-                            static_cast<int64_t>((*C)[static_cast<size_t>(cIdx)]);
-            cWide = std::max<int64_t>(-2147483648LL,
-                                      std::min<int64_t>(2147483647LL, cWide));
+            const __int128 scaled = static_cast<__int128>(alpha) * acc +
+                                    static_cast<__int128>(beta) * (*C)[static_cast<size_t>(cIdx)];
+            const auto cWide = std::clamp<__int128>(scaled, INT32_MIN, INT32_MAX);
             (*C)[static_cast<size_t>(cIdx)] = static_cast<int32_t>(cWide);
         }
     }
@@ -1007,7 +1006,7 @@ static VerifyResult RunSpmmTestInt8(int32_t deviceId, aclrtStream stream,
                             aclsparseOperation_t opB,
                             aclsparseOrder_t orderB,
                             aclsparseOrder_t orderC,
-                            int8_t fixedInput = 0)
+                            int8_t fixedInput = 0, int32_t fixedInitialC = 0)
 {
     TimePoint t0, t1;
     double msDataGen = 0, msCpuRef = 0, msDevAlloc = 0, msH2D = 0;
@@ -1041,7 +1040,7 @@ static VerifyResult RunSpmmTestInt8(int32_t deviceId, aclrtStream stream,
     if (beta != 0) {
         for (size_t i = 0; i < hCInt32.size(); ++i) {
             hCInt32[i] = (fixedInput == 0) ? static_cast<int32_t>((i % 11) - 5)
-                                           : static_cast<int32_t>(fixedInput);
+                                           : fixedInitialC;
         }
     }
     std::vector<int32_t> hCRefInt32(hCInt32);
@@ -1513,6 +1512,43 @@ TEST_F(SpmmDeviceTest, NativeZeroDimensions)
     EXPECT_TRUE(RunSpmmZeroDimCase(stream_, "zero_dim_m0", 0, 16, 8));
     EXPECT_TRUE(RunSpmmZeroDimCase(stream_, "zero_dim_k0", 8, 0, 8));
     EXPECT_TRUE(RunSpmmZeroDimCase(stream_, "zero_dim_n0", 8, 16, 0));
+}
+
+TEST_F(SpmmDeviceTest, Int8LongRowSaturatesAfterScaling)
+{
+    // The dot product is 2^32 + 2^14. Both extreme alpha values exceed
+    // the signed 64-bit range after scaling this otherwise exact sum.
+    constexpr int32_t k = (1 << 18) + 1;
+    const std::vector<int32_t> offsets{0, k};
+    std::vector<int32_t> columns(k);
+    std::iota(columns.begin(), columns.end(), 0);
+    for (int32_t alpha : {INT32_MAX, INT32_MIN}) {
+        SCOPED_TRACE(alpha);
+        const auto result = RunSpmmTestInt8(0, stream_, 1, k, 1, k, offsets, columns,
+            alpha, 0, ACL_SPARSE_OP_NON_TRANSPOSE, ACL_SPARSE_ORDER_ROW, ACL_SPARSE_ORDER_ROW, -128);
+        EXPECT_TRUE(result.pass);
+    }
+}
+
+TEST_F(SpmmDeviceTest, Int8CombinesBiasBeforeSaturating)
+{
+    constexpr int32_t k = 1 << 17;
+    // At k, alpha * dot and beta * C are -2^62 and +2^62. One more
+    // element also exercises addition overflow with either sign.
+    for (int32_t width : {k, k + 1}) {
+        const std::vector<int32_t> offsets{0, width};
+        std::vector<int32_t> columns(width);
+        std::iota(columns.begin(), columns.end(), 0);
+        for (int32_t alpha : {INT32_MIN, INT32_MAX}) {
+            for (int32_t beta : {INT32_MIN, INT32_MAX}) {
+                SCOPED_TRACE(::testing::Message() << width << " " << alpha << " " << beta);
+                const auto result = RunSpmmTestInt8(0, stream_, 1, width, 1, width, offsets, columns,
+                    alpha, beta, ACL_SPARSE_OP_NON_TRANSPOSE, ACL_SPARSE_ORDER_ROW, ACL_SPARSE_ORDER_ROW,
+                    -128, INT32_MIN);
+                EXPECT_TRUE(result.pass);
+            }
+        }
+    }
 }
 
 TEST_F(SpmmDeviceTest, BaselineFp16AndInt8)
