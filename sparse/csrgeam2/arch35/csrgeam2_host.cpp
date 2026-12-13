@@ -490,6 +490,10 @@ static ValidationGrid SelectValidationGrid(aclrtStream stream, int m, int n, int
     if (aclrtGetStreamResLimit(stream, ACL_RT_DEV_RES_VECTOR_CORE, &granted) == ACL_SUCCESS && granted) {
         maxBlocks = std::min({maxBlocks, granted, GetAivCoreCount()});
     }
+    const uint32_t blocks = std::min(groups, maxBlocks);
+    if (blocks == 0u) {
+        return {0u, 0u, false, false};
+    }
     const bool sub8Small = IsSub8Validation(expectedRowC, m, n, nnzA, nnzB);
     const bool leanSmall = !sub8Small && IsLeanValidation(expectedRowC, m, nnzA, nnzB, colA, colB);
     const bool warpRows = !sub8Small && !leanSmall && IsWarpRowValidation(expectedRowC, m, nnzA, nnzB);
@@ -500,10 +504,6 @@ static ValidationGrid SelectValidationGrid(aclrtStream stream, int m, int n, int
     if (leanSmall) {
         const uint32_t warps = std::min(groups, 8u);
         return {std::min(CeilDiv(groups, warps), maxBlocks), warps, false, false};
-    }
-    uint32_t blocks = std::min(groups, maxBlocks);
-    if (blocks == 0u) {
-        blocks = 1u;
     }
     const uint32_t warps = std::min((warpRows || wideSingle) ? uint32_t(m) / blocks : CeilDiv(groups, blocks),
                                     kCsrgeam2MaxValidationWarpsPerBlock);
@@ -549,6 +549,10 @@ static aclsparseStatus_t CheckDeviceCsr(aclrtStream stream, int m, int n, int nn
     const int *expectedRowC, void *workspace, uint32_t &total, bool *provenPairs = nullptr, bool *provenSub8 = nullptr)
 {
     const auto grid = SelectValidationGrid(stream, m, n, nnzA, nnzB, colA, colB, expectedRowC);
+    if (grid.blocks == 0u || grid.warpsPerBlock == 0u) {
+        OP_LOGE("aclsparseCsrgeam2", "device CSR validation requires a nonzero vector core grid");
+        return ACL_SPARSE_STATUS_INTERNAL_ERROR;
+    }
     const uint32_t partialCount = grid.blocks * grid.warpsPerBlock;
     const uint32_t maxCount = static_cast<uint32_t>(INT32_MAX - baseC);
     const bool countUnion = expectedRowC || int64_t(nnzA) + nnzB > maxCount;
