@@ -34,13 +34,14 @@ elseif(SOC_VERSION_LOWER MATCHES "^ascend910_93" OR SOC_VERSION_LOWER MATCHES "^
     )
     target_include_directories(spmm_test PRIVATE
         ${CMAKE_SOURCE_DIR}/include
+        ${_ops_sparse_sdk_include}
         $ENV{LINUX_INCLUDE_PATH}
     )
     # libc_sec 是 memcpy_s/snprintf_s 的实现，ops_sparse_add_test 里默认带上，
     # 这里的 target 是手写的，得自己链。
     target_link_libraries(spmm_test PRIVATE
         ${OPS_SPARSE}
-        $ENV{EAGER_LIBRARY_PATH}/libascendcl.so
+        "${_ops_sparse_ascendcl_lib}"
         ${_ops_sparse_libc_sec}
     )
 else()

@@ -1,11 +1,11 @@
 # ----------------------------------------------------------------------------------------------------------
 # Copyright (c) 2026 Huawei Technologies Co., Ltd.
-# This program is free software; you can redistribute it and/or modify it under the terms and conditions of
+# This program is free software, you can redistribute it and/or modify it under the terms and conditions of
 # CANN Open Software License Agreement Version 2.0 (the "License").
 # Please refer to the License for details. You may not use this file except in compliance with the License.
 # THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
-# See LICENSE in the root directory of the software repository for the full text of the License.
+# See LICENSE in the root of the software repository for the full text of the License.
 # ----------------------------------------------------------------------------------------------------------
 
 set(_op_name cscsort)
@@ -41,17 +41,18 @@ target_include_directories(${_target} PRIVATE
     ${CMAKE_SOURCE_DIR}/sparse/common
     ${CMAKE_SOURCE_DIR}/test/frame
     ${ASCEND_CANN_PACKAGE_LINUX_PATH}/asc/include/adv_api
+    ${_ops_sparse_sdk_include}
     $ENV{LINUX_INCLUDE_PATH}
 )
 
 target_link_libraries(${_target} PRIVATE
     ${OPS_SPARSE}
-    $ENV{EAGER_LIBRARY_PATH}/libascendcl.so
+    "${_ops_sparse_ascendcl_lib}"
     ${ASCEND_CANN_PACKAGE_LINUX_PATH}/lib64/libtiling_api.a
     ${ASCEND_CANN_PACKAGE_LINUX_PATH}/lib64/libplatform.so
-    $ENV{ASCEND_HOME_PATH}/lib64/libgraph_base.so
+    "${ASCEND_CANN_PACKAGE_LINUX_PATH}/lib64/libgraph_base.so"
     ${ASCEND_CANN_PACKAGE_LINUX_PATH}/lib64/libgraph.so
-    $ENV{ASCEND_HOME_PATH}/lib64/libunified_dlog.so
+    "${ASCEND_CANN_PACKAGE_LINUX_PATH}/lib64/libunified_dlog.so"
     ${CMAKE_DL_LIBS}
 )
 

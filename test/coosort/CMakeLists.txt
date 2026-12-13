@@ -38,12 +38,13 @@ target_include_directories(${_target} PRIVATE
     ${CMAKE_SOURCE_DIR}/sparse/${_op_name}/${_src_arch}
     ${CMAKE_SOURCE_DIR}/sparse/common
     ${CMAKE_SOURCE_DIR}/test/frame
+    ${_ops_sparse_sdk_include}
     $ENV{LINUX_INCLUDE_PATH}
 )
 
 target_link_libraries(${_target} PRIVATE
     ${OPS_SPARSE}
-    $ENV{EAGER_LIBRARY_PATH}/libascendcl.so
+    "${_ops_sparse_ascendcl_lib}"
 )
 
 find_package(GTest REQUIRED)

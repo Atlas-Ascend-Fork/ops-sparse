@@ -43,17 +43,18 @@ target_include_directories(${_target} PRIVATE
     ${CMAKE_SOURCE_DIR}/sparse/common
     ${CMAKE_SOURCE_DIR}/test/frame
     ${ASCEND_CANN_PACKAGE_LINUX_PATH}/asc/include/adv_api
+    ${_ops_sparse_sdk_include}
     $ENV{LINUX_INCLUDE_PATH}
 )
 
 target_link_libraries(${_target} PRIVATE
     ${OPS_SPARSE}
-    $ENV{EAGER_LIBRARY_PATH}/libascendcl.so
+    "${_ops_sparse_ascendcl_lib}"
     ${ASCEND_CANN_PACKAGE_LINUX_PATH}/lib64/libtiling_api.a
     ${ASCEND_CANN_PACKAGE_LINUX_PATH}/lib64/libplatform.so
-    $ENV{ASCEND_HOME_PATH}/lib64/libgraph_base.so
+    "${ASCEND_CANN_PACKAGE_LINUX_PATH}/lib64/libgraph_base.so"
     ${ASCEND_CANN_PACKAGE_LINUX_PATH}/lib64/libgraph.so
-    $ENV{ASCEND_HOME_PATH}/lib64/libunified_dlog.so
+    "${ASCEND_CANN_PACKAGE_LINUX_PATH}/lib64/libunified_dlog.so"
 )
 
 find_package(GTest REQUIRED)

@@ -17,6 +17,14 @@ else()
     set(_ops_sparse_libc_sec "${ASCENDCL_PATH}/libc_sec.so")
 endif()
 
+# Resolve the standalone test include directory from the configured CANN package.
+set(_ops_sparse_sdk_include)
+if(ASCEND_CANN_PACKAGE_LINUX_PATH)
+    set(_ops_sparse_sdk_include "${ASCEND_CANN_PACKAGE_LINUX_PATH}/include")
+elseif(ASCEND_CANN_PACKAGE_PATH)
+    set(_ops_sparse_sdk_include "${ASCEND_CANN_PACKAGE_PATH}/${CMAKE_SYSTEM_PROCESSOR}-linux/include")
+endif()
+
 # Profiling library (needed by sparseLt kernel launch functions on arch35)
 if(DEFINED ENV{EAGER_LIBRARY_PATH} AND NOT "$ENV{EAGER_LIBRARY_PATH}" STREQUAL "")
     set(_ops_sparse_ascendc_runtime_lib "$ENV{EAGER_LIBRARY_PATH}/libascendc_runtime.a")
