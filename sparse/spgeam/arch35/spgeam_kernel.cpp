@@ -15,8 +15,8 @@
 #include "spgeam_kernel.h"
 
 namespace {
-constexpr uint32_t kLanes = 128;
-constexpr uint32_t kWarp = 32;
+constexpr uint32_t LANES_PER_SIMT_BLOCK = 128;
+constexpr uint32_t LANES_PER_SIMT_WARP = 32;
 
 template<bool Complex>
 __simt_callee__ __aicore__ __attribute__((always_inline)) inline void Scale(
@@ -321,13 +321,13 @@ __simt_callee__ __aicore__ __attribute__((always_inline)) inline void MergeWrite
 }
 
 template<typename Index, bool Write, bool Complex>
-__simt_vf__ __aicore__ __launch_bounds__(kLanes) inline void MergeRows(
+__simt_vf__ __aicore__ __launch_bounds__(LANES_PER_SIMT_BLOCK) inline void MergeRows(
     const __gm__ Index *ra, const __gm__ Index *ca, const __gm__ float *va,
     const __gm__ Index *rb, const __gm__ Index *cb, const __gm__ float *vb,
     const __gm__ Index *rc, __gm__ Index *cc, __gm__ float *vc, __gm__ uint64_t *counts,
     uint64_t first, uint64_t end, int32_t base, uint32_t active, float ar, float ai, float br, float bi)
 {
-    for (uint64_t r = first + threadIdx.x; r < end; r += kLanes) {
+    for (uint64_t r = first + threadIdx.x; r < end; r += LANES_PER_SIMT_BLOCK) {
         uint64_t a = 0;
         uint64_t b = 0;
         uint64_t ea = 0;
@@ -370,10 +370,10 @@ __simt_callee__ __aicore__ __attribute__((always_inline)) inline void CountLaneR
         local += n;
         longest = longest > static_cast<uint32_t>(n) ? longest : static_cast<uint32_t>(n);
         if (ea - a != p.widthA || eb - b != p.widthB) {
-            irregular |= kIrregularInputWidths;
+            irregular |= IRREGULAR_INPUT_WIDTHS;
         }
         if (n != 0 && (ea - a != eb - b || static_cast<uint64_t>(n) != ea - a + 1)) {
-            irregular |= kNotSingleSubstitution;
+            irregular |= NOT_SINGLE_SUBSTITUTION;
         }
         within[i] = local;
     }
@@ -383,14 +383,14 @@ __simt_callee__ __aicore__ __attribute__((always_inline)) inline void CountLaneR
 __simt_callee__ __aicore__ __attribute__((always_inline)) inline void WarpScanAndMax(
     uint32_t lane, int32_t &sum, uint32_t &longest)
 {
-    for (uint32_t step = 1; step < kWarp; step <<= 1) {
+    for (uint32_t step = 1; step < LANES_PER_SIMT_WARP; step <<= 1) {
         const int32_t earlier = asc_shfl_up(sum, step);
         const uint32_t before = asc_shfl_up(longest, step);
         if (lane >= step) {
             sum += earlier;
-            const uint32_t m = longest & kRowWidthMask;
-            const uint32_t n = before & kRowWidthMask;
-            longest = ((longest | before) & ~kRowWidthMask) | (m > n ? m : n);
+            const uint32_t m = longest & ROW_WIDTH_MASK;
+            const uint32_t n = before & ROW_WIDTH_MASK;
+            longest = ((longest | before) & ~ROW_WIDTH_MASK) | (m > n ? m : n);
         }
     }
 }
@@ -429,7 +429,7 @@ __simt_vf__ __aicore__ __launch_bounds__(32) inline void CountScan(
     SpGeamArgs p, uint64_t first, uint64_t end, uint32_t group)
 {
     const uint32_t lane = threadIdx.x;
-    const uint32_t rowsPerLane = end > first ? static_cast<uint32_t>((end - first + kWarp - 1) / kWarp) : 0;
+    const uint32_t rowsPerLane = end > first ? static_cast<uint32_t>((end - first + LANES_PER_SIMT_WARP - 1) / LANES_PER_SIMT_WARP) : 0;
     const uint64_t begin = first + lane * rowsPerLane;
     int32_t within[4];
     int32_t local = 0;
@@ -445,7 +445,7 @@ __simt_vf__ __aicore__ __launch_bounds__(32) inline void CountScan(
     if ((p.groups == 1 || p.tryUniformOffsets) && group == 0 && lane == 0) {
         rowC[0] = p.base;
     }
-    if (lane == kWarp - 1) {
+    if (lane == LANES_PER_SIMT_WARP - 1) {
         counts[p.rows + (p.groups == 1 ? p.groups : group)] =
             (uint64_t(longest) << 32) | static_cast<uint32_t>(sum);
     }
@@ -454,14 +454,14 @@ __simt_vf__ __aicore__ __launch_bounds__(32) inline void CountScan(
 template<typename Index, bool Write, bool Complex>
 __aicore__ __attribute__((always_inline)) inline void DispatchMerge(SpGeamArgs p, uint64_t first, uint64_t end)
 {
-    asc_vf_call<MergeRows<Index, Write, Complex>>(dim3{kLanes},
+    asc_vf_call<MergeRows<Index, Write, Complex>>(dim3{LANES_PER_SIMT_BLOCK},
         reinterpret_cast<const __gm__ Index *>(p.rowA), reinterpret_cast<const __gm__ Index *>(p.colA),
         reinterpret_cast<const __gm__ float *>(p.valA), reinterpret_cast<const __gm__ Index *>(p.rowB),
         reinterpret_cast<const __gm__ Index *>(p.colB), reinterpret_cast<const __gm__ float *>(p.valB),
         reinterpret_cast<const __gm__ Index *>(p.rowC), reinterpret_cast<__gm__ Index *>(p.colC),
         reinterpret_cast<__gm__ float *>(p.valC), reinterpret_cast<__gm__ uint64_t *>(p.workspace),
         first, end, p.base, static_cast<uint32_t>(p.activeA) + 2U * static_cast<uint32_t>(p.activeB),
-        p.ar, p.ai, p.br, p.bi);
+        p.alphaReal, p.alphaImag, p.betaReal, p.betaImag);
 }
 
 template<typename Index>
@@ -486,12 +486,12 @@ __simt_callee__ __aicore__ __attribute__((always_inline)) inline void StoreUnion
     float re = 0;
     float im = 0;
     if (hasA) {
-        Scale<Complex>(reinterpret_cast<const __gm__ float *>(p.valA), a, p.ar, p.ai, re, im);
+        Scale<Complex>(reinterpret_cast<const __gm__ float *>(p.valA), a, p.alphaReal, p.alphaImag, re, im);
     }
     if (hasB) {
         float reB = 0;
         float imB = 0;
-        Scale<Complex>(reinterpret_cast<const __gm__ float *>(p.valB), b, p.br, p.bi, reB, imB);
+        Scale<Complex>(reinterpret_cast<const __gm__ float *>(p.valB), b, p.betaReal, p.betaImag, reB, imB);
         re = hasA ? re + reB : reB;
         im = hasA ? im + imB : imB;
     }
@@ -516,7 +516,7 @@ __simt_callee__ __aicore__ __attribute__((always_inline)) inline void ComputeRow
     const uint64_t nb = be - b0;
     const bool denseA = IsContiguous(ca, a0, ae);
     const bool denseB = IsContiguous(cb, b0, be);
-    for (uint64_t j = lane; j < nc; j += kWarp) {
+    for (uint64_t j = lane; j < nc; j += LANES_PER_SIMT_WARP) {
         const Index key = nc == na ? ca[a0 + j] : (nc == nb ? cb[b0 + j] : static_cast<Index>(lo + j));
         const uint64_t a = nc == na ? a0 + j : Match(ca, a0, ae, denseA, key);
         const uint64_t b = nc == nb ? b0 + j : Match(cb, b0, be, denseB, key);
@@ -533,15 +533,15 @@ __simt_callee__ __aicore__ __attribute__((always_inline)) inline void ComputeRow
     const auto *cb = reinterpret_cast<const __gm__ Index *>(p.colB);
     const uint64_t na = ae - a0;
     const uint64_t nb = be - b0;
-    const uint64_t a = a0 + na * lane / kWarp;
-    const uint64_t endA = a0 + na * (lane + 1) / kWarp;
+    const uint64_t a = a0 + na * lane / LANES_PER_SIMT_WARP;
+    const uint64_t endA = a0 + na * (lane + 1) / LANES_PER_SIMT_WARP;
     const uint64_t b = lane == 0 ? b0 : LowerBound(cb, b0, be, ca[a]);
     const uint64_t endB = endA == ae ? be : LowerBound(cb, b0, be, ca[endA]);
     uint64_t pos = out + (a - a0) + (b - b0);
     if (nc != na + nb) {
         const int32_t local = static_cast<int32_t>(CountUnion(ca, a, endA, cb, b, endB));
         int32_t sum = local;
-        for (uint32_t step = 1; step < kWarp; step <<= 1) {
+        for (uint32_t step = 1; step < LANES_PER_SIMT_WARP; step <<= 1) {
             const int32_t prev = asc_shfl_up(sum, step);
             if (lane >= step) {
                 sum += prev;
@@ -566,16 +566,16 @@ __simt_callee__ __aicore__ __attribute__((always_inline)) inline void ComputeRow
 // interval have directly addressable output coordinates. For other patterns,
 // split A into ordered slices and split B at the same column boundaries.
 template<typename Index, bool Complex>
-__simt_vf__ __aicore__ __launch_bounds__(kLanes) inline void ComputeRows(SpGeamArgs p, uint32_t group)
+__simt_vf__ __aicore__ __launch_bounds__(LANES_PER_SIMT_BLOCK) inline void ComputeRows(SpGeamArgs p, uint32_t group)
 {
-    constexpr uint32_t warps = kLanes / kWarp;
-    const uint32_t lane = threadIdx.x % kWarp;
+    constexpr uint32_t warps = LANES_PER_SIMT_BLOCK / LANES_PER_SIMT_WARP;
+    const uint32_t lane = threadIdx.x % LANES_PER_SIMT_WARP;
     const auto *ra = reinterpret_cast<const __gm__ Index *>(p.rowA);
     const auto *ca = reinterpret_cast<const __gm__ Index *>(p.colA);
     const auto *rb = reinterpret_cast<const __gm__ Index *>(p.rowB);
     const auto *cb = reinterpret_cast<const __gm__ Index *>(p.colB);
     const auto *rc = reinterpret_cast<const __gm__ Index *>(p.rowC);
-    for (uint64_t r = group * warps + threadIdx.x / kWarp; r < p.rows; r += p.groups * warps) {
+    for (uint64_t r = group * warps + threadIdx.x / LANES_PER_SIMT_WARP; r < p.rows; r += p.groups * warps) {
         const uint64_t out = rc[r] - p.base;
         const uint64_t nc = static_cast<uint64_t>(rc[r + 1] - p.base) - out;
         if (nc == 0) {
@@ -588,7 +588,7 @@ __simt_vf__ __aicore__ __launch_bounds__(kLanes) inline void ComputeRows(SpGeamA
         const uint64_t na = ae - a0;
         const uint64_t nb = be - b0;
         if (na == 0 || nb == 0 || (na == nc && nb == nc)) {
-            for (uint64_t j = lane; j < nc; j += kWarp) {
+            for (uint64_t j = lane; j < nc; j += LANES_PER_SIMT_WARP) {
                 const Index key = na != 0 ? ca[a0 + j] : cb[b0 + j];
                 StoreUnion<Index, Complex>(p, out + j, key, a0 + j, na != 0, b0 + j, nb != 0);
             }
@@ -711,12 +711,12 @@ __simt_callee__ __aicore__ __attribute__((always_inline)) inline void ComputeFla
 }
 
 template<typename Index, bool Complex>
-__simt_vf__ __aicore__ __launch_bounds__(kLanes) inline void ComputeFlat(SpGeamArgs p, uint32_t group)
+__simt_vf__ __aicore__ __launch_bounds__(LANES_PER_SIMT_BLOCK) inline void ComputeFlat(SpGeamArgs p, uint32_t group)
 {
     const auto *ra = reinterpret_cast<const __gm__ Index *>(p.rowA);
     const auto *rb = reinterpret_cast<const __gm__ Index *>(p.rowB);
     const auto *rc = reinterpret_cast<const __gm__ Index *>(p.rowC);
-    for (uint32_t pos = group * kLanes + threadIdx.x; pos < p.outputSize; pos += p.groups * kLanes) {
+    for (uint32_t pos = group * LANES_PER_SIMT_BLOCK + threadIdx.x; pos < p.outputSize; pos += p.groups * LANES_PER_SIMT_BLOCK) {
         const uint32_t r = OutputRow(rc, p, pos);
         const uint32_t out = static_cast<uint32_t>(rc[r] - p.base);
         const uint32_t nc = static_cast<uint32_t>(rc[r + 1] - p.base) - out;
@@ -1048,7 +1048,7 @@ __simt_vf__ __aicore__ __launch_bounds__(512) inline void ComputeGrouped(SpGeamA
     }
 }
 
-__simt_vf__ __aicore__ __launch_bounds__(kLanes) inline void ScanChunk(
+__simt_vf__ __aicore__ __launch_bounds__(LANES_PER_SIMT_BLOCK) inline void ScanChunk(
     __gm__ uint64_t *counts, __gm__ uint64_t *totals, uint64_t first, uint64_t end, uint32_t group)
 {
     uint64_t sum = 0;
@@ -1061,9 +1061,9 @@ __simt_vf__ __aicore__ __launch_bounds__(kLanes) inline void ScanChunk(
 
 __simt_callee__ __aicore__ __attribute__((always_inline)) inline uint32_t CombineRowInfo(uint32_t a, uint32_t b)
 {
-    const uint32_t x = a & kRowWidthMask;
-    const uint32_t y = b & kRowWidthMask;
-    return ((a | b) & ~kRowWidthMask) | (x > y ? x : y);
+    const uint32_t x = a & ROW_WIDTH_MASK;
+    const uint32_t y = b & ROW_WIDTH_MASK;
+    return ((a | b) & ~ROW_WIDTH_MASK) | (x > y ? x : y);
 }
 
 template<bool Packed>
@@ -1077,7 +1077,7 @@ struct PrefixType<true> {
 };
 
 template<typename Index, bool Packed>
-__simt_vf__ __aicore__ __launch_bounds__(kLanes) inline void FinishOffsets(
+__simt_vf__ __aicore__ __launch_bounds__(LANES_PER_SIMT_BLOCK) inline void FinishOffsets(
     const __gm__ uint64_t *counts, __gm__ uint64_t *totals, __gm__ Index *rowC,
     uint64_t first, uint64_t end, uint32_t group, uint32_t groups, int32_t base)
 {
@@ -1085,14 +1085,14 @@ __simt_vf__ __aicore__ __launch_bounds__(kLanes) inline void FinishOffsets(
     // the same base, and every lane receives it from the butterfly reduction.
     typename PrefixType<Packed>::Type prefix = 0;
     uint32_t longest = 0;
-    for (uint32_t i = threadIdx.x % kWarp; i < group; i += kWarp) {
+    for (uint32_t i = threadIdx.x % LANES_PER_SIMT_WARP; i < group; i += LANES_PER_SIMT_WARP) {
         const uint64_t v = totals[i];
         prefix += Packed ? static_cast<uint32_t>(v) : v;
         if (Packed && group + 1 == groups) {
             longest = CombineRowInfo(longest, static_cast<uint32_t>(v >> 32));
         }
     }
-    for (uint32_t mask = 1; mask < kWarp; mask <<= 1) {
+    for (uint32_t mask = 1; mask < LANES_PER_SIMT_WARP; mask <<= 1) {
         prefix += asc_shfl_xor(prefix, mask);
         if (Packed && group + 1 == groups) {
             const uint32_t other = asc_shfl_xor(longest, mask);
@@ -1114,7 +1114,7 @@ __simt_vf__ __aicore__ __launch_bounds__(kLanes) inline void FinishOffsets(
             }
         }
     }
-    for (uint64_t r = first + threadIdx.x; r < end; r += kLanes) {
+    for (uint64_t r = first + threadIdx.x; r < end; r += LANES_PER_SIMT_BLOCK) {
         rowC[r + 1] = static_cast<Index>(base + prefix + counts[r]);
     }
 }
@@ -1124,21 +1124,21 @@ __aicore__ __attribute__((always_inline)) inline void DispatchCountPhase(
     SpGeamPhase phase, SpGeamArgs p, uint64_t first, uint64_t end, uint32_t group)
 {
     auto *counts = reinterpret_cast<__gm__ uint64_t *>(p.workspace);
-    if (phase == SpGeamPhase::CountScanShifted) {
+    if (phase == SpGeamPhase::COUNT_SCAN_SHIFTED) {
         asc_vf_call<CountScan<Index, false, true>>(dim3{32U}, p, first, end, group);
-    } else if (phase == SpGeamPhase::CountScanShort) {
+    } else if (phase == SpGeamPhase::COUNT_SCAN_SHORT) {
         asc_vf_call<CountScan<Index, true>>(dim3{32U}, p, first, end, group);
-    } else if (phase == SpGeamPhase::CountScan) {
+    } else if (phase == SpGeamPhase::COUNT_SCAN) {
         asc_vf_call<CountScan<Index>>(dim3{32U}, p, first, end, group);
-    } else if (phase == SpGeamPhase::Count) {
+    } else if (phase == SpGeamPhase::COUNT) {
         DispatchMerge<Index, false, false>(p, first, end);
-    } else if (phase == SpGeamPhase::Scan) {
+    } else if (phase == SpGeamPhase::SCAN) {
         asc_vf_call<ScanChunk>(dim3{1U}, counts, counts + p.rows, first, end, group);
     } else if (p.packedTotals) {
-        asc_vf_call<FinishOffsets<Index, true>>(dim3{kLanes}, counts, counts + p.rows,
+        asc_vf_call<FinishOffsets<Index, true>>(dim3{LANES_PER_SIMT_BLOCK}, counts, counts + p.rows,
             reinterpret_cast<__gm__ Index *>(p.rowC), first, end, group, p.groups, p.base);
     } else {
-        asc_vf_call<FinishOffsets<Index, false>>(dim3{kLanes}, counts, counts + p.rows,
+        asc_vf_call<FinishOffsets<Index, false>>(dim3{LANES_PER_SIMT_BLOCK}, counts, counts + p.rows,
             reinterpret_cast<__gm__ Index *>(p.rowC), first, end, group, p.groups, p.base);
     }
 }
@@ -1175,19 +1175,19 @@ template<typename Index>
 __aicore__ __attribute__((always_inline)) inline void DispatchComputePhase(
     SpGeamPhase phase, SpGeamArgs p, uint64_t first, uint64_t end, uint32_t group)
 {
-    if (phase == SpGeamPhase::ComputeGrouped) {
+    if (phase == SpGeamPhase::COMPUTE_GROUPED) {
         DispatchGroupedCompute<Index>(p, group);
-    } else if (phase == SpGeamPhase::ComputeFlat) {
+    } else if (phase == SpGeamPhase::COMPUTE_FLAT) {
         if (p.complex) {
-            asc_vf_call<ComputeFlat<Index, true>>(dim3{kLanes}, p, group);
+            asc_vf_call<ComputeFlat<Index, true>>(dim3{LANES_PER_SIMT_BLOCK}, p, group);
         } else {
-            asc_vf_call<ComputeFlat<Index, false>>(dim3{kLanes}, p, group);
+            asc_vf_call<ComputeFlat<Index, false>>(dim3{LANES_PER_SIMT_BLOCK}, p, group);
         }
-    } else if (phase == SpGeamPhase::ComputeWarp) {
+    } else if (phase == SpGeamPhase::COMPUTE_WARP) {
         if (p.complex) {
-            asc_vf_call<ComputeRows<Index, true>>(dim3{kLanes}, p, group);
+            asc_vf_call<ComputeRows<Index, true>>(dim3{LANES_PER_SIMT_BLOCK}, p, group);
         } else {
-            asc_vf_call<ComputeRows<Index, false>>(dim3{kLanes}, p, group);
+            asc_vf_call<ComputeRows<Index, false>>(dim3{LANES_PER_SIMT_BLOCK}, p, group);
         }
     } else if (p.complex) {
         DispatchMerge<Index, true, true>(p, first, end);
@@ -1203,9 +1203,9 @@ __aicore__ inline void Dispatch(SpGeamPhase phase, SpGeamArgs p)
     const uint64_t width = (p.rows + p.groups - 1) / p.groups;
     const uint64_t first = group * width;
     const uint64_t end = first + width < p.rows ? first + width : p.rows;
-    const bool isCount = phase == SpGeamPhase::CountScanShifted || phase == SpGeamPhase::CountScanShort ||
-        phase == SpGeamPhase::CountScan || phase == SpGeamPhase::Count ||
-        phase == SpGeamPhase::Scan || phase == SpGeamPhase::Offsets;
+    const bool isCount = phase == SpGeamPhase::COUNT_SCAN_SHIFTED || phase == SpGeamPhase::COUNT_SCAN_SHORT ||
+        phase == SpGeamPhase::COUNT_SCAN || phase == SpGeamPhase::COUNT ||
+        phase == SpGeamPhase::SCAN || phase == SpGeamPhase::OFFSETS;
     if (isCount) {
         DispatchCountPhase<Index>(phase, p, first, end, group);
     } else {
@@ -1228,94 +1228,94 @@ __aicore__ inline void DispatchIndex(SpGeamArgs args)
 extern "C" __global__ __aicore__ void spgeam_count(SpGeamArgs args)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
-    DispatchIndex<SpGeamPhase::Count>(args);
+    DispatchIndex<SpGeamPhase::COUNT>(args);
 }
 
 extern "C" __global__ __aicore__ void spgeam_count_scan(SpGeamArgs args)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
-    DispatchIndex<SpGeamPhase::CountScan>(args);
+    DispatchIndex<SpGeamPhase::COUNT_SCAN>(args);
 }
 
 extern "C" __global__ __aicore__ void spgeam_count_scan_short(SpGeamArgs args)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
-    DispatchIndex<SpGeamPhase::CountScanShort>(args);
+    DispatchIndex<SpGeamPhase::COUNT_SCAN_SHORT>(args);
 }
 
 extern "C" __global__ __aicore__ void spgeam_count_scan_shifted(SpGeamArgs args)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
-    DispatchIndex<SpGeamPhase::CountScanShifted>(args);
+    DispatchIndex<SpGeamPhase::COUNT_SCAN_SHIFTED>(args);
 }
 
 extern "C" __global__ __aicore__ void spgeam_scan(SpGeamArgs args)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
-    DispatchIndex<SpGeamPhase::Scan>(args);
+    DispatchIndex<SpGeamPhase::SCAN>(args);
 }
 
 extern "C" __global__ __aicore__ void spgeam_offsets(SpGeamArgs args)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
-    DispatchIndex<SpGeamPhase::Offsets>(args);
+    DispatchIndex<SpGeamPhase::OFFSETS>(args);
 }
 
 extern "C" __global__ __aicore__ void spgeam_compute(SpGeamArgs args)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
-    DispatchIndex<SpGeamPhase::Compute>(args);
+    DispatchIndex<SpGeamPhase::COMPUTE>(args);
 }
 
 extern "C" __global__ __aicore__ void spgeam_compute_warp(SpGeamArgs args)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
-    DispatchIndex<SpGeamPhase::ComputeWarp>(args);
+    DispatchIndex<SpGeamPhase::COMPUTE_WARP>(args);
 }
 
 extern "C" __global__ __aicore__ void spgeam_compute_flat(SpGeamArgs args)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
-    DispatchIndex<SpGeamPhase::ComputeFlat>(args);
+    DispatchIndex<SpGeamPhase::COMPUTE_FLAT>(args);
 }
 
 extern "C" __global__ __aicore__ void spgeam_compute_grouped(SpGeamArgs args)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
-    DispatchIndex<SpGeamPhase::ComputeGrouped>(args);
+    DispatchIndex<SpGeamPhase::COMPUTE_GROUPED>(args);
 }
 
 bool SpGeamLaunch(SpGeamPhase phase, const SpGeamArgs &args, void *stream)
 {
     switch (phase) {
-        case SpGeamPhase::CountScan:
+        case SpGeamPhase::COUNT_SCAN:
             spgeam_count_scan<<<args.groups, nullptr, stream>>>(args);
             break;
-        case SpGeamPhase::CountScanShort:
+        case SpGeamPhase::COUNT_SCAN_SHORT:
             spgeam_count_scan_short<<<args.groups, nullptr, stream>>>(args);
             break;
-        case SpGeamPhase::CountScanShifted:
+        case SpGeamPhase::COUNT_SCAN_SHIFTED:
             spgeam_count_scan_shifted<<<args.groups, nullptr, stream>>>(args);
             break;
-        case SpGeamPhase::Count:
+        case SpGeamPhase::COUNT:
             spgeam_count<<<args.groups, nullptr, stream>>>(args);
             break;
-        case SpGeamPhase::Scan:
+        case SpGeamPhase::SCAN:
             spgeam_scan<<<args.groups, nullptr, stream>>>(args);
             break;
-        case SpGeamPhase::Offsets:
+        case SpGeamPhase::OFFSETS:
             spgeam_offsets<<<args.groups, nullptr, stream>>>(args);
             break;
-        case SpGeamPhase::Compute:
+        case SpGeamPhase::COMPUTE:
             spgeam_compute<<<args.groups, nullptr, stream>>>(args);
             break;
-        case SpGeamPhase::ComputeGrouped:
+        case SpGeamPhase::COMPUTE_GROUPED:
             spgeam_compute_grouped<<<args.groups, nullptr, stream>>>(args);
             break;
-        case SpGeamPhase::ComputeFlat:
+        case SpGeamPhase::COMPUTE_FLAT:
             spgeam_compute_flat<<<args.groups, nullptr, stream>>>(args);
             break;
-        case SpGeamPhase::ComputeWarp:
+        case SpGeamPhase::COMPUTE_WARP:
             spgeam_compute_warp<<<args.groups, nullptr, stream>>>(args);
             break;
         default:

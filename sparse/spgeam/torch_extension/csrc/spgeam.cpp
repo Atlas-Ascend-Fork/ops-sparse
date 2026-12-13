@@ -30,10 +30,10 @@ namespace {
 namespace py = pybind11;
 using Addresses = std::array<uintptr_t, 3>;
 using Counts = std::array<uint64_t, 3>;
-std::array<std::atomic<uint64_t>, 3> calls{};
-constexpr aclsparseOperation_t kOp = ACL_SPARSE_OP_NON_TRANSPOSE;
-constexpr aclsparseSpGEAMAlg_t kDefaultAlg = ACL_SPARSE_SPGEAM_ALG_DEFAULT;
-constexpr size_t kWorkspaceAlign = 128;
+std::array<std::atomic<uint64_t>, 3> g_callCounts{};
+constexpr aclsparseOperation_t NON_TRANSPOSE = ACL_SPARSE_OP_NON_TRANSPOSE;
+constexpr aclsparseSpGEAMAlg_t DEFAULT_ALGORITHM = ACL_SPARSE_SPGEAM_ALG_DEFAULT;
+constexpr size_t WORKSPACE_ALIGNMENT = 128;
 
 void Check(aclsparseStatus_t status, const char *name)
 {
@@ -60,8 +60,8 @@ public:
     ConstSpMatGuard(const ConstSpMatGuard &) = delete;
     ConstSpMatGuard &operator=(const ConstSpMatGuard &) = delete;
 
-    aclsparseConstSpMatDescr_t *address() { return &value_; }
-    aclsparseConstSpMatDescr_t get() const { return value_; }
+    aclsparseConstSpMatDescr_t *Address() { return &value_; }
+    aclsparseConstSpMatDescr_t Get() const { return value_; }
 
 private:
     aclsparseConstSpMatDescr_t value_ = nullptr;
@@ -80,8 +80,8 @@ public:
     SpMatGuard(const SpMatGuard &) = delete;
     SpMatGuard &operator=(const SpMatGuard &) = delete;
 
-    aclsparseSpMatDescr_t *address() { return &value_; }
-    aclsparseSpMatDescr_t get() const { return value_; }
+    aclsparseSpMatDescr_t *Address() { return &value_; }
+    aclsparseSpMatDescr_t Get() const { return value_; }
 
 private:
     aclsparseSpMatDescr_t value_ = nullptr;
@@ -104,7 +104,7 @@ public:
     SpGeamDescrGuard(const SpGeamDescrGuard &) = delete;
     SpGeamDescrGuard &operator=(const SpGeamDescrGuard &) = delete;
 
-    aclsparseSpGEAMDescr_t get() const { return value_; }
+    aclsparseSpGEAMDescr_t Get() const { return value_; }
 
 private:
     aclsparseSpGEAMDescr_t value_ = nullptr;
@@ -114,7 +114,7 @@ void CreateConstCsrDescr(ConstSpMatGuard &dst, int64_t rows, int64_t cols, int64
     const at::Tensor &row, const at::Tensor &col, const at::Tensor &val,
     aclsparseIndexType_t indexType, aclDataType valueType)
 {
-    ACLSPARSE_CHECK(aclsparseCreateConstCsr(dst.address(), rows, cols, nnz,
+    ACLSPARSE_CHECK(aclsparseCreateConstCsr(dst.Address(), rows, cols, nnz,
         row.const_data_ptr(), col.const_data_ptr(), val.const_data_ptr(),
         indexType, indexType, ACL_SPARSE_INDEX_BASE_ZERO, valueType));
 }
@@ -139,7 +139,7 @@ public:
         Check(aclsparseSetStream(handle_, stream_), "aclsparseSetStream");
         index_ = index64 ? ACL_SPARSE_INDEX_64I : ACL_SPARSE_INDEX_32I;
         type_ = complex ? ACL_COMPLEX64 : ACL_FLOAT;
-        alg_ = alg1 ? ACL_SPARSE_SPGEAM_ALG1 : kDefaultAlg;
+        alg_ = alg1 ? ACL_SPARSE_SPGEAM_ALG1 : DEFAULT_ALGORITHM;
         alpha_ = Address(alpha);
         beta_ = Address(beta);
         auto create = [&](aclsparseSpMatDescr_t &dst, int64_t nnz, Addresses ptrs) {
@@ -159,8 +159,8 @@ public:
             throw std::logic_error("SpGEAM plan is closed");
         }
         size_t bytes = 0;
-        ++calls[0];
-        Check(aclsparseSpGEAM_bufferSize(handle_, kOp, kOp, alpha_, a_, beta_, b_, c_, type_, alg_, plan_, &bytes),
+        ++g_callCounts[0];
+        Check(aclsparseSpGEAM_bufferSize(handle_, NON_TRANSPOSE, NON_TRANSPOSE, alpha_, a_, beta_, b_, c_, type_, alg_, plan_, &bytes),
               "aclsparseSpGEAM_bufferSize");
         return bytes;
     }
@@ -174,8 +174,8 @@ public:
         if (c10_npu::getCurrentNPUStream(device_).stream(true) != stream_) {
             throw std::logic_error("SpGEAM current stream differs from preparation stream");
         }
-        ++calls[1];
-        Check(aclsparseSpGEAM_nnz(handle_, kOp, kOp, alpha_, a_, beta_, b_, c_, type_, alg_, plan_, Address(workspace)),
+        ++g_callCounts[1];
+        Check(aclsparseSpGEAM_nnz(handle_, NON_TRANSPOSE, NON_TRANSPOSE, alpha_, a_, beta_, b_, c_, type_, alg_, plan_, Address(workspace)),
               "aclsparseSpGEAM_nnz");
         int64_t nnz = 0;
         Check(aclsparseSpMatGetSize(c_, nullptr, nullptr, &nnz), "aclsparseSpMatGetSize");
@@ -196,8 +196,8 @@ public:
         if (c10_npu::getCurrentNPUStream(device_).stream(true) != stream_) {
             throw std::logic_error("SpGEAM current stream differs from preparation stream");
         }
-        ++calls[2];
-        Check(aclsparseSpGEAM(handle_, kOp, kOp, alpha_, a_, beta_, b_, c_, type_, alg_, plan_, Address(workspace)),
+        ++g_callCounts[2];
+        Check(aclsparseSpGEAM(handle_, NON_TRANSPOSE, NON_TRANSPOSE, alpha_, a_, beta_, b_, c_, type_, alg_, plan_, Address(workspace)),
               "aclsparseSpGEAM");
     }
 
@@ -212,7 +212,8 @@ public:
     void Close()
     {
         if (handle_ != nullptr) {
-            (void)aclsparseDestroy(handle_); // waits for its stream
+            // Wait for the handle's stream to finish.
+            (void)aclsparseDestroy(handle_);
         }
         if (plan_ != nullptr) {
             (void)aclsparseSpGEAM_destroyDescr(plan_);
@@ -239,7 +240,7 @@ private:
     aclsparseSpGEAMDescr_t plan_ = nullptr;
     aclsparseIndexType_t index_ = ACL_SPARSE_INDEX_32I;
     aclDataType type_ = ACL_FLOAT;
-    aclsparseSpGEAMAlg_t alg_ = kDefaultAlg;
+    aclsparseSpGEAMAlg_t alg_ = DEFAULT_ALGORITHM;
     const void *alpha_ = nullptr;
     const void *beta_ = nullptr;
 };
@@ -264,32 +265,32 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> SpGeamAddCsr(
         SpMatGuard matC;
         CreateConstCsrDescr(matA, rows, cols, colA.numel(), rowA, colA, valA, indexType, valueType);
         CreateConstCsrDescr(matB, rows, cols, colB.numel(), rowB, colB, valB, indexType, valueType);
-        ACLSPARSE_CHECK(aclsparseCreateCsr(matC.address(), rows, cols, 0, rowC.mutable_data_ptr(),
+        ACLSPARSE_CHECK(aclsparseCreateCsr(matC.Address(), rows, cols, 0, rowC.mutable_data_ptr(),
             nullptr, nullptr, indexType, indexType, ACL_SPARSE_INDEX_BASE_ZERO, valueType));
         SpGeamDescrGuard descr;
         const aclsparseHandle_t handle = context.handle();
         const void *alphaPtr = alphaHost.const_data_ptr();
         const void *betaPtr = betaHost.const_data_ptr();
         size_t bytes = 0;
-        ++calls[0];
-        ACLSPARSE_CHECK(aclsparseSpGEAM_bufferSize(handle, kOp, kOp, alphaPtr, matA.get(), betaPtr,
-            matB.get(), matC.get(), valueType, kDefaultAlg, descr.get(), &bytes));
-        cann_ops_sparse::AclSparseWorkspace workspace(context, valA, bytes + kWorkspaceAlign - 1);
+        ++g_callCounts[0];
+        ACLSPARSE_CHECK(aclsparseSpGEAM_bufferSize(handle, NON_TRANSPOSE, NON_TRANSPOSE, alphaPtr, matA.Get(), betaPtr,
+            matB.Get(), matC.Get(), valueType, DEFAULT_ALGORITHM, descr.Get(), &bytes));
+        cann_ops_sparse::AclSparseWorkspace workspace(context, valA, bytes + WORKSPACE_ALIGNMENT - 1);
         const uintptr_t rawWs = reinterpret_cast<uintptr_t>(workspace.data());
-        void *alignedWs = reinterpret_cast<void *>((rawWs + kWorkspaceAlign - 1) & ~(kWorkspaceAlign - 1));
-        ++calls[1];
-        ACLSPARSE_CHECK(aclsparseSpGEAM_nnz(handle, kOp, kOp, alphaPtr, matA.get(), betaPtr,
-            matB.get(), matC.get(), valueType, kDefaultAlg, descr.get(), alignedWs));
+        void *alignedWs = reinterpret_cast<void *>((rawWs + WORKSPACE_ALIGNMENT - 1) & ~(WORKSPACE_ALIGNMENT - 1));
+        ++g_callCounts[1];
+        ACLSPARSE_CHECK(aclsparseSpGEAM_nnz(handle, NON_TRANSPOSE, NON_TRANSPOSE, alphaPtr, matA.Get(), betaPtr,
+            matB.Get(), matC.Get(), valueType, DEFAULT_ALGORITHM, descr.Get(), alignedWs));
         int64_t nnz = 0;
-        ACLSPARSE_CHECK(aclsparseSpMatGetSize(matC.get(), nullptr, nullptr, &nnz));
+        ACLSPARSE_CHECK(aclsparseSpMatGetSize(matC.Get(), nullptr, nullptr, &nnz));
         at::Tensor colC = at::empty({nnz}, colA.options());
         at::Tensor valC = at::empty({nnz}, valA.options());
         context.RecordTensors(colC, valC);
-        ACLSPARSE_CHECK(aclsparseCsrSetPointers(matC.get(), rowC.mutable_data_ptr(),
+        ACLSPARSE_CHECK(aclsparseCsrSetPointers(matC.Get(), rowC.mutable_data_ptr(),
             colC.mutable_data_ptr(), valC.mutable_data_ptr()));
-        ++calls[2];
-        ACLSPARSE_CHECK(aclsparseSpGEAM(handle, kOp, kOp, alphaPtr, matA.get(), betaPtr,
-            matB.get(), matC.get(), valueType, kDefaultAlg, descr.get(), alignedWs));
+        ++g_callCounts[2];
+        ACLSPARSE_CHECK(aclsparseSpGEAM(handle, NON_TRANSPOSE, NON_TRANSPOSE, alphaPtr, matA.Get(), betaPtr,
+            matB.Get(), matC.Get(), valueType, DEFAULT_ALGORITHM, descr.Get(), alignedWs));
         return std::make_tuple(std::move(rowC), std::move(colC), std::move(valC));
     });
 }
@@ -312,5 +313,5 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, module)
                                 const at::Tensor &values, std::vector<int64_t> shape) {
         at::sparse_csr::get_sparse_csr_impl(out)->set_member_tensors(row, col, values, at::IntArrayRef(shape));
     });
-    module.def("call_counts", []() -> Counts { return {calls[0].load(), calls[1].load(), calls[2].load()}; });
+    module.def("call_counts", []() -> Counts { return {g_callCounts[0].load(), g_callCounts[1].load(), g_callCounts[2].load()}; });
 }

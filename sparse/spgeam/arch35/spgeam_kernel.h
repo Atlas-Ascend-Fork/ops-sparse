@@ -13,32 +13,58 @@
 #pragma once
 #include <cstdint>
 
-constexpr uint32_t kRowWidthMask = 0x3fffffffU;
-constexpr uint32_t kIrregularInputWidths = 0x80000000U;
-constexpr uint32_t kNotSingleSubstitution = 0x40000000U;
+constexpr uint32_t ROW_WIDTH_MASK = 0x3fffffffU;
+constexpr uint32_t IRREGULAR_INPUT_WIDTHS = 0x80000000U;
+constexpr uint32_t NOT_SINGLE_SUBSTITUTION = 0x40000000U;
 
 // Trivially copyable launch arguments. Each address names caller-owned GM.
 struct SpGeamArgs {
-    uint64_t rowA, colA, valA, rowB, colB, valB, rowC, colC, valC, workspace;
-    uint64_t rows, rowScale;
-    uint32_t outputSize, lanesPerRow, laneShift, inputShift, uniformWidth, widthA, widthB;
+    uint64_t rowA;
+    uint64_t colA;
+    uint64_t valA;
+    uint64_t rowB;
+    uint64_t colB;
+    uint64_t valB;
+    uint64_t rowC;
+    uint64_t colC;
+    uint64_t valC;
+    uint64_t workspace;
+    uint64_t rows;
+    uint64_t rowScale;
+    uint32_t outputSize;
+    uint32_t lanesPerRow;
+    uint32_t laneShift;
+    uint32_t inputShift;
+    uint32_t uniformWidth;
+    uint32_t widthA;
+    uint32_t widthB;
     uint32_t groups;
     int32_t base;
-    bool index64, complex, activeA, activeB, packedTotals, regularInputs, tryUniformOffsets, certifyBlockTotals;
-    float ar, ai, br, bi;
+    bool index64;
+    bool complex;
+    bool activeA;
+    bool activeB;
+    bool packedTotals;
+    bool regularInputs;
+    bool tryUniformOffsets;
+    bool certifyBlockTotals;
+    float alphaReal;
+    float alphaImag;
+    float betaReal;
+    float betaImag;
 };
 
 enum class SpGeamPhase {
-    Count,
-    Scan,
-    Offsets,
-    Compute,
-    CountScan,
-    ComputeWarp,
-    ComputeFlat,
-    ComputeGrouped,
-    CountScanShort,
-    CountScanShifted
+    COUNT,
+    SCAN,
+    OFFSETS,
+    COMPUTE,
+    COUNT_SCAN,
+    COMPUTE_WARP,
+    COMPUTE_FLAT,
+    COMPUTE_GROUPED,
+    COUNT_SCAN_SHORT,
+    COUNT_SCAN_SHIFTED
 };
 
 bool SpGeamLaunch(SpGeamPhase phase, const SpGeamArgs &args, void *stream);

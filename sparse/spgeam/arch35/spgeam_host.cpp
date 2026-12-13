@@ -16,7 +16,7 @@
 #include "securec.h"
 #include "spgeam_kernel.h"
 #include <algorithm>
-#include <limits>
+#include <cstdint>
 #include <new>
 #include <string>
 #include <tuple>
@@ -26,15 +26,32 @@ constexpr auto OK = ACL_SPARSE_STATUS_SUCCESS;
 constexpr auto Invalid = ACL_SPARSE_STATUS_INVALID_VALUE;
 constexpr auto Unsupported = ACL_SPARSE_STATUS_NOT_SUPPORTED;
 constexpr auto TooLarge = ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES;
-constexpr uint32_t kSignature = 0x4745414d;
-constexpr uint64_t kMaxGroups = 128;
+constexpr uint32_t DESCRIPTOR_SIGNATURE = 0x4745414d;
+constexpr uint64_t MAX_GROUPS = 128;
+constexpr uint32_t MIN_CONCENTRATED_ROW_NNZ = 16;
+constexpr uint64_t CONCENTRATED_SHARE_DENOMINATOR = 4;
+constexpr uint64_t MIN_NNZ_FOR_PARALLEL_COMPUTE = 256;
+constexpr uint64_t MIN_AVG_NNZ_FOR_WARP = 4;
+constexpr uint64_t ROWS_PER_WARP_BLOCK = 4;
 
 struct Pattern {
     aclsparseHandle_t handle;
-    aclsparseConstSpMatDescr_t a, b, c;
-    uint64_t epoch, genA, genB, rows, cols, nnzA, nnzB;
-    int type, index, base, alg;
-    bool activeA, activeB;
+    aclsparseConstSpMatDescr_t a;
+    aclsparseConstSpMatDescr_t b;
+    aclsparseConstSpMatDescr_t c;
+    uint64_t epoch;
+    uint64_t genA;
+    uint64_t genB;
+    uint64_t rows;
+    uint64_t cols;
+    uint64_t nnzA;
+    uint64_t nnzB;
+    int type;
+    int index;
+    int base;
+    int alg;
+    bool activeA;
+    bool activeB;
 
     auto members() const
     {
@@ -47,7 +64,7 @@ enum class Stage { Empty, Queried, Counted };
 } // namespace
 
 struct aclsparseSpGEAMDescr {
-    uint32_t signature = kSignature;
+    uint32_t signature = DESCRIPTOR_SIGNATURE;
     Stage stage = Stage::Empty;
     Pattern pattern{};
     void *rowC = nullptr;
@@ -186,7 +203,7 @@ aclsparseStatus_t ValidateCallDescriptors(const Call &p)
     if (p.handle->signature != kAclSparseHandleSignature) {
         return ACL_SPARSE_STATUS_NOT_INITIALIZED;
     }
-    if (p.alpha == nullptr || p.beta == nullptr || p.state == nullptr || p.state->signature != kSignature) {
+    if (p.alpha == nullptr || p.beta == nullptr || p.state == nullptr || p.state->signature != DESCRIPTOR_SIGNATURE) {
         return Invalid;
     }
     if (p.a == nullptr || p.b == nullptr || p.c == nullptr || p.c == p.a || p.c == p.b) {
@@ -236,7 +253,7 @@ aclsparseStatus_t PopulateArgs(const Call &p, SpGeamArgs &args, Pattern &pattern
     args.rows = p.a->rows;
     const uint64_t rowsPerGroup = args.rows <= 128 ? 128 : 32;
     const uint64_t groupCount = std::max(uint64_t{1}, (args.rows + rowsPerGroup - 1) / rowsPerGroup);
-    args.groups = static_cast<uint32_t>(std::min(kMaxGroups, groupCount));
+    args.groups = static_cast<uint32_t>(std::min(MAX_GROUPS, groupCount));
     if (args.rows > SIZE_MAX / sizeof(uint64_t) - args.groups - 1) {
         return TooLarge;
     }
@@ -253,12 +270,12 @@ aclsparseStatus_t PopulateArgs(const Call &p, SpGeamArgs &args, Pattern &pattern
     args.base = p.a->baseType;
     args.index64 = (p.a->ptrType == ACL_SPARSE_INDEX_64I);
     args.complex = (p.type == ACL_COMPLEX64);
-    if (!CopyScalar(p.alpha, args.complex, args.ar, args.ai) ||
-        !CopyScalar(p.beta, args.complex, args.br, args.bi)) {
+    if (!CopyScalar(p.alpha, args.complex, args.alphaReal, args.alphaImag) ||
+        !CopyScalar(p.beta, args.complex, args.betaReal, args.betaImag)) {
         return ACL_SPARSE_STATUS_INTERNAL_ERROR;
     }
-    args.activeA = (args.ar != 0.0f || args.ai != 0.0f);
-    args.activeB = (args.br != 0.0f || args.bi != 0.0f);
+    args.activeA = (args.alphaReal != 0.0f || args.alphaImag != 0.0f);
+    args.activeB = (args.betaReal != 0.0f || args.betaImag != 0.0f);
     pattern = {p.handle, p.a, p.b, p.c, p.handle->stream_epoch, p.a->structureGeneration,
                p.b->structureGeneration, p.a->rows, p.a->cols, p.a->nnz, p.b->nnz,
                p.type, p.a->ptrType, args.base, p.alg, args.activeA, args.activeB};
@@ -300,7 +317,7 @@ aclsparseStatus_t Launch(SpGeamPhase phase, const SpGeamArgs &args, aclrtStream 
 // For a partial final block we use the stronger uniform-row certificate.
 bool CertifiedOffsets(const SpGeamArgs &args, const uint64_t *records, uint64_t &packed)
 {
-    const uint32_t firstWidth = static_cast<uint32_t>(records[0] >> 32) & kRowWidthMask;
+    const uint32_t firstWidth = static_cast<uint32_t>(records[0] >> 32) & ROW_WIDTH_MASK;
     const uint32_t firstSum = static_cast<uint32_t>(records[0]);
     const uint64_t rowsPerBlock = (args.rows + args.groups - 1) / args.groups;
     uint32_t longest = 0;
@@ -312,7 +329,7 @@ bool CertifiedOffsets(const SpGeamArgs &args, const uint64_t *records, uint64_t 
         }
         const uint64_t count = std::min(rowsPerBlock, args.rows - first);
         const uint32_t info = static_cast<uint32_t>(records[group] >> 32);
-        const uint32_t width = info & kRowWidthMask;
+        const uint32_t width = info & ROW_WIDTH_MASK;
         const uint32_t sum = static_cast<uint32_t>(records[group]);
         const bool mismatch =
             args.certifyBlockTotals ? (sum != firstSum) : (width != firstWidth || sum != count * width);
@@ -320,7 +337,7 @@ bool CertifiedOffsets(const SpGeamArgs &args, const uint64_t *records, uint64_t 
             return false;
         }
         longest = std::max(longest, width);
-        flags |= info & ~kRowWidthMask;
+        flags |= info & ~ROW_WIDTH_MASK;
     }
     packed = (uint64_t(flags | longest) << 32) | records[args.groups];
     return true;
@@ -351,32 +368,36 @@ aclsparseStatus_t LaunchComputeGrouped(const Call &p, SpGeamArgs &args, uint32_t
         args.rows = p.state->compactRows;
         args.widthA = longest - 1;
         args.inputShift = static_cast<uint32_t>(__builtin_ctz(args.widthA));
-        args.groups = static_cast<uint32_t>(std::min(kMaxGroups, (p.a->nnz + 511) / 512));
-        return Launch(SpGeamPhase::ComputeGrouped, args, p.handle->stream);
+        args.groups = static_cast<uint32_t>(std::min(MAX_GROUPS, (p.a->nnz + 511) / 512));
+        return Launch(SpGeamPhase::COMPUTE_GROUPED, args, p.handle->stream);
     }
     const uint32_t rowsPerBlock = 512 / args.lanesPerRow;
-    args.groups = static_cast<uint32_t>(std::min(kMaxGroups, (args.rows + rowsPerBlock - 1) / rowsPerBlock));
-    return Launch(SpGeamPhase::ComputeGrouped, args, p.handle->stream);
+    args.groups = static_cast<uint32_t>(std::min(MAX_GROUPS, (args.rows + rowsPerBlock - 1) / rowsPerBlock));
+    return Launch(SpGeamPhase::COMPUTE_GROUPED, args, p.handle->stream);
 }
 
 aclsparseStatus_t LaunchCompute(const Call &p, SpGeamArgs &args, bool narrowCount)
 {
     const uint32_t longest = p.state->longestRow;
-    const bool concentrated = (longest >= 16 && uint64_t(longest) * 4 >= p.c->nnz);
-    if (narrowCount && args.rows != 0 && args.rows <= INT32_MAX && (p.c->nnz >= 256 || concentrated)) {
+    const bool concentrated = (longest >= MIN_CONCENTRATED_ROW_NNZ &&
+        uint64_t(longest) * CONCENTRATED_SHARE_DENOMINATOR >= p.c->nnz);
+    if (narrowCount && args.rows != 0 && args.rows <= INT32_MAX &&
+        (p.c->nnz >= MIN_NNZ_FOR_PARALLEL_COMPUTE || concentrated)) {
         args.outputSize = static_cast<uint32_t>(p.c->nnz);
         if (longest == 0 || concentrated) {
             args.rowScale = (args.rows << 32) / args.outputSize;
-            args.groups = static_cast<uint32_t>(std::min(kMaxGroups, (p.c->nnz + 127) / 128));
-            return Launch(SpGeamPhase::ComputeFlat, args, p.handle->stream);
+            args.groups = static_cast<uint32_t>(std::min(MAX_GROUPS, (p.c->nnz + 127) / 128));
+            return Launch(SpGeamPhase::COMPUTE_FLAT, args, p.handle->stream);
         }
         return LaunchComputeGrouped(p, args, longest);
     }
-    if (p.c->nnz != 0 && narrowCount && (p.c->nnz >= 256 || p.c->nnz / args.rows >= 4)) {
-        args.groups = static_cast<uint32_t>(std::min(kMaxGroups, (args.rows + 3) / 4));
-        return Launch(SpGeamPhase::ComputeWarp, args, p.handle->stream);
+    if (p.c->nnz != 0 && narrowCount &&
+        (p.c->nnz >= MIN_NNZ_FOR_PARALLEL_COMPUTE || p.c->nnz / args.rows >= MIN_AVG_NNZ_FOR_WARP)) {
+        args.groups = static_cast<uint32_t>(std::min(MAX_GROUPS,
+            (args.rows + ROWS_PER_WARP_BLOCK - 1) / ROWS_PER_WARP_BLOCK));
+        return Launch(SpGeamPhase::COMPUTE_WARP, args, p.handle->stream);
     }
-    return p.c->nnz != 0 ? Launch(SpGeamPhase::Compute, args, p.handle->stream) : OK;
+    return p.c->nnz != 0 ? Launch(SpGeamPhase::COMPUTE, args, p.handle->stream) : OK;
 }
 
 SpGeamPhase SelectCountScanPhase(const SpGeamArgs &args)
@@ -384,12 +405,12 @@ SpGeamPhase SelectCountScanPhase(const SpGeamArgs &args)
     const bool equalWidth = (args.widthA == args.widthB);
     const bool checkParity = equalWidth &&
         (args.index64 ? (args.widthA >= 4 && args.widthA <= 8) : (args.widthA >= 16 && args.widthA <= 32));
-    SpGeamPhase phase = checkParity ? SpGeamPhase::CountScanShort : SpGeamPhase::CountScan;
+    SpGeamPhase phase = checkParity ? SpGeamPhase::COUNT_SCAN_SHORT : SpGeamPhase::COUNT_SCAN;
     // These schedules assign several rows per lane. Certify shifted runs
     // before counting their intersection one column at a time.
-    const bool shiftedSchedule = (args.rows >= kMaxGroups * 32 || (args.groups == 1 && args.rows > 32));
+    const bool shiftedSchedule = (args.rows >= MAX_GROUPS * 32 || (args.groups == 1 && args.rows > 32));
     if (shiftedSchedule && args.index64 && equalWidth && args.widthA > 8 && args.widthA <= 32) {
-        phase = SpGeamPhase::CountScanShifted;
+        phase = SpGeamPhase::COUNT_SCAN_SHIFTED;
     }
     return phase;
 }
@@ -399,7 +420,7 @@ aclsparseStatus_t RunBoundedNnz(
 {
     aclsparseStatus_t status = Launch(SelectCountScanPhase(args), args, p.handle->stream);
     if (status == OK && args.tryUniformOffsets) {
-        uint64_t records[kMaxGroups + 1];
+        uint64_t records[MAX_GROUPS + 1];
         const size_t size = (args.groups + 1) * sizeof(uint64_t);
         auto *blockTotals = static_cast<uint64_t *>(workspace) + args.rows;
         if (aclrtSynchronizeStream(p.handle->stream) != ACL_SUCCESS ||
@@ -409,14 +430,14 @@ aclsparseStatus_t RunBoundedNnz(
         offsetsReady = CertifiedOffsets(args, records, nnz);
     }
     if (status == OK && args.groups > 1 && !offsetsReady) {
-        status = Launch(SpGeamPhase::Offsets, args, p.handle->stream);
+        status = Launch(SpGeamPhase::OFFSETS, args, p.handle->stream);
     }
     return status;
 }
 
 aclsparseStatus_t RunWideNnz(const Call &p, const SpGeamArgs &args)
 {
-    for (auto phase : {SpGeamPhase::Count, SpGeamPhase::Scan, SpGeamPhase::Offsets}) {
+    for (auto phase : {SpGeamPhase::COUNT, SpGeamPhase::SCAN, SpGeamPhase::OFFSETS}) {
         const aclsparseStatus_t status = Launch(phase, args, p.handle->stream);
         if (status != OK) {
             return status;
@@ -428,7 +449,7 @@ aclsparseStatus_t RunWideNnz(const Call &p, const SpGeamArgs &args)
 uint32_t DetectCompactRows(
     const Call &p, const SpGeamArgs &args, bool bounded, uint32_t info, uint32_t longest, uint64_t nnz)
 {
-    if (!bounded || (info & kNotSingleSubstitution) != 0 || !args.activeA || !args.activeB) {
+    if (!bounded || (info & NOT_SINGLE_SUBSTITUTION) != 0 || !args.activeA || !args.activeB) {
         return 0;
     }
     if (longest < 3 || ((longest - 1) & (longest - 2)) != 0 || p.a->nnz != p.b->nnz || nnz <= p.a->nnz) {
@@ -446,8 +467,8 @@ uint32_t DetectCompactRows(
 aclsparseStatus_t PublishNnzResult(const Call &p, const SpGeamArgs &args, bool bounded, uint64_t rawNnz)
 {
     const uint32_t info = static_cast<uint32_t>(rawNnz >> 32);
-    const bool regularInputs = bounded && ((info & kIrregularInputWidths) == 0);
-    const uint32_t longest = bounded ? (info & kRowWidthMask) : 0;
+    const bool regularInputs = bounded && ((info & IRREGULAR_INPUT_WIDTHS) == 0);
+    const uint32_t longest = bounded ? (info & ROW_WIDTH_MASK) : 0;
     const uint64_t nnz = bounded ? static_cast<uint32_t>(rawNnz) : rawNnz;
     const uint64_t maxIndex = args.index64 ? INT64_MAX : INT32_MAX;
     if (nnz > maxIndex - args.base || nnz > SIZE_MAX / (args.complex || args.index64 ? 8 : 4)) {
@@ -469,7 +490,7 @@ aclsparseStatus_t RunNnz(const Call &p, SpGeamArgs &args, void *workspace, bool 
     p.state->stage = Stage::Queried;
     // The one-warp scan handles up to 128 rows per block and uses 32-bit
     // shuffle registers. Wider ranges keep the fully 64-bit scan path.
-    const bool bounded = args.rows <= kMaxGroups * 128 && narrowCount && (p.a->nnz + p.b->nnz <= kRowWidthMask);
+    const bool bounded = args.rows <= MAX_GROUPS * 128 && narrowCount && (p.a->nnz + p.b->nnz <= ROW_WIDTH_MASK);
     args.packedTotals = bounded;
     args.tryUniformOffsets = bounded && args.groups > 1 &&
         (!args.activeA || p.a->nnz % args.rows == 0) && (!args.activeB || p.b->nnz % args.rows == 0);
@@ -524,7 +545,7 @@ aclsparseStatus_t aclsparseSpGEAM_createDescr(aclsparseSpGEAMDescr_t *out)
 
 aclsparseStatus_t aclsparseSpGEAM_destroyDescr(aclsparseSpGEAMDescr_t state)
 {
-    if (state == nullptr || state->signature != kSignature) {
+    if (state == nullptr || state->signature != DESCRIPTOR_SIGNATURE) {
         return Invalid;
     }
     state->signature = 0;
