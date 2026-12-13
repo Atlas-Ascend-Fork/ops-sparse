@@ -41,4 +41,4 @@ enum class SpGeamPhase {
     CountScanShifted
 };
 
-void SpGeamLaunch(SpGeamPhase phase, const SpGeamArgs &args, void *stream);
+bool SpGeamLaunch(SpGeamPhase phase, const SpGeamArgs &args, void *stream);

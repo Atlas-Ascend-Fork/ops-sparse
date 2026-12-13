@@ -1285,7 +1285,7 @@ extern "C" __global__ __aicore__ void spgeam_compute_grouped(SpGeamArgs args)
     DispatchIndex<SpGeamPhase::ComputeGrouped>(args);
 }
 
-void SpGeamLaunch(SpGeamPhase phase, const SpGeamArgs &args, void *stream)
+bool SpGeamLaunch(SpGeamPhase phase, const SpGeamArgs &args, void *stream)
 {
     switch (phase) {
         case SpGeamPhase::CountScan:
@@ -1318,5 +1318,8 @@ void SpGeamLaunch(SpGeamPhase phase, const SpGeamArgs &args, void *stream)
         case SpGeamPhase::ComputeWarp:
             spgeam_compute_warp<<<args.groups, nullptr, stream>>>(args);
             break;
+        default:
+            return false;
     }
+    return true;
 }

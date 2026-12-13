@@ -12,11 +12,13 @@
 
 #include "aclsparse_descr_internal.h"
 #include "aclsparse_handle_internal.h"
+#include "log/log.h"
 #include "securec.h"
 #include "spgeam_kernel.h"
 #include <algorithm>
 #include <limits>
 #include <new>
+#include <string>
 #include <tuple>
 
 namespace {
@@ -198,11 +200,24 @@ aclsparseStatus_t ValidateCallDescriptors(const Call &p)
 
 aclsparseStatus_t ValidateCallEnumsAndSupport(const Call &p)
 {
-    const bool badAlg = (p.alg != ACL_SPARSE_SPGEAM_ALG_DEFAULT && p.alg != ACL_SPARSE_SPGEAM_ALG1);
-    const bool badBase = (p.a->baseType != ACL_SPARSE_INDEX_BASE_ZERO && p.a->baseType != ACL_SPARSE_INDEX_BASE_ONE);
-    const bool badOp = (static_cast<unsigned>(p.opA) > ACL_SPARSE_OP_CONJUGATE_TRANSPOSE ||
-                        static_cast<unsigned>(p.opB) > ACL_SPARSE_OP_CONJUGATE_TRANSPOSE);
-    if (badAlg || badBase || badOp) {
+    if (p.alg != ACL_SPARSE_SPGEAM_ALG_DEFAULT && p.alg != ACL_SPARSE_SPGEAM_ALG1) {
+        OP_LOGE_WITH_INVALID_ATTR("aclsparseSpGEAM", "alg", std::to_string(p.alg),
+            "ACL_SPARSE_SPGEAM_ALG_DEFAULT or ACL_SPARSE_SPGEAM_ALG1");
+        return Invalid;
+    }
+    if (p.a->baseType != ACL_SPARSE_INDEX_BASE_ZERO && p.a->baseType != ACL_SPARSE_INDEX_BASE_ONE) {
+        OP_LOGE_WITH_INVALID_ATTR("aclsparseSpGEAM", "matA.indexBase", std::to_string(p.a->baseType),
+            "ACL_SPARSE_INDEX_BASE_ZERO or ACL_SPARSE_INDEX_BASE_ONE");
+        return Invalid;
+    }
+    if (static_cast<unsigned>(p.opA) > ACL_SPARSE_OP_CONJUGATE_TRANSPOSE) {
+        OP_LOGE_WITH_INVALID_ATTR("aclsparseSpGEAM", "opA", std::to_string(p.opA),
+            "ACL_SPARSE_OP_NON_TRANSPOSE, ACL_SPARSE_OP_TRANSPOSE or ACL_SPARSE_OP_CONJUGATE_TRANSPOSE");
+        return Invalid;
+    }
+    if (static_cast<unsigned>(p.opB) > ACL_SPARSE_OP_CONJUGATE_TRANSPOSE) {
+        OP_LOGE_WITH_INVALID_ATTR("aclsparseSpGEAM", "opB", std::to_string(p.opB),
+            "ACL_SPARSE_OP_NON_TRANSPOSE, ACL_SPARSE_OP_TRANSPOSE or ACL_SPARSE_OP_CONJUGATE_TRANSPOSE");
         return Invalid;
     }
     const bool unsupOp = (p.opA != ACL_SPARSE_OP_NON_TRANSPOSE || p.opB != ACL_SPARSE_OP_NON_TRANSPOSE);
@@ -272,7 +287,11 @@ aclsparseStatus_t Prepare(const Call &p, SpGeamArgs &args, Pattern &pattern, siz
 aclsparseStatus_t Launch(SpGeamPhase phase, const SpGeamArgs &args, aclrtStream stream)
 {
     (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
-    SpGeamLaunch(phase, args, stream);
+    if (!SpGeamLaunch(phase, args, stream)) {
+        OP_LOGE_WITHOUT_REPORT("aclsparseSpGEAM", "No kernel was dispatched for internal phase %d.",
+            static_cast<int>(phase));
+        return ACL_SPARSE_STATUS_EXECUTION_FAILED;
+    }
     return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL) == ACL_SUCCESS ? OK : ACL_SPARSE_STATUS_EXECUTION_FAILED;
 }
 

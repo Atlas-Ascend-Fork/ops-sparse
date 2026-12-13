@@ -337,6 +337,8 @@ void CheckInvalidBasicQueries(aclsparseHandle_t handle, DeviceBuffer &va, aclspa
     EXPECT_EQ(query(&uninitialized, noTranspose, &alpha, b, c, ACL_FLOAT), ACL_SPARSE_STATUS_NOT_INITIALIZED);
     // Operation 3 is the unused bit pattern after the three public values.
     EXPECT_EQ(query(handle, static_cast<aclsparseOperation_t>(3), &alpha, b, c, ACL_FLOAT), invalid);
+    EXPECT_EQ(aclsparseSpGEAM_bufferSize(handle, noTranspose, static_cast<aclsparseOperation_t>(3),
+        &alpha, a, &beta, b, c, ACL_FLOAT, alg, plan, &bytes), invalid);
     EXPECT_EQ(query(handle, noTranspose, nullptr, b, c, ACL_FLOAT), invalid);
     EXPECT_EQ(query(handle, noTranspose, &alpha, b, a, ACL_FLOAT), invalid);
     EXPECT_EQ(query(handle, ACL_SPARSE_OP_TRANSPOSE, &alpha, b, c, ACL_FLOAT), unsupported);
