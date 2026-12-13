@@ -153,7 +153,7 @@ static int32_t MapValueType(aclDataType valueType)
 }
 
 static aclsparseStatus_t BuildScatterTiling(
-    const aclsparseSpVecDescr *xInner, ScatterTilingData &tiling)
+    const aclsparseSpVecDescr *xInner, const aclsparseDnVecDescr *yInner, ScatterTilingData &tiling)
 {
     constexpr uint64_t kScatterNnzUpperLimit =
         static_cast<uint64_t>(std::numeric_limits<uint32_t>::max());
@@ -178,6 +178,13 @@ static aclsparseStatus_t BuildScatterTiling(
         useNumBlocks = 1;
     }
 
+    // The descriptor validates the element span. Check the byte span before scaling indices.
+    const size_t elementBytes = aclDataTypeSize(yInner->valueType);
+    if (elementBytes == 0 || (yInner->nums > 1 && static_cast<uint64_t>(yInner->stride) >
+        (std::numeric_limits<size_t>::max() / elementBytes - 1) / (yInner->nums - 1))) {
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    tiling.yStride = static_cast<uint64_t>(yInner->stride);
     tiling.nnz = xInner->nnz;
     tiling.idxBase = (xInner->idxBase == ACL_SPARSE_INDEX_BASE_ONE) ? 1 : 0;
     tiling.idxType = (xInner->idxType == ACL_SPARSE_INDEX_64I)
@@ -208,7 +215,7 @@ static aclsparseStatus_t LaunchScatterKernel(
     }
 
     ScatterTilingData tiling{};
-    aclsparseStatus_t st = BuildScatterTiling(xInner, tiling);
+    aclsparseStatus_t st = BuildScatterTiling(xInner, yInner, tiling);
     if (st != ACL_SPARSE_STATUS_SUCCESS) {
         return st;
     }

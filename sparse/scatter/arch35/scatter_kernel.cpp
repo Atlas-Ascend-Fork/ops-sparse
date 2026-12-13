@@ -20,7 +20,7 @@
 #include "simt_api/asc_simt.h"
 #include "scatter_kernel.h"
 
-/// Y[X.indices[i] - idxBase] = X.values[i]
+/// Y[(X.indices[i] - idxBase) * yStride] = X.values[i]
 /// Unrolled grid-stride hides GM latency (esp. 8-byte complex64 random writes).
 template <typename ValT, typename IdxT>
 __simt_vf__ __aicore__ __launch_bounds__(kScatterMaxThreadsPerBlock) inline void
@@ -29,7 +29,7 @@ ScatterSimtCompute(
     __gm__ const IdxT *indices,
     __gm__ const ValT *values,
     __gm__ ValT *yVec,
-    IdxT idxBase)
+    IdxT idxBase, uint64_t yStride)
 {
     const uint64_t tid = static_cast<uint64_t>(blockIdx.x) * static_cast<uint64_t>(blockDim.x)
                          + static_cast<uint64_t>(threadIdx.x);
@@ -42,7 +42,7 @@ ScatterSimtCompute(
             const uint64_t i = base + static_cast<uint64_t>(u) * gridStride;
             if (i < nnz) {
                 const IdxT idx = indices[i] - idxBase;
-                yVec[idx] = values[i];
+                yVec[static_cast<uint64_t>(idx) * yStride] = values[i];
             }
         }
     }
@@ -61,7 +61,7 @@ __aicore__ inline void DispatchScatterByValType(
             (__gm__ const IdxT *)gmIndices,
             (__gm__ const float *)gmValues,
             (__gm__ float *)gmYVec,
-            IdxT(tiling.idxBase));
+            IdxT(tiling.idxBase), tiling.yStride);
     } else if (tiling.valType == SCATTER_VAL_FP16) {
         asc_vf_call<ScatterSimtCompute<half, IdxT>>(
             blockDim,
@@ -69,7 +69,7 @@ __aicore__ inline void DispatchScatterByValType(
             (__gm__ const IdxT *)gmIndices,
             (__gm__ const half *)gmValues,
             (__gm__ half *)gmYVec,
-            IdxT(tiling.idxBase));
+            IdxT(tiling.idxBase), tiling.yStride);
     } else if (tiling.valType == SCATTER_VAL_BF16) {
         asc_vf_call<ScatterSimtCompute<bfloat16_t, IdxT>>(
             blockDim,
@@ -77,7 +77,7 @@ __aicore__ inline void DispatchScatterByValType(
             (__gm__ const IdxT *)gmIndices,
             (__gm__ const bfloat16_t *)gmValues,
             (__gm__ bfloat16_t *)gmYVec,
-            IdxT(tiling.idxBase));
+            IdxT(tiling.idxBase), tiling.yStride);
     } else if (tiling.valType == SCATTER_VAL_INT8) {
         asc_vf_call<ScatterSimtCompute<int8_t, IdxT>>(
             blockDim,
@@ -85,7 +85,7 @@ __aicore__ inline void DispatchScatterByValType(
             (__gm__ const IdxT *)gmIndices,
             (__gm__ const int8_t *)gmValues,
             (__gm__ int8_t *)gmYVec,
-            IdxT(tiling.idxBase));
+            IdxT(tiling.idxBase), tiling.yStride);
     } else {  // SCATTER_VAL_COMPLEX64 — 8-byte lane copy
         asc_vf_call<ScatterSimtCompute<uint64_t, IdxT>>(
             blockDim,
@@ -93,7 +93,7 @@ __aicore__ inline void DispatchScatterByValType(
             (__gm__ const IdxT *)gmIndices,
             (__gm__ const uint64_t *)gmValues,
             (__gm__ uint64_t *)gmYVec,
-            IdxT(tiling.idxBase));
+            IdxT(tiling.idxBase), tiling.yStride);
     }
 }
 

@@ -14,6 +14,7 @@ This API is a Generic API (descriptor mode), aligned with cuSPARSE `cusparseScat
 
 Key semantics:
 
+- **Dense vector stride (arch35)**: With a positive element stride set by `aclsparseDnVecSetStride`, Scatter writes at physical offset `(indices[i] - idxBase) * stride`. Allocate at least `(Y.nums - 1) * stride + 1` elements for a nonempty vector. Padding stays unchanged. The default stride is 1.
 - **idxBase handling**: when `X.idxBase = ACL_SPARSE_INDEX_BASE_ONE`, `indices` is 1-based, and 1 is subtracted when accessing `Y` internally; when `X.idxBase = ACL_SPARSE_INDEX_BASE_ZERO`, `indices` is used directly.
 - **Index order**: `indices` can be unsorted, and the operator does not rely on sorting assumptions.
 - **Duplicate indexes**: when the `indices[i]` of multiple `i` point to the same position, the final written value is the last completed write (last-write-wins). Due to multi-threaded concurrent execution, **the behavior is non-deterministic**, consistent with cuSPARSE.

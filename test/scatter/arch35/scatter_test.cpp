@@ -1214,4 +1214,31 @@ TEST_F(ScatterExceptionTest, Nnz0NullYValues) {
     aclsparseDestroyDnVec(dnVecDescr);
 }
 
+TEST_F(ScatterExceptionTest, DenseStridePreservesPadding) {
+    const float values[] = {4.0f, 9.0f};
+    auto dValues = DeviceBuffer::copyFrom(values, sizeof(values));
+    for (int32_t base : {0, 1}) {
+        const int32_t indices[] = {base + 1, base + 3};
+        auto dIndices = DeviceBuffer::copyFrom(indices, sizeof(indices));
+        auto sparse = SpVecManager::create(4, 2, dIndices.raw(), dValues.raw(), ACL_SPARSE_INDEX_32I,
+            base == 0 ? ACL_SPARSE_INDEX_BASE_ZERO : ACL_SPARSE_INDEX_BASE_ONE, ACL_FLOAT);
+        for (int64_t stride : {1, 2, 3}) {
+            SCOPED_TRACE(base);
+            SCOPED_TRACE(stride);
+            std::vector<float> storage(4 * stride, -1.0f);
+            const size_t bytes = storage.size() * sizeof(float);
+            auto dY = DeviceBuffer::copyFrom(storage.data(), bytes);
+            auto dense = DnVecManager::create(4, dY.raw(), ACL_FLOAT);
+            ASSERT_EQ(aclsparseDnVecSetStride(dense.get(), stride), ACL_SPARSE_STATUS_SUCCESS);
+            ASSERT_EQ(aclsparseScatter(handle_->get(), sparse.cget(), dense.get()), ACL_SPARSE_STATUS_SUCCESS);
+            ASSERT_EQ(aclrtSynchronizeStream(stream_), ACL_SUCCESS);
+            auto expected = storage;
+            expected[stride] = values[0];
+            expected[3 * stride] = values[1];
+            dY.copyToHost(storage.data(), bytes);
+            EXPECT_EQ(storage, expected);
+        }
+    }
+}
+
 // 禁止定义 main 函数（由 test/frame/test_main.cpp 提供）

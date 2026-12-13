@@ -42,6 +42,7 @@ constexpr int32_t SCATTER_VAL_COMPLEX64 = 4;
 
 struct ScatterTilingData {
     uint64_t nnz;              ///< 非零元素数量（grid-stride 范围上界）
+    uint64_t yStride;          ///< 稠密输出相邻逻辑元素的物理元素间隔
     int32_t idxBase;           ///< 索引基址偏移：0=ZERO_BASE, 1=ONE_BASE
     int32_t idxType;           ///< SCATTER_IDX_I32 或 SCATTER_IDX_I64
     int32_t valType;           ///< SCATTER_VAL_FP32 / FP16 / BF16 / INT8 / COMPLEX64

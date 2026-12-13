@@ -14,6 +14,7 @@ Y[X.indices[i]] = X.values[i],  i ∈ [0, X.nnz)
 
 关键语义说明：
 
+- **稠密向量步长（arch35）**：使用 `aclsparseDnVecSetStride` 设置正的元素步长后，物理写入位置为 `(indices[i] - idxBase) * stride`。调用方需为非空向量分配至少 `(Y.nums - 1) * stride + 1` 个元素，间隙保持原值。默认步长为 1。
 - **idxBase 处理**：当 `X.idxBase = ACL_SPARSE_INDEX_BASE_ONE` 时，`indices` 基于 1，内部访问 `Y` 时减 1 调整；`X.idxBase = ACL_SPARSE_INDEX_BASE_ZERO` 时直接使用。
 - **索引排序**：允许 `indices` 未排序，算子不依赖排序假设。
 - **索引重复**：当多个 `i` 的 `indices[i]` 指向同一位置时，最终写入值为最后一个完成的写入（last-write-wins），由于多线程并发执行，**行为不确定**，与 cuSPARSE 一致。
