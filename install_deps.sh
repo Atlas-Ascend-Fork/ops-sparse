@@ -56,19 +56,66 @@ source_environment() {
 
 version_ge() {
     # Version comparison, format: xx.xx.xx
-    IFS='.' read -r -a curr_arr <<< "$1"
-    IFS='.' read -r -a req_arr <<< "$2"
+    local curr_arr=() req_arr=() i curr req
+    local current="${1%%[!0-9.]*}" required="${2%%[!0-9.]*}"
+    IFS='.' read -r -a curr_arr <<< "$current"
+    IFS='.' read -r -a req_arr <<< "$required"
 
     for ((i=0; i<${#req_arr[@]}; i++)); do
         curr=${curr_arr[i]:-0}
-        req=${req_arr[i]}
-        if (( curr > req )); then
+        req=${req_arr[i]:-0}
+        if (( 10#$curr > 10#$req )); then
             return 0
-        elif (( curr < req )); then
+        elif (( 10#$curr < 10#$req )); then
             return 1
         fi
     done
     return 0
+}
+
+compiler_version() {
+    local macros version
+    macros=$("$1" -dM -E -x c - </dev/null 2>/dev/null) || return 1
+    # Clang defines GNU compatibility macros and also implements -dumpversion.
+    [[ "$macros" == *'#define __GNUC__ '* && "$macros" != *'#define __clang__ '* ]] || return 1
+    version=$("$1" -dumpfullversion -dumpversion 2>/dev/null) || version=""
+    if [[ ! "$version" =~ ^[0-9]+(\.[0-9]+)*([-+~][^[:space:]]*)?$ ]]; then
+        version=$("$1" -dumpversion 2>/dev/null) || return 1
+    fi
+    [[ "$version" =~ ^[0-9]+(\.[0-9]+)*([-+~][^[:space:]]*)?$ ]] || return 1
+    printf '%s\n' "$version"
+}
+
+compiler_command() {
+    if [[ "${OS:-}" == macos || "${OSTYPE:-}" == darwin* ]]; then
+        if [[ "$1" == gcc ]]; then
+            printf '%s\n' "${CC:-gcc}"
+        else
+            printf '%s\n' "${CXX:-g++}"
+        fi
+    else
+        printf '%s\n' "$1"
+    fi
+}
+
+gcc_pair_version() {
+    local gcc_cmd="${1:-$(compiler_command gcc)}" gpp_cmd="${2:-$(compiler_command g++)}" gcc_ver gpp_ver
+    command -v "$gcc_cmd" &>/dev/null && command -v "$gpp_cmd" &>/dev/null || return 1
+    gcc_ver=$(compiler_version "$gcc_cmd") || return 1
+    gpp_ver=$(compiler_version "$gpp_cmd") || return 1
+    if version_ge "$gcc_ver" "$gpp_ver"; then
+        printf '%s\n' "$gpp_ver"
+    else
+        printf '%s\n' "$gcc_ver"
+    fi
+}
+
+use_brew_compiler_pair() {
+    local prefix="$1" major="$2" required="$3" version
+    version=$(gcc_pair_version "$prefix/bin/gcc-$major" "$prefix/bin/g++-$major") || return 1
+    version_ge "$version" "$required" || return 1
+    export CC="$prefix/bin/gcc-$major" CXX="$prefix/bin/g++-$major"
+    printf 'export CC=%q\nexport CXX=%q\n' "$CC" "$CXX" >> ~/.zshrc
 }
 
 debian_gcc_pkg_available() {
@@ -117,9 +164,8 @@ install_gcc_debian() {
     run_command sudo $PKG_MANAGER update
     run_command sudo $PKG_MANAGER install -y gcc g++ build-essential
 
-    if command -v gcc &> /dev/null; then
-        local curr_ver
-        curr_ver=$(gcc --version | awk '/^gcc/ {print $NF}')
+    local curr_ver
+    if curr_ver=$(gcc_pair_version); then
         if version_ge "$curr_ver" "$req_ver"; then
             echo "GCC installed via gcc/g++ packages ($curr_ver)"
             return 0
@@ -127,17 +173,17 @@ install_gcc_debian() {
     fi
 
     echo "Trying versioned GCC packages (gcc >= ${req_ver})..."
-    local ver gcc_path installed_ver
+    local ver gcc_path gpp_path installed_ver
     for ver in 14 13 12 11 10 9 8 7; do
         if ! debian_gcc_pkg_available "$ver"; then
             continue
         fi
         run_command sudo $PKG_MANAGER install -y "gcc-${ver}" "g++-${ver}"
         gcc_path="/usr/bin/gcc-${ver}"
-        if [[ ! -x "$gcc_path" ]]; then
+        gpp_path="/usr/bin/g++-${ver}"
+        if ! installed_ver=$(gcc_pair_version "$gcc_path" "$gpp_path"); then
             continue
         fi
-        installed_ver=$("$gcc_path" --version | awk '/^gcc/ {print $NF}')
         if ! version_ge "$installed_ver" "$req_ver"; then
             echo "gcc-${ver} is ${installed_ver} (< ${req_ver}), trying next..."
             continue
@@ -184,34 +230,58 @@ detect_os() {
     fi
 }
 
-install_gawk() {
-    echo -e "\n==== Checking gawk ===="
+install_packages() {
+    case "$OS" in
+        macos) run_command brew install "$@" ;;
+        debian|rhel|euler) run_command sudo $PKG_MANAGER install -y "$@" ;;
+    esac
+}
 
-    if command -v gawk &> /dev/null; then
-        echo "gawk has been installed"
+install_command() {
+    local name="$1" refresh="${2:-false}"
+    echo -e "\n==== Checking $name ===="
+    if command -v "$name" &>/dev/null; then
+        echo "$name has been installed"
         return
     fi
-
-    echo "Installing gawk..."
-    case "$OS" in
-        debian)
-            run_command sudo $PKG_MANAGER update
-            run_command sudo $PKG_MANAGER install -y gawk
-            ;;
-        rhel|euler)
-            run_command sudo $PKG_MANAGER install -y gawk
-            ;;
-        macos)
-            run_command brew install gawk
-            ;;
-    esac
-
-    if command -v gawk &> /dev/null; then
-        echo "gawk installed successfully"
+    echo "Installing $name..."
+    if [[ "$OS" == debian && "$refresh" == true ]]; then
+        run_command sudo $PKG_MANAGER update
+    fi
+    install_packages "$name"
+    if command -v "$name" &>/dev/null; then
+        echo "$name installed successfully"
     else
-        echo "gawk installation failed"
+        echo "$name installation failed"
         exit 1
     fi
+}
+
+install_gawk() {
+    install_command gawk true
+}
+
+dependency_version() {
+    case "$1" in
+        Python) python3 --version 2>&1 | awk '{print $2}' ;;
+        CMake) cmake --version | awk '/^cmake/ {print $3}' ;;
+        pigz) pigz --version 2>&1 | awk '{print $2}' ;;
+        GCC|G++) compiler_version "$2" ;;
+    esac
+}
+
+verify_installed_version() {
+    local name="$1" command="$2" required="$3" current
+    if ! command -v "$command" &>/dev/null; then
+        echo "$name installation failed"
+        exit 1
+    fi
+    current=$(dependency_version "$name")
+    if ! version_ge "$current" "$required"; then
+        echo "$name version still doesn't meet requirements, please install manually"
+        exit 1
+    fi
+    echo "$name installed successfully ($current)"
 }
 
 install_python() {
@@ -221,7 +291,7 @@ install_python() {
     local curr_ver=""
 
     if command -v python3 &> /dev/null; then
-        curr_ver=$(python3 --version 2>&1 | awk '{print $2}')
+        curr_ver=$(dependency_version Python)
         echo "Current Python version: $curr_ver"
         if version_ge "$curr_ver" "$req_ver"; then
             echo "Python version meets requirements"
@@ -261,18 +331,7 @@ install_python() {
             ;;
     esac
 
-    if command -v python3 &> /dev/null; then
-        curr_ver=$(python3 --version 2>&1 | awk '{print $2}')
-        if version_ge "$curr_ver" "$req_ver"; then
-            echo "Python installed successfully ($curr_ver)"
-        else
-            echo "Python version still doesn't meet requirements, please install manually"
-            exit 1
-        fi
-    else
-        echo "Python installation failed"
-        exit 1
-    fi
+    verify_installed_version Python python3 "$req_ver"
 }
 
 rhel_gcc_pkg_available() {
@@ -294,14 +353,8 @@ install_gcc() {
     local req_ver="7.3.0"
     local curr_ver=""
 
-    if command -v gcc &> /dev/null; then
-        curr_ver=$(gcc --version | awk '/^gcc/ {print $NF}')
-    elif command -v g++ &> /dev/null; then
-        curr_ver=$(g++ --version | awk '/^g\+\+/ {print $NF}')
-    else
-        curr_ver="0.0.0"
-    fi
-    echo "Current GCC version: $curr_ver"
+    curr_ver=$(gcc_pair_version) || curr_ver="0.0.0"
+    echo "Current GCC/G++ minimum version: $curr_ver"
     if version_ge "$curr_ver" "$req_ver"; then
         echo "GCC version meets requirements ($curr_ver)"
         return
@@ -340,24 +393,26 @@ install_gcc() {
             if ! xcode-select -p &> /dev/null; then
                 xcode-select --install 2>/dev/null || true
             fi
-            local _brew_ver _brew_ok=0
+            local _brew_ver _brew_prefix _brew_driver _brew_ok=0
             for _brew_ver in 11 12 13; do
-                if brew list "gcc@${_brew_ver}" &>/dev/null; then
-                    _brew_ok=1
-                elif brew info "gcc@${_brew_ver}" &>/dev/null; then
+                if ! brew list "gcc@${_brew_ver}" &>/dev/null && brew info "gcc@${_brew_ver}" &>/dev/null; then
                     run_command brew install "gcc@${_brew_ver}"
-                    _brew_ok=1
                 fi
-                if [[ "$_brew_ok" == "1" ]]; then
-                    echo "export CC=/usr/local/bin/gcc-${_brew_ver}" >> ~/.zshrc
-                    echo "export CXX=/usr/local/bin/g++-${_brew_ver}" >> ~/.zshrc
-                    source ~/.zshrc 2>/dev/null || true
-                    break
-                fi
+                _brew_prefix=$(brew --prefix "gcc@${_brew_ver}" 2>/dev/null) || continue
+                use_brew_compiler_pair "$_brew_prefix" "$_brew_ver" "$req_ver" || continue
+                _brew_ok=1
+                break
             done
             if [[ "$_brew_ok" == "0" ]]; then
                 echo "Warning: could not install gcc@11/12/13 via brew, trying default gcc"
-                brew install gcc 2>/dev/null || true
+                brew list gcc &>/dev/null || brew install gcc 2>/dev/null || true
+                if _brew_prefix=$(brew --prefix gcc 2>/dev/null); then
+                    for _brew_driver in "$_brew_prefix"/bin/gcc-*; do
+                        _brew_ver=${_brew_driver##*/gcc-}
+                        [[ "$_brew_ver" =~ ^[0-9]+$ ]] || continue
+                        use_brew_compiler_pair "$_brew_prefix" "$_brew_ver" "$req_ver" && break
+                    done
+                fi
             fi
             ;;
         euler)
@@ -365,15 +420,14 @@ install_gcc() {
             ;;
     esac
 
-    if command -v gcc &> /dev/null; then
-        curr_ver=$(gcc --version | awk '/^gcc/ {print $NF}')
+    if curr_ver=$(gcc_pair_version); then
         if version_ge "$curr_ver" "$req_ver"; then
             echo "GCC installed successfully ($curr_ver)"
         else
-            echo "Warning: GCC version ${curr_ver} < ${req_ver}, may affect compilation. Please install manually."
+            echo "Warning: GCC/G++ version ${curr_ver} < ${req_ver}, may affect compilation. Please install manually."
         fi
     else
-        echo "Warning: GCC not found after installation attempts, may affect compilation. Please install manually."
+        echo "Warning: GCC/G++ not found after installation attempts, may affect compilation. Please install manually."
     fi
 }
 
@@ -384,7 +438,7 @@ install_cmake() {
     local curr_ver=""
 
     if command -v cmake &> /dev/null; then
-        curr_ver=$(cmake --version | awk '/^cmake/ {print $3}')
+        curr_ver=$(dependency_version CMake)
         echo "Current CMake version: $curr_ver"
         if version_ge "$curr_ver" "$req_ver"; then
             echo "CMake meets requirements"
@@ -419,18 +473,7 @@ install_cmake() {
             ;;
     esac
 
-    if command -v cmake &> /dev/null; then
-        curr_ver=$(cmake --version | awk '/^cmake/ {print $3}')
-        if version_ge "$curr_ver" "$req_ver"; then
-            echo "CMake installed successfully ($curr_ver)"
-        else
-            echo "CMake version still doesn't meet requirements, please install manually"
-            exit 1
-        fi
-    else
-        echo "CMake installation failed"
-        exit 1
-    fi
+    verify_installed_version CMake cmake "$req_ver"
 }
 
 install_pigz() {
@@ -440,7 +483,7 @@ install_pigz() {
     local curr_ver=""
 
     if command -v pigz &> /dev/null; then
-        curr_ver=$(pigz --version 2>&1 | awk '{print $2}')
+        curr_ver=$(dependency_version pigz)
         echo "Current pigz version: $curr_ver"
         if version_ge "$curr_ver" "$req_ver"; then
             echo "pigz meets requirements"
@@ -458,17 +501,10 @@ install_pigz() {
     fi
 
     echo "Installing pigz..."
-    case "$OS" in
-        debian|rhel|euler)
-            run_command sudo $PKG_MANAGER install -y pigz
-            ;;
-        macos)
-            run_command brew install pigz
-            ;;
-    esac
+    install_packages pigz
 
     if command -v pigz &> /dev/null; then
-        curr_ver=$(pigz --version 2>&1 | awk '{print $2}')
+        curr_ver=$(dependency_version pigz)
         echo "pigz installed successfully ($curr_ver)"
     else
         echo "pigz installation failed, can be ignored"
@@ -476,55 +512,11 @@ install_pigz() {
 }
 
 install_dos2unix() {
-    echo -e "\n==== Checking dos2unix ===="
-
-    if command -v dos2unix &> /dev/null; then
-        echo "dos2unix has been installed"
-        return
-    fi
-
-    echo "Installing dos2unix..."
-    case "$OS" in
-        debian|rhel|euler)
-            run_command sudo $PKG_MANAGER install -y dos2unix
-            ;;
-        macos)
-            run_command brew install dos2unix
-            ;;
-    esac
-
-    if command -v dos2unix &> /dev/null; then
-        echo "dos2unix installed successfully"
-    else
-        echo "dos2unix installation failed"
-        exit 1
-    fi
+    install_command dos2unix
 }
 
 install_patch() {
-    echo -e "\n==== Checking patch ===="
-
-    if command -v patch &> /dev/null; then
-        echo "patch has been installed"
-        return
-    fi
-
-    echo "Installing patch..."
-    case "$OS" in
-        debian|rhel|euler)
-            run_command sudo $PKG_MANAGER install -y patch
-            ;;
-        macos)
-            run_command brew install patch
-            ;;
-    esac
-
-    if command -v patch &> /dev/null; then
-        echo "patch installed successfully"
-    else
-        echo "patch installation failed"
-        exit 1
-    fi
+    install_command patch
 }
 
 check_dependencies_silent() {
@@ -549,6 +541,7 @@ check_dependencies_silent() {
     req_versions["gawk"]=""
     req_versions["Python"]="3.7.0"
     req_versions["GCC"]="7.3.0"
+    req_versions["G++"]="7.3.0"
     req_versions["CMake"]="3.16.0"
     req_versions["pigz"]="2.4"
     req_versions["dos2unix"]=""
@@ -565,20 +558,7 @@ check_dependencies_silent() {
 
         if [[ -n "$req_ver" ]]; then
             local curr_ver=""
-            case "$cmd" in
-                python3)
-                    curr_ver=$(python3 --version 2>&1 | awk '{print $2}')
-                    ;;
-                gcc|g++)
-                    curr_ver=$(gcc --version | awk '/^gcc/ {print $NF}') 
-                    ;;
-                cmake)
-                    curr_ver=$(cmake --version | awk '/^cmake/ {print $3}') 
-                    ;;
-                pigz)
-                    curr_ver=$(pigz --version 2>&1 | awk '{print $2}') 
-                    ;;
-            esac
+            curr_ver=$(dependency_version "$name" "$cmd") || curr_ver=""
         
             if [[ -z "$curr_ver" ]] || ! version_ge "$curr_ver" "$req_ver"; then
                 missing_deps+=("$name")
@@ -588,7 +568,8 @@ check_dependencies_silent() {
 
     check_deps "gawk" "gawk" "${req_versions["gawk"]}"
     check_deps "Python" "python3" "${req_versions["Python"]}"
-    check_deps "GCC" "gcc" "${req_versions["GCC"]}"
+    check_deps "GCC" "$(compiler_command gcc)" "${req_versions["GCC"]}"
+    check_deps "G++" "$(compiler_command g++)" "${req_versions["G++"]}"
     check_deps "CMake" "cmake" "${req_versions["CMake"]}"
     if [[ "$check_dos2unix" == "true" ]]; then
         check_deps "dos2unix" "dos2unix" "${req_versions["dos2unix"]}"
