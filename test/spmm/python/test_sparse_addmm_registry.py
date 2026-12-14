@@ -47,12 +47,11 @@ def load_spmm(native):
     FakeBuilder.load = load
     builder = types.ModuleType("cann_ops_sparse.op_builder.builder")
     builder.OpBuilder = FakeBuilder
-    backward = load_source("cann_ops_sparse.ops.sparse.spmm.spmm_backward",
-                           ROOT / "sparse/spmm/torch_extension/spmm_backward.py")
     modules = {"cann_ops_sparse.op_builder.builder": builder,
-               "cann_ops_sparse.ops.matmul.dispatch": router,
-               "cann_ops_sparse.ops.sparse.spmm.spmm_backward": backward}
+               "cann_ops_sparse.ops.matmul.dispatch": router}
     with patch.dict(sys.modules, modules), patch("torch.library.impl") as register:
+        load_source("cann_ops_sparse.ops.sparse.spmm.spmm_backward",
+                    ROOT / "sparse/spmm/torch_extension/spmm_backward.py")
         module = load_source("cann_ops_sparse.ops.sparse.spmm.spmm",
                              ROOT / "sparse/spmm/torch_extension/spmm.py")
     register.assert_not_called()

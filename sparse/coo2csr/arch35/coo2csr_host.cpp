@@ -22,6 +22,7 @@
 #include "cann_ops_sparse.h"
 #include "aclsparse_handle_internal.h"
 #include "aclsparse_host_utils.h"
+#include "index_conversion_host.h"
 #include "coo2csr_tiling_data.h"
 #include "coo2csr_kernel.h"
 
@@ -387,3 +388,43 @@ aclsparseStatus_t aclsparseXcoo2csr(
 }
 
 }  // extern "C"
+
+extern "C" aclsparseStatus_t aclsparseXcoo2csrStrided(aclsparseHandle_t handle, const void *rows,
+    aclsparseIndexLayout_t rowLayout, int64_t nnz, int64_t m, void *offsets,
+    aclsparseIndexLayout_t offsetLayout, int32_t *deviceStatus)
+{
+    aclrtStream stream = nullptr;
+    const auto result = aclsparseGetStream(handle, &stream);
+    if (result != ACL_SPARSE_STATUS_SUCCESS) {
+        return result;
+    }
+    if (nnz < 0 || m < 0 || m == INT64_MAX || (m == 0 && nnz != 0) ||
+        (offsetLayout.type == ACL_SPARSE_INDEX_32I && nnz > INT32_MAX) ||
+        !index_conversion::ValidVector(rows, rowLayout, nnz) ||
+        !index_conversion::ValidVector(offsets, offsetLayout, m + 1, true)) {
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    constexpr int64_t fastExtent = INT32_MAX / 2;
+    const bool fastInt32 = deviceStatus == nullptr && rowLayout.type == ACL_SPARSE_INDEX_32I &&
+        offsetLayout.type == ACL_SPARSE_INDEX_32I && m < fastExtent && nnz < fastExtent &&
+        rowLayout.stride <= INT32_MAX / std::max<int64_t>(1, nnz) &&
+        offsetLayout.stride <= INT32_MAX / std::max<int64_t>(1, m);
+    const int64_t work = fastInt32 ? (m + 1) * (index_conversion::kThreads / index_conversion::kFastCooThreads) :
+        (deviceStatus != nullptr ? std::max(m + 1, nnz) : m + 1);
+    const uint32_t blocks = index_conversion::BlocksFor(work);
+    if (blocks == 0) {
+        return ACL_SPARSE_STATUS_INTERNAL_ERROR;
+    }
+    const uint32_t workPerGroup = fastInt32 && m >= index_conversion::kCooWarpSearchRows ?
+        CeilDiv<uint32_t>(m + 1, blocks * (index_conversion::kLargeCooThreads / 32)) : blocks;
+    const index_conversion::CooTiling tiling{
+        m, nnz, rowLayout.stride, offsetLayout.stride, blocks, workPerGroup,
+        rowLayout.type == ACL_SPARSE_INDEX_64I, offsetLayout.type == ACL_SPARSE_INDEX_64I, fastInt32
+    };
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
+    coo2csr_strided_kernel_do(
+        reinterpret_cast<GM_ADDR>(const_cast<void *>(rows)), reinterpret_cast<GM_ADDR>(offsets),
+        reinterpret_cast<GM_ADDR>(deviceStatus), tiling, stream);
+    return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL) == ACL_SUCCESS
+        ? ACL_SPARSE_STATUS_SUCCESS : ACL_SPARSE_STATUS_EXECUTION_FAILED;
+}

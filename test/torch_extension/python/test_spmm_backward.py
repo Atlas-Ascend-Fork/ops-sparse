@@ -12,6 +12,8 @@
 
 import importlib.util
 from pathlib import Path
+import sys
+from unittest.mock import patch
 
 import pytest
 import torch
@@ -20,9 +22,10 @@ from test_matmul_dispatch import router
 
 ROOT = Path(__file__).resolve().parents[3]
 SPEC = importlib.util.spec_from_file_location(
-    "_spmm_backward_precision", ROOT / "sparse/spmm/torch_extension/spmm_backward.py")
+    "cann_ops_sparse.ops.sparse.spmm.spmm_backward", ROOT / "sparse/spmm/torch_extension/spmm_backward.py")
 backward = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(backward)
+with patch.dict(sys.modules, {SPEC.name: backward, "cann_ops_sparse.ops.matmul.dispatch": router}):
+    SPEC.loader.exec_module(backward)
 
 
 @pytest.mark.parametrize("layout", (torch.sparse_coo, torch.sparse_csr))

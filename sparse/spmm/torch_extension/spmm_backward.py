@@ -12,13 +12,108 @@
 
 from __future__ import annotations
 
-from typing import Tuple
+from dataclasses import dataclass
+from threading import RLock
+from typing import NamedTuple, Tuple
+from weakref import ref
 
 import torch
 from torch._C import _jit_get_operation as get_aten_operation
 
+from ...matmul.dispatch import COO_TO_CSR_SCHEMA, coo_to_csr_indices, index_conversion_available
+
 
 _COO_INDICES, _ = get_aten_operation("aten::_indices")
+_CSR_TO_COO_SCHEMA = "_convert_indices_from_csr_to_coo"
+_CSR_TO_COO_INDICES, _ = get_aten_operation("aten::" + _CSR_TO_COO_SCHEMA)
+_TENSOR_VERSION, _ = get_aten_operation("aten::_version")
+
+
+class _IndexIdentity(NamedTuple):
+    storage_pointer: int
+    storage_offset: int
+    shape: tuple
+    stride: tuple
+    dtype: torch.dtype
+    version: int
+
+
+@dataclass
+class _TransposeEntry:
+    owner: object
+    index_identity: tuple
+    offsets: torch.Tensor
+    columns: torch.Tensor
+    permutation: torch.Tensor
+    stream: object
+    ready: object
+
+
+_TRANSPOSE_CACHE = {}
+_TRANSPOSE_LOCK = RLock()
+
+
+def _index_identity(index):
+    return _IndexIdentity(
+        index.untyped_storage().data_ptr(), index.storage_offset(), tuple(index.shape),
+        tuple(index.stride()), index.dtype, _TENSOR_VERSION(index),
+    )
+
+
+def _forget_transpose(key, owner):
+    with _TRANSPOSE_LOCK:
+        entry = _TRANSPOSE_CACHE.get(key)
+        if entry is not None and entry.owner is owner:
+            del _TRANSPOSE_CACHE[key]
+
+
+def _transpose_csr(tensor):
+    if not index_conversion_available(tensor, COO_TO_CSR_SCHEMA):
+        return None
+    if tensor.layout == torch.sparse_coo and tensor.sparse_dim() == 2 and tensor.is_coalesced():
+        indices = (tensor.indices(),)
+    elif (tensor.layout == torch.sparse_csr and
+          index_conversion_available(tensor, _CSR_TO_COO_SCHEMA)):
+        indices = (tensor.crow_indices(), tensor.col_indices())
+    else:
+        return None
+    if any(torch.is_inference(index) for index in indices):
+        return None
+    identity = (tensor.device, tuple(tensor.shape), tensor.layout, *map(_index_identity, indices))
+    stream = torch.npu.current_stream(tensor.device)
+    key = id(tensor)
+    with _TRANSPOSE_LOCK:
+        entry = _TRANSPOSE_CACHE.get(key)
+        if entry is None or entry.owner() is not tensor or entry.index_identity != identity:
+            if len(indices) == 1:
+                rows, columns = indices[0].unbind(0)
+            else:
+                rows, columns = _CSR_TO_COO_INDICES(*indices).unbind(0)
+            # A stable permutation preserves the ascending original rows
+            # within each row of the transposed CSR matrix.
+            # Binary32 exactly represents these column indices. Ascend 950
+            # can sort the floating keys on the vector core.
+            sort_keys = columns.float() if tensor.size(1) <= 1 << 24 else columns
+            permutation = torch.argsort(sort_keys, stable=True)
+            ordered_columns = rows.index_select(0, permutation)
+            offsets = coo_to_csr_indices(
+                columns.index_select(0, permutation), tensor.size(1),
+            )
+            ready = torch.npu.Event()
+            ready.record(stream)
+            entry = _TransposeEntry(
+                ref(tensor, lambda owner: _forget_transpose(key, owner)),
+                identity, offsets, ordered_columns, permutation, stream, ready,
+            )
+            _TRANSPOSE_CACHE[key] = entry
+    if stream != entry.stream:
+        stream.wait_event(entry.ready)
+        for cached in (entry.offsets, entry.columns, entry.permutation):
+            cached.record_stream(stream)
+    values = tensor.values().index_select(0, entry.permutation)
+    return torch.sparse_csr_tensor(
+        entry.offsets, entry.columns, values.conj(), size=(tensor.size(1), tensor.size(0)),
+    )
 
 
 def _scalar_conjugate(value, dtype):
@@ -206,7 +301,9 @@ def spmm_backward(request, grad_output):
         if mat2_sparse:
             grad_mat2 = _sparse_right_gradient(request, gradient, mat2_scale)
         else:
-            sparse = _as_csr(request.mat1.detach())
-            grad_mat2 = torch.mm(sparse.mH, gradient) * mat2_scale
+            transpose = _transpose_csr(request.mat1)
+            if transpose is None:
+                transpose = _as_csr(request.mat1.detach()).mH
+            grad_mat2 = torch.mm(transpose, gradient) * mat2_scale
 
     return grad_self, grad_mat1, grad_mat2

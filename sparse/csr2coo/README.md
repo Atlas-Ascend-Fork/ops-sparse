@@ -1,5 +1,21 @@
 # Csr2coo算子
 
+## Ascend 950 Torch 索引转换
+
+安装带 `csr2coo` 的 `cann_ops_sparse` 扩展后，调用
+`torch.ops.aten._convert_indices_from_csr_to_coo` 或其 `.out` 重载。
+压缩偏移和列索引支持 `int32` 与 `int64`。普通输入输出形状为
+`[2, nnz]`，`transpose=True` 交换两个坐标轴。批输入在前面加入批坐标，
+各批按输入顺序排列。默认输出 `int64`，`out_int32=True` 输出 `int32`。
+`out` 必须位于同一 NPU，dtype 正确，各写入位置及两个输入的存储均无重叠。
+已有正确形状的非连续 `out` 保持原 stride。
+
+单个设备内核在调用方当前 stream 上融合两轴写入。短行场景按行展开，
+长行、少量行或大量空行场景按存储位置并行查找压缩区间。转换内核的
+临时工作区为零。列索引为 `int64` 且请求 `int32` 输出时，内核在写入前
+确认列值可表示，适配层读取设备状态标量来报告错误。
+原有单轴裸 C API `aclsparseXcsr2coo` 的基址及参数约定见下文。
+
 ## 算子概述
 
 csr2coo 算子用于将 CSR（Compressed Sparse Row）格式的压缩行偏移数组（`csrRowPtr`，长度 m+1）展开为 COO（Coordinate）格式的逐元素行索引数组（`cooRowInd`，长度 nnz）。属于 Legacy API 体系下的 Format Conversion 类算子，仅操作索引数组，不涉及浮点/定点数值计算。

@@ -29,6 +29,7 @@
 #include "cann_ops_sparse.h"
 #include "aclsparse_handle_internal.h"
 #include "aclsparse_host_utils.h"
+#include "index_conversion_host.h"
 #include "csr2coo_kernel.h"
 
 namespace {
@@ -431,4 +432,49 @@ extern "C" aclsparseStatus_t aclsparseXcsr2coo(
 
     OP_LOGI("aclsparseXcsr2coo", "Kernel launched: numBlocks=%u", numBlocks);
     return ACL_SPARSE_STATUS_SUCCESS;
+}
+
+extern "C" aclsparseStatus_t aclsparseXcsr2cooStrided(aclsparseHandle_t handle, const void *offsets,
+    aclsparseIndexLayout_t offsetLayout, const void *columns, aclsparseIndexLayout_t columnLayout,
+    int64_t nnz, int64_t m, void *outputRows, void *outputColumns, aclsparseIndexLayout_t outputLayout,
+    int32_t *deviceStatus)
+{
+    aclrtStream stream = nullptr;
+    const auto result = aclsparseGetStream(handle, &stream);
+    if (result != ACL_SPARSE_STATUS_SUCCESS) {
+        return result;
+    }
+    if (nnz < 0 || m < 0 || m == INT64_MAX || (m == 0 && nnz != 0) ||
+        (outputLayout.type == ACL_SPARSE_INDEX_32I && nnz != 0 && m - 1 > INT32_MAX) ||
+        !index_conversion::ValidVector(offsets, offsetLayout, m + 1) ||
+        !index_conversion::ValidVector(columns, columnLayout, nnz) ||
+        !index_conversion::ValidVector(outputRows, outputLayout, nnz, true) ||
+        !index_conversion::ValidVector(outputColumns, outputLayout, nnz, true)) {
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    if (nnz == 0 && deviceStatus == nullptr) {
+        return ACL_SPARSE_STATUS_SUCCESS;
+    }
+    // The row path can underutilize the machine for short matrices or
+    // serialize a dense row on a single lane. Distribute those positions
+    // directly so the writes remain coalesced even for a severe long tail.
+    const bool distributeByPosition = deviceStatus != nullptr ||
+        (nnz != 0 && (m <= 1024 || nnz / m >= 12 || m / nnz >= 32));
+    const int64_t work = deviceStatus != nullptr ? std::max(m + 1, nnz) :
+        (distributeByPosition ? nnz : m);
+    const uint32_t blocks = index_conversion::BlocksFor(work);
+    if (blocks == 0) {
+        return ACL_SPARSE_STATUS_INTERNAL_ERROR;
+    }
+    const index_conversion::CsrTiling tiling{
+        m, nnz, offsetLayout.stride, columnLayout.stride, outputLayout.stride, blocks,
+        offsetLayout.type == ACL_SPARSE_INDEX_64I, columnLayout.type == ACL_SPARSE_INDEX_64I,
+        outputLayout.type == ACL_SPARSE_INDEX_64I, distributeByPosition
+    };
+    (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
+    csr2coo_strided_kernel_do(reinterpret_cast<GM_ADDR>(const_cast<void *>(offsets)),
+        reinterpret_cast<GM_ADDR>(const_cast<void *>(columns)), reinterpret_cast<GM_ADDR>(outputRows),
+        reinterpret_cast<GM_ADDR>(outputColumns), reinterpret_cast<GM_ADDR>(deviceStatus), tiling, stream);
+    return aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL) == ACL_SUCCESS
+        ? ACL_SPARSE_STATUS_SUCCESS : ACL_SPARSE_STATUS_EXECUTION_FAILED;
 }

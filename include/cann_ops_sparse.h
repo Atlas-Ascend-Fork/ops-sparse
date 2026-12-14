@@ -3173,6 +3173,45 @@ aclsparseStatus_t aclsparseXcscsort(aclsparseHandle_t handle, int m, int n, int 
 aclsparseStatus_t aclsparseXcsr2coo(aclsparseHandle_t handle, const int32_t* csrRowPtr, int64_t nnz, int64_t m,
                                     int32_t* cooRowInd, aclsparseIndexBase_t idxBase);
 
+/**
+ * @brief Element stride and signed integer type of a device index array.
+ *
+ * Input stride may be zero for a broadcast view. Output stride is positive
+ * for arrays with more than one element.
+ */
+typedef struct aclsparseIndexLayout_t {
+    int64_t stride;
+    aclsparseIndexType_t type;
+} aclsparseIndexLayout_t;
+
+/**
+ * @brief Convert sorted zero-based COO rows to a strided CSR row pointer.
+ *
+ * The output has m+1 elements. `deviceStatus`, when supplied, points to one
+ * device int32 initialized to zero on the handle stream. The kernel sets it to
+ * one for a negative, out-of-range or decreasing row index. An invalid input
+ * leaves the output unspecified. Calls and status updates are asynchronous.
+ * Input, output and status storage must remain live and must not overlap.
+ */
+aclsparseStatus_t aclsparseXcoo2csrStrided(aclsparseHandle_t handle, const void *rows,
+    aclsparseIndexLayout_t rowLayout, int64_t nnz, int64_t m, void *offsets,
+    aclsparseIndexLayout_t offsetLayout, int32_t *deviceStatus);
+
+/**
+ * @brief Expand zero-based compressed offsets and copy the other COO axis.
+ *
+ * The caller supplies the output address for each axis, so the same operation
+ * supports either axis order without moving data. Both axes share the output
+ * layout and have nnz elements. An optional, initially zero deviceStatus
+ * reports invalid offsets or unrepresentable column indices as above. Output
+ * axes must be disjoint even when they share storage. Their storage and the
+ * input and status storage must remain live until execution completes.
+ */
+aclsparseStatus_t aclsparseXcsr2cooStrided(aclsparseHandle_t handle, const void *offsets,
+    aclsparseIndexLayout_t offsetLayout, const void *columns, aclsparseIndexLayout_t columnLayout,
+    int64_t nnz, int64_t m, void *outputRows, void *outputColumns, aclsparseIndexLayout_t outputLayout,
+    int32_t *deviceStatus);
+
 // ============================================================================
 // Legacy API: aclsparseCsr2gebsr — CSR → GEBSR 格式转换
 // ============================================================================

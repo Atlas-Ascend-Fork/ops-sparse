@@ -1,5 +1,21 @@
 # COO2CSR算子
 
+## Ascend 950 Torch 索引转换
+
+安装带 `coo2csr` 的 `cann_ops_sparse` 扩展后，调用
+`torch.ops.aten._convert_indices_from_coo_to_csr` 或其 `.out` 重载。
+输入为非递减的零基 `int32` 或 `int64` 行索引，支持一维非连续视图和
+零维单项。结果有 `size + 1` 个元素。默认输出 `int64`，
+`out_int32=True` 输出 `int32`。空输入把整个输出写为零。
+`out` 与输入位于同一 NPU，dtype 与所选输出位宽相同，存储与输入独立。
+已有正确形状的非连续 `out` 保持原 stride。
+
+设备路径直接读取源 stride 并写入目标 stride。并行二分确定各行的排他偏移。
+行数较大时，线程组共享所在区间的搜索边界。两个路径均在调用方
+当前 stream 提交，转换内核的临时工作区为零。为了将不可表示的 `int64`
+输入报告给 Torch，`int64` 输入请求 `int32` 输出时会读取一个设备状态标量。
+原有裸 C API `aclsparseXcoo2csr` 的基址及参数约定见下文。
+
 ## 算子概述
 
 coo2csr 算子用于将 COO（Coordinate）格式稀疏矩阵的行索引数组转换为 CSR（Compressed Sparse Row）格式的行指针数组，属于 Legacy API 体系下的 Format Conversion 类算子。核心运算为统计每行非零元素个数（rowCount）并对其做前缀和，生成 CSR 行指针数组 `csrRowPtr[m+1]`。

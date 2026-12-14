@@ -20,9 +20,13 @@ from types import MappingProxyType
 from typing import Callable, Optional, Tuple
 
 import torch
+from torch._C import _dispatch_has_kernel_for_dispatch_key as has_dispatch_kernel
+from torch._C import _jit_get_operation as get_aten_operation
 
 
 _SUPPORTED_SPARSE = (torch.sparse_coo, torch.sparse_csr, torch.sparse_csc)
+COO_TO_CSR_SCHEMA = "_convert_indices_from_coo_to_csr"
+coo_to_csr_indices, _ = get_aten_operation("aten::" + COO_TO_CSR_SCHEMA)
 BACKWARD_HELPER_KEYS = {
     "sparse_mask": ("SparsePrivateUse1", "SparseCsrPrivateUse1"),
     "add.out": ("SparsePrivateUse1", "SparseCsrPrivateUse1"),
@@ -129,7 +133,17 @@ def _csr(tensor):
     # conversions preserve autograd semantics where the backend supports them.
     if tensor.layout == torch.sparse_coo:
         tensor = tensor.coalesce()
+        if (tensor.dim() == 2 and tensor.sparse_dim() == 2 and
+                index_conversion_available(tensor, COO_TO_CSR_SCHEMA)):
+            rows, columns = tensor.indices().unbind(0)
+            offsets = coo_to_csr_indices(rows, tensor.size(0))
+            return torch.sparse_csr_tensor(offsets, columns, tensor.values(), size=tensor.shape)
     return tensor.to_sparse_csr()
+
+
+def index_conversion_available(tensor, name):
+    return (tensor.device.type in ("npu", "privateuseone") and
+            has_dispatch_kernel("aten::" + name, "PrivateUse1"))
 
 
 def _spmm_request(request, transpose):
