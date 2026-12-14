@@ -55,6 +55,14 @@ static void CheckSupportedInputs(const Check& check)
           "%%MatrixMarket matrix coordinate real symmetric\n% comment\n"
           "2 2 3\n1 1 2\n2 1 3\n2 2 5\n",
           2, 2, full);
+    check("lowercase banner",
+          "%%matrixmarket matrix coordinate real symmetric\n"
+          "2 2 3\n1 1 2\n2 1 3\n2 2 5\n",
+          2, 2, full);
+    check("mixed-case unsupported type",
+          "%%MATRIXmarket matrix coordinate complex general\n"
+          "2 2 1\n1 1 2 3\n",
+          0, 0, {}, false);
     check("mixed-case types",
           "%%MatrixMarket Matrix Coordinate REAL Symmetric\n"
           "2 2 3\n1 1 2\n2 1 3\n2 2 5\n",

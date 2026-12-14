@@ -56,7 +56,11 @@ inline bool ReadMtxHeader(std::istream& file, MtxHeader& header)
 {
     std::string line;
     while (std::getline(file, line)) {
-        if (line.rfind("%%MatrixMarket", 0) == 0 && !ParseMtxType(line, header)) {
+        std::string banner = line.substr(0, sizeof("%%matrixmarket") - 1);
+        for (char& ch : banner) {
+            ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        }
+        if (banner == "%%matrixmarket" && !ParseMtxType(line, header)) {
             std::cerr << "Unsupported Matrix Market type: " << line << std::endl;
             return false;
         }
