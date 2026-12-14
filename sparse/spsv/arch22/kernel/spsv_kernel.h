@@ -15,6 +15,10 @@ void SpsvA2Analysis(void *ptr, void *idx, void *values, void *workspace,
     const SpsvA2Tiling &tiling, void *stream);
 void SpsvA2Solve(void *x, void *y, void *workspace,
     const SpsvA2Tiling &tiling, void *stream);
+void SpsvA2SolveComplex(void *x, void *y, void *workspace,
+    const SpsvA2Tiling &tiling, void *stream);
+void SpsvA2SolveComplexGeneral(void *x, void *y, void *workspace,
+    const SpsvA2Tiling &tiling, void *stream);
 void SpsvA2Update(void *values, void *workspace, int32_t diagonal,
     const SpsvA2Tiling &tiling, void *stream);
 #endif

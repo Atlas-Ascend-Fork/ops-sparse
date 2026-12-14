@@ -260,6 +260,9 @@ SPSV_SOFT64_FN Real Div(Real a, Real b)
     Parts pa = Unpack(a);
     Parts pb = Unpack(b);
     int exponent = pa.exponent - pb.exponent;
+    // A power-of-two divisor only shifts the exponent. Keep RoundPack for subnormal results.
+    if (pb.significand == (uint64_t{1} << 52))
+        return RoundPack(negative, exponent, pa.significand << 3);
     uint64_t numerator = pa.significand;
     if (numerator < pb.significand) {
         numerator <<= 1;

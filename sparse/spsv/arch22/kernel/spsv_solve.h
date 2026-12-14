@@ -101,7 +101,7 @@ private:
             return true;
         return NeedsDependencyReplay(magnitudes, diagonal, unit, result);
     }
-    __aicore__ inline void ReplayWide(Complex alpha)
+    __aicore__ SPSV_COMPLEX_NOINLINE void ReplayWide(Complex alpha)
     {
         WideSolution<Components, spsv_a2_ub::kResidentCapacity> solution(t_, row_, col_, value_, x_, y_);
         solution.Run(alpha, input_, output_, workspace_);
@@ -123,7 +123,7 @@ private:
         result = RoundPair(spsv_scaled::ToPair(exact));
         return true;
     }
-    __aicore__ inline void ContinueScaled(int64_t step, Complex alpha)
+    __aicore__ SPSV_COMPLEX_NOINLINE void ContinueScaled(int64_t step, Complex alpha)
     {
         ScaledSolution<Components, spsv_a2_ub::kResidentCapacity> solution(t_, row_, col_, value_, x_, y_);
         solution.Continue(step, alpha, input_, output_, workspace_);
@@ -196,7 +196,7 @@ private:
             !Finite(correction.real) || !Finite(correction.imag);
     }
     template <bool Unit>
-    __aicore__ inline void RunResident()
+    __aicore__ SPSV_COMPLEX_NOINLINE void RunResident()
     {
         // Same serial triangular solve and Neumaier order as Run. Hoist
         // per-entry window checks when all dependent Y values stay in UB.
@@ -367,7 +367,7 @@ __aicore__ inline void RunSolve(TPipe &pipe, GM_ADDR x, GM_ADDR y,
         }
         AccurateSolve<Components> kernel(pipe, x, y, workspace, tiling);
         kernel.Run();
-    } else {
+    } else if constexpr (Components == 1) {
         Solve<Components> kernel(pipe, x, y, workspace, tiling);
         kernel.Run();
     }

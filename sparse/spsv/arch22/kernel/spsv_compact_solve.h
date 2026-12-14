@@ -149,7 +149,7 @@ public:
         iter_ = iterBuffer_.Get<float>();
     }
 
-    __aicore__ inline bool TryRun()
+    __aicore__ __attribute__((noinline)) bool TryRun()
     {
         if (!InitializeIterates()) return false;
         const int64_t block = kBlockRows;
@@ -222,7 +222,7 @@ private:
         }
         return true;
     }
-    __aicore__ inline void RelaxBlock(int64_t begin, int64_t end, int32_t previous,
+    __aicore__ __attribute__((noinline)) void RelaxBlock(int64_t begin, int64_t end, int32_t previous,
         int32_t next, bool &converged)
     {
         // Keep each block's unrelaxed result until its internal dependencies are consumed.
@@ -276,7 +276,7 @@ private:
         return {{value_.Read(p * 2), 0}, {value_.Read(p * 2 + 1), 0}};
     }
 
-    __aicore__ inline bool VerifyAndCommit(int32_t candidate, int32_t refined)
+    __aicore__ __attribute__((noinline)) bool VerifyAndCommit(int32_t candidate, int32_t refined)
     {
         // Verify the rounded public output, not just the unrounded iterate.
         for (int64_t p = 0; p < t_.m * 2; ++p) Set(candidate, p, {Get(candidate, p).hi, 0});

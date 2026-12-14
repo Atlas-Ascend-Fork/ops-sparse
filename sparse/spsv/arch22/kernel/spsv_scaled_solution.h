@@ -283,7 +283,7 @@ private:
         return (!realError || error < FastBudgetExponent(result.real)) &&
                (!imagError || error < FastBudgetExponent(result.imag));
     }
-    __aicore__ inline spsv_scaled::Complex DivideScaled(spsv_scaled::Complex value, spsv_scaled::Complex divisor)
+    __aicore__ SPSV_COMPLEX_NOINLINE spsv_scaled::Complex DivideScaled(spsv_scaled::Complex value, spsv_scaled::Complex divisor)
     {
         if (t_.unit)
             return value;
@@ -293,7 +293,7 @@ private:
             value = spsv_scaled::Div(value, divisor);
         return value;
     }
-    __aicore__ inline bool TryFastResidual(int64_t row, Complex alpha, Complex source, spsv_scaled::Complex divisor,
+    __aicore__ SPSV_COMPLEX_NOINLINE bool TryFastResidual(int64_t row, Complex alpha, Complex source, spsv_scaled::Complex divisor,
                                            spsv_scaled::Complex& result, ResidualInfo& info)
     {
         const int64_t begin = row_.Read(row);
@@ -384,7 +384,7 @@ private:
         span.last += 33;
         return span;
     }
-    __aicore__ inline void FillWindow(spsv_scaled::ExactResidualSum<Components>& sum, int64_t row, Complex alpha,
+    __aicore__ SPSV_COMPLEX_NOINLINE void FillWindow(spsv_scaled::ExactResidualSum<Components>& sum, int64_t row, Complex alpha,
                                       Complex source, int exponent)
     {
         sum.AddScaledProduct(alpha.real, alpha.imag, spsv_scaled::FromPair(ToPair(source)), exponent, false);
@@ -396,7 +396,7 @@ private:
             sum.AddScaledProduct(a.real, a.imag, Previous(col), exponent, true);
         }
     }
-    __aicore__ inline spsv_scaled::Complex Residual(int64_t row, Complex alpha, Complex source, bool& negativeReal,
+    __aicore__ SPSV_COMPLEX_NOINLINE spsv_scaled::Complex Residual(int64_t row, Complex alpha, Complex source, bool& negativeReal,
                                                     bool& negativeImag)
     {
         auto span = ResidualSpan(row, alpha, source);

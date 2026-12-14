@@ -16,6 +16,10 @@
 #define SPSV_DD_LOCAL_AICORE
 #endif
 
+// Keep real solves inline. Complex replay expands substantially more arithmetic.
+#ifndef SPSV_COMPLEX_NOINLINE
+#define SPSV_COMPLEX_NOINLINE
+#endif
 namespace spsv_complex {
 // Component operations resolve to the real-number backend by argument type.
 template <typename T>
@@ -189,7 +193,7 @@ SPSV_DD_AICORE inline float ScaleFloat(float x, int64_t shift)
     if (remainder > halfway || (remainder == halfway && (rounded & 1u))) ++rounded;
     return FromBits(sign | rounded);
 }
-SPSV_DD_AICORE inline Real Normalize(spsv_dd::Real fraction, int64_t exponent)
+SPSV_DD_AICORE SPSV_COMPLEX_NOINLINE inline Real Normalize(spsv_dd::Real fraction, int64_t exponent)
 {
     fraction = spsv_dd::Sum(fraction.hi, fraction.lo);
     Real normalized = FromFloat(fraction.hi);
@@ -242,7 +246,7 @@ SPSV_DD_AICORE inline spsv_dd::Real ToPair(Real value)
     return {hi, spsv_dd::Finite(hi) ? ScaleFloat(value.fraction.lo, value.exponent) : 0};
 }
 SPSV_DD_AICORE inline Real Negate(Real value) { return {spsv_dd::Negate(value.fraction), value.exponent}; }
-SPSV_DD_AICORE inline Real Add(Real a, Real b)
+SPSV_DD_AICORE SPSV_COMPLEX_NOINLINE inline Real Add(Real a, Real b)
 {
     if (a.fraction.hi == 0) return b;
     if (b.fraction.hi == 0) return a;
@@ -254,11 +258,11 @@ SPSV_DD_AICORE inline Real Add(Real a, Real b)
     return Normalize(spsv_dd::Add(left, right), exponent);
 }
 SPSV_DD_AICORE inline Real Sub(Real a, Real b) { return Add(a, Negate(b)); }
-SPSV_DD_AICORE inline Real Mul(Real a, Real b)
+SPSV_DD_AICORE SPSV_COMPLEX_NOINLINE inline Real Mul(Real a, Real b)
 {
     return Normalize(spsv_dd::Mul(a.fraction, b.fraction), static_cast<int64_t>(a.exponent) + b.exponent);
 }
-SPSV_DD_AICORE inline Real Div(Real x, Real d)
+SPSV_DD_AICORE SPSV_COMPLEX_NOINLINE inline Real Div(Real x, Real d)
 {
     return Normalize(spsv_dd::Div(x.fraction, d.fraction), static_cast<int64_t>(x.exponent) - d.exponent);
 }
@@ -267,7 +271,7 @@ SPSV_DD_AICORE inline spsv_dd::Complex ToPair(Complex value) { return {ToPair(va
 using spsv_complex::Add;
 using spsv_complex::Sub;
 using spsv_complex::Mul;
-SPSV_DD_AICORE inline Complex Div(Complex x, Complex d)
+SPSV_DD_AICORE SPSV_COMPLEX_NOINLINE inline Complex Div(Complex x, Complex d)
 {
     if (d.real.fraction.hi == 0 && d.imag.fraction.hi == 0)
         return {FromFloat(spsv_dd::Nan()), FromFloat(spsv_dd::Nan())};

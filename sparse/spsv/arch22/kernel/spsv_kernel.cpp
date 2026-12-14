@@ -28,8 +28,7 @@ extern "C" __global__ __aicore__ void spsv_a2_solve_kernel(GM_ADDR x,
     GM_ADDR y, GM_ADDR workspace, SpsvA2Tiling tiling)
 {
     TPipe pipe;
-    if (tiling.components == 1) RunSolve<1>(pipe, x, y, workspace, tiling);
-    else RunSolve<2>(pipe, x, y, workspace, tiling);
+    RunSolve<1>(pipe, x, y, workspace, tiling);
 }
 extern "C" __global__ __aicore__ void spsv_a2_update_kernel(GM_ADDR source,
     GM_ADDR workspace, int32_t diagonal, SpsvA2Tiling tiling)
@@ -54,6 +53,10 @@ void SpsvA2Analysis(void *ptr, void *idx, void *values, void *workspace,
 void SpsvA2Solve(void *x, void *y, void *workspace,
     const SpsvA2Tiling &tiling, void *stream)
 {
+    if (tiling.components != 1) {
+        SpsvA2SolveComplex(x, y, workspace, tiling, stream);
+        return;
+    }
     spsv_a2_solve_kernel<<<tiling.blocks, nullptr, stream>>>((GM_ADDR)x,
         (GM_ADDR)y, (GM_ADDR)workspace, tiling);
 }

@@ -353,7 +353,7 @@ private:
         }
     }
     template <class Accumulator>
-    __aicore__ inline void FillWindow(Accumulator* sums, int64_t row, Input alpha, Input source, int64_t first,
+    __aicore__ SPSV_COMPLEX_NOINLINE void FillWindow(Accumulator* sums, int64_t row, Input alpha, Input source, int64_t first,
                                       bool negativeReal, bool negativeImag, bool complete = false)
     {
         Accumulate(sums, alpha, FloatPair(source), first, false, negativeReal, negativeImag, complete);
@@ -364,7 +364,7 @@ private:
                 Accumulate(sums, Coefficient(p), Previous(column), first, true, negativeReal, negativeImag, complete);
         }
     }
-    __aicore__ inline spsv_extended64::Complex ResidualPass(int64_t row, Input alpha, Input source, Span span,
+    __aicore__ SPSV_COMPLEX_NOINLINE spsv_extended64::Complex ResidualPass(int64_t row, Input alpha, Input source, Span span,
                                                             bool negativeReal, bool negativeImag, bool& realSign,
                                                             bool& imagSign)
     {
@@ -410,7 +410,7 @@ private:
         return result;
     }
     template <class Accumulator>
-    __aicore__ inline Pair FixedResidual(int64_t row, Input alpha, Input source, int64_t first)
+    __aicore__ SPSV_COMPLEX_NOINLINE Pair FixedResidual(int64_t row, Input alpha, Input source, int64_t first)
     {
         Accumulator sums[Components];
         FillWindow(sums, row, alpha, source, first, false, false, true);
@@ -446,14 +446,29 @@ private:
         }
         return value;
     }
-    __aicore__ inline Pair SingleDiagonal(int64_t row, int64_t position, Input alpha, Input source)
+    __aicore__ __attribute__((noinline)) Pair SingleDiagonal(int64_t row, int64_t position, Input alpha, Input source)
     {
+        const auto diagonal = t_.unit ? Input{1, 0} : Coefficient(position);
+        // Zero has an empty series. Preserve singular and nonfinite arithmetic.
+        if (spsv_scaled::Bits(source.real) == 0 && spsv_scaled::Bits(source.imag) == 0 &&
+            spsv_dd::Finite(alpha.real) && spsv_dd::Finite(alpha.imag) &&
+            spsv_dd::Finite(diagonal.real) && spsv_dd::Finite(diagonal.imag) &&
+            ((spsv_scaled::Bits(diagonal.real) | spsv_scaled::Bits(diagonal.imag)) & 0x7fffffffu) != 0)
+            return {};
         const auto a = spsv_series64::Head(FloatPair(alpha));
         const auto x = spsv_series64::Head(FloatPair(source));
         const auto result = Components == 1 ? spsv_extended64::Complex{spsv_extended64::Mul(a.real, x.real),
                                                                        spsv_extended64::FromFloat(0)} :
                                               spsv_extended64::Product(a, x);
-        return Divide(spsv_series64::FromBase(result), FloatPair(t_.unit ? Input{1, 0} : Coefficient(position)));
+        if (t_.unit)
+            return spsv_series64::FromBase(result);
+        // Both operands have one term, so there is no series tail to refine.
+        const auto divisor = spsv_series64::Head(FloatPair(diagonal));
+        const auto value = spsv_series64::Head(spsv_series64::FromBase(result));
+        if constexpr (Components == 1)
+            return spsv_series64::FromBase(spsv_extended64::Complex{
+                spsv_extended64::Div(value.real, divisor.real), spsv_extended64::FromFloat(0)});
+        return spsv_series64::FromBase(spsv_extended64::Divide(value, divisor));
     }
     __aicore__ inline Pair Compute(int64_t row, Input alpha)
     {
