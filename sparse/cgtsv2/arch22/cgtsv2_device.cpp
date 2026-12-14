@@ -147,7 +147,7 @@ __aicore__ inline WideFactorResult ExpandedFactorRow(Buffers &buffers, int32_t r
     return result;
 }
 
-__aicore__ inline void FactorExpanded(Buffers &buffers)
+__aicore__ __attribute__((noinline)) void FactorExpanded(Buffers &buffers)
 {
     buffers.status.SetValue(0, Cgtsv2::kExpanded);
     WideComplex a = Cgtsv2::Widen(Cgtsv2::Read(buffers.diagonal, 0));
@@ -283,7 +283,7 @@ __aicore__ inline bool ExpandedCorrectionReducesResidual(Buffers &buffers,
     return !Cgtsv2::AbsGreaterEqualWide(after, before);
 }
 
-__aicore__ inline void SolveExpanded(Buffers &buffers, uint32_t flags)
+__aicore__ __attribute__((noinline)) void SolveExpanded(Buffers &buffers, uint32_t flags)
 {
     // All extended-range arrays describe one shared RHS. Other launch blocks
     // return before this routine; original B remains available until narrowing.
@@ -1421,7 +1421,7 @@ private:
         }
     }
 
-    __aicore__ inline void SolveRefined(uint32_t flags)
+    __aicore__ __attribute__((noinline)) void SolveRefined(uint32_t flags)
     {
         // The one m-complex scratch is shared, so this numerical fallback has
         // exactly one writer even when the launch also contains inactive cores.
