@@ -1448,4 +1448,103 @@ aclsparseStatus_t aclsparseCreateConstSlicedEll(aclsparseConstSpMatDescr_t *spMa
     return ACL_SPARSE_STATUS_SUCCESS;
 }
 
+aclsparseStatus_t aclsparseCreateTensorDescr(aclsparseTensorDescr_t *descr, int32_t ndim,
+    const int64_t *shape, const int64_t *strides, aclDataType dataType, int32_t deviceId,
+    void *data)
+{
+    if (descr == nullptr || ndim < 0 || ndim > kAclSparseTensorMaxDims || deviceId < 0) {
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    if (DataTypeStorageBytes(dataType) <= 0) {
+        return ACL_SPARSE_STATUS_NOT_SUPPORTED;
+    }
+    if (ndim > 0 && (shape == nullptr || strides == nullptr)) {
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    int64_t numel = 1;
+    for (int32_t d = 0; d < ndim; ++d) {
+        if (shape[d] < 0 || strides[d] < 0) {
+            return ACL_SPARSE_STATUS_INVALID_VALUE;
+        }
+        int64_t nextNumel = 0;
+        if (!CheckedNonnegativeMul(numel, shape[d], &nextNumel)) {
+            return ACL_SPARSE_STATUS_INVALID_VALUE;
+        }
+        numel = nextNumel;
+    }
+    if (numel > 0 && data == nullptr) {
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    auto *inner = new (std::nothrow) aclsparseTensorDescr();
+    if (inner == nullptr) {
+        return ACL_SPARSE_STATUS_ALLOC_FAILED;
+    }
+    inner->signature = kTensorSignature;
+    inner->ndim = ndim;
+    inner->numel = numel;
+    inner->dataType = dataType;
+    inner->deviceId = deviceId;
+    inner->data = data;
+    for (int32_t d = 0; d < ndim; ++d) {
+        inner->shape[d] = shape[d];
+        inner->strides[d] = strides[d];
+    }
+    *descr = inner;
+    return ACL_SPARSE_STATUS_SUCCESS;
+}
+
+aclsparseStatus_t aclsparseCreateConstTensorDescr(aclsparseConstTensorDescr_t *descr, int32_t ndim,
+    const int64_t *shape, const int64_t *strides, aclDataType dataType, int32_t deviceId,
+    const void *data)
+{
+    if (descr == nullptr) {
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    aclsparseTensorDescr_t tmp = nullptr;
+    aclsparseStatus_t st = aclsparseCreateTensorDescr(
+        &tmp, ndim, shape, strides, dataType, deviceId, const_cast<void *>(data));
+    if (st != ACL_SPARSE_STATUS_SUCCESS) {
+        return st;
+    }
+    *descr = tmp;
+    return ACL_SPARSE_STATUS_SUCCESS;
+}
+
+aclsparseStatus_t aclsparseDestroyTensorDescr(aclsparseConstTensorDescr_t descr)
+{
+    if (descr == nullptr) {
+        return ACL_SPARSE_STATUS_SUCCESS;
+    }
+    if (descr->signature != kTensorSignature) {
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    auto *mutableDescr = const_cast<aclsparseTensorDescr *>(descr);
+    mutableDescr->signature = 0;
+    delete mutableDescr;
+    return ACL_SPARSE_STATUS_SUCCESS;
+}
+
+aclsparseStatus_t aclsparseGetTensorDescr(aclsparseConstTensorDescr_t descr, int32_t *ndim,
+    int64_t *shape, int64_t *strides, aclDataType *dataType, int32_t *deviceId, void **data)
+{
+    if (descr == nullptr || descr->signature != kTensorSignature) {
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    WriteOutIfRequested(ndim, descr->ndim);
+    if (shape != nullptr) {
+        for (int32_t d = 0; d < descr->ndim; ++d) {
+            shape[d] = descr->shape[d];
+        }
+    }
+    if (strides != nullptr) {
+        for (int32_t d = 0; d < descr->ndim; ++d) {
+            strides[d] = descr->strides[d];
+        }
+    }
+    WriteOutIfRequested(dataType, descr->dataType);
+    WriteOutIfRequested(deviceId, descr->deviceId);
+    WriteOutIfRequested(data, descr->data);
+    return ACL_SPARSE_STATUS_SUCCESS;
+}
+
 } // extern "C"

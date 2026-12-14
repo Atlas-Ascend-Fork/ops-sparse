@@ -90,7 +90,10 @@ enum DescrSignature : uint32_t {
     kSpVecSignature = 0x51705663,
     kDnMatSignature = 0xD0D2D4D8,
     kSpGemmSignature = 0x5350474D,  // ASCII "SPGM"，表示 SpGEMM 描述符类型。
+    kTensorSignature = 0x544E5352,  // ASCII "TNSR"，表示统一 ND Strided 张量描述符类型。
 };
+
+constexpr int32_t kAclSparseTensorMaxDims = 8;
 
 enum class AclsparseSpGemmState : uint32_t {
     CREATED = 0,
@@ -665,6 +668,18 @@ struct aclsparseSpMMOpDescr {
     // ALG2: preprocess kernel 使用的 block 数（execute 时复用，避免重新计算不一致）
     // ALG1/DEFAULT: 未使用（execute 时独立计算 useBlocks）
     uint32_t alg2NumBlocks = 0;
+};
+
+// 统一 ND Strided 张量描述符内部结构（供 ScatterReduce 系列算子共用）。
+struct aclsparseTensorDescr {
+    uint32_t signature = 0;
+    int32_t ndim = 0;
+    int64_t shape[kAclSparseTensorMaxDims]{};
+    int64_t strides[kAclSparseTensorMaxDims]{};
+    int64_t numel = 1;
+    aclDataType dataType{ACL_FLOAT};
+    int32_t deviceId = 0;
+    void *data = nullptr;
 };
 
 #endif // ACLSPARSE_DESCR_INTERNAL_H

@@ -154,6 +154,11 @@ For the platform-level operator coverage table, see [README · Operator Support]
 | [aclsparseSpGEAM_bufferSize](../../sparse/spgeam/README_en.md) | Queries the SpGEAM workspace size in bytes |
 | [aclsparseSpGEAM_nnz](../../sparse/spgeam/README_en.md) | Writes the CSR row offsets of C and updates nnz |
 | [aclsparseSpGEAM](../../sparse/spgeam/README_en.md) | Merges sorted column indices and computes the weighted sparse sum |
+| [aclSparseScatterReduce_prod](../../sparse/scatter_reduce_prod/README_en.md) | Ascend 950 indexed product reduction forward API (9 dtypes, 0D–8D strided tensors) |
+| [aclSparseScatterReduce_prod_bufferSize](../../sparse/scatter_reduce_prod/README_en.md) | Queries the forward workspace size in bytes for aclSparseScatterReduce_prod |
+| [aclSparseScatterReduce_prod_withWorkspace](../../sparse/scatter_reduce_prod/README_en.md) | Forward indexed product reduction with explicit caller-managed workspace |
+| [aclSparseScatterReduce_prod_backward_bufferSize](../../sparse/scatter_reduce_prod/README_en.md) | Queries the first-order backward workspace size in bytes |
+| [aclSparseScatterReduce_prod_backward](../../sparse/scatter_reduce_prod/README_en.md) | Division-free Prefix x Suffix first-order backward API for indexed product reduction |
 | [aclsparseSpGEMMCreateDescr](../../sparse/spgemm/README_en.md) | Creates an SpGEMM descriptor that is reused across stages |
 | [aclsparseSpGEMMWorkEstimation](../../sparse/spgemm/README_en.md#aclsparsespgemmworkestimation) | Queries or performs SpGEMM work estimation (per-row and total intermediate product counts) |
 | [aclsparseSpGEMMGetNumProducts](../../sparse/spgemm/README_en.md#aclsparsespgemmgetnumproducts) | Queries the total number of intermediate products obtained by WorkEstimation |

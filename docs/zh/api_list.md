@@ -154,6 +154,11 @@
 | [aclsparseSpGEAM_bufferSize](../../sparse/spgeam/README.md) | 查询 SpGEAM 工作区字节数 |
 | [aclsparseSpGEAM_nnz](../../sparse/spgeam/README.md) | 写入 C 的 CSR 行偏移并更新 nnz |
 | [aclsparseSpGEAM](../../sparse/spgeam/README.md) | 归并排序列索引并计算带权稀疏和 |
+| [aclSparseScatterReduce_prod](../../sparse/scatter_reduce_prod/README.md) | Ascend 950 按索引归约乘积前向接口（支持 9 种 dtype 及 0D–8D 非连续张量） |
+| [aclSparseScatterReduce_prod_bufferSize](../../sparse/scatter_reduce_prod/README.md) | 查询 aclSparseScatterReduce_prod 前向工作区字节数 |
+| [aclSparseScatterReduce_prod_withWorkspace](../../sparse/scatter_reduce_prod/README.md) | 显式外部工作区的按索引归约乘积前向接口 |
+| [aclSparseScatterReduce_prod_backward_bufferSize](../../sparse/scatter_reduce_prod/README.md) | 查询按索引归约乘积一阶反向工作区字节数 |
+| [aclSparseScatterReduce_prod_backward](../../sparse/scatter_reduce_prod/README.md) | 无除法前缀×后缀按索引归约乘积一阶反向接口 |
 | [aclsparseSpGEMMCreateDescr](../../sparse/spgemm/README.md) | 创建跨阶段复用的 SpGEMM 描述符 |
 | [aclsparseSpGEMMWorkEstimation](../../sparse/spgemm/README.md#aclsparsespgemmworkestimation) | 查询/执行 SpGEMM 工作量统计（逐行及总中间乘积数） |
 | [aclsparseSpGEMMGetNumProducts](../../sparse/spgemm/README.md#aclsparsespgemmgetnumproducts) | 查询 WorkEstimation 得到的中间乘积总数 |

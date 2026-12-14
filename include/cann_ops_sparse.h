@@ -16,6 +16,9 @@
 #include <unistd.h>
 #include <stddef.h>
 #include <stdint.h>
+#ifndef __cplusplus
+#include <stdbool.h>
+#endif
 #if defined(OPS_SPARSE_TORCH_NPU_BUILD)
 // torch_npu ships the ACL declarations used by its C++ extension headers.
 // Reuse that already-loaded header in the adapter build so it does not mix
@@ -3449,6 +3452,73 @@ aclsparseStatus_t aclsparseSpGEMM(aclsparseHandle_t handle, aclsparseOperation_t
                                   const void* alpha, aclsparseConstSpMatDescr_t matA, aclsparseConstSpMatDescr_t matB,
                                   const void* beta, aclsparseSpMatDescr_t matC, aclDataType computeType,
                                   aclsparseSpGEMMAlg_t alg, void* buffer);
+
+// ============================================================================
+// Unified ND Strided Tensor Descriptor & ScatterReduce APIs
+// ============================================================================
+
+struct aclsparseTensorDescr;
+typedef struct aclsparseTensorDescr* aclsparseTensorDescr_t;
+typedef struct aclsparseTensorDescr const* aclsparseConstTensorDescr_t;
+
+/**
+ * @brief 创建统一 ND Strided 张量描述符（支持 0D 标量至 8D 任意合法步长视图）。
+ *
+ * @param descr    OUT, HOST, 创建的张量描述符，不可为 nullptr。
+ * @param ndim     IN, HOST, 张量维数，支持 [0, 8]。
+ * @param shape    IN, HOST, 长度为 ndim 的各维尺寸数组（ndim == 0 时允许 nullptr）。
+ * @param strides  IN, HOST, 长度为 ndim 的各维元素步长数组（ndim == 0 时允许 nullptr）。
+ * @param dataType IN, HOST, 元素数据类型（aclDataType）。
+ * @param deviceId IN, HOST, 张量所在 NPU 设备号（须 >= 0）。
+ * @param data     IN, DEVICE, 张量数据首地址（空张量允许 nullptr）。
+ */
+aclsparseStatus_t aclsparseCreateTensorDescr(aclsparseTensorDescr_t* descr, int32_t ndim, const int64_t* shape,
+                                             const int64_t* strides, aclDataType dataType, int32_t deviceId,
+                                             void* data);
+
+/** @brief 创建只读(const) ND Strided 张量描述符，参数约束同 aclsparseCreateTensorDescr。 */
+aclsparseStatus_t aclsparseCreateConstTensorDescr(aclsparseConstTensorDescr_t* descr, int32_t ndim,
+                                                  const int64_t* shape, const int64_t* strides, aclDataType dataType,
+                                                  int32_t deviceId, const void* data);
+
+/** @brief 销毁 ND Strided 张量描述符（传 nullptr 无操作并返回 SUCCESS）。 */
+aclsparseStatus_t aclsparseDestroyTensorDescr(aclsparseConstTensorDescr_t descr);
+
+/** @brief 查询 ND Strided 张量描述符元数据（任一 OUT 指针为 nullptr 表示跳过该字段）。 */
+aclsparseStatus_t aclsparseGetTensorDescr(aclsparseConstTensorDescr_t descr, int32_t* ndim, int64_t* shape,
+                                          int64_t* strides, aclDataType* dataType, int32_t* deviceId, void** data);
+
+/** @brief 查询 aclSparseScatterReduce_prod 所需临时工作区字节数。 */
+aclsparseStatus_t aclSparseScatterReduce_prod_bufferSize(aclsparseHandle_t handle, aclsparseConstTensorDescr_t self,
+                                                         int64_t dim, aclsparseConstTensorDescr_t index,
+                                                         aclsparseConstTensorDescr_t src, bool include_self,
+                                                         aclsparseConstTensorDescr_t output, size_t* workspaceSize);
+
+/** @brief 使用调用方显式提供的 workspace 执行按索引分组乘积归约（允许 output == self 原地更新）。 */
+aclsparseStatus_t aclSparseScatterReduce_prod_withWorkspace(aclsparseHandle_t handle, aclsparseConstTensorDescr_t self,
+                                                            int64_t dim, aclsparseConstTensorDescr_t index,
+                                                            aclsparseConstTensorDescr_t src, bool include_self,
+                                                            aclsparseTensorDescr_t output, void* workspace,
+                                                            size_t workspaceSize);
+
+/** @brief 按索引分组乘积归约公共入口（复用 handle 绑定流与工作区）。 */
+aclsparseStatus_t aclSparseScatterReduce_prod(aclsparseHandle_t handle, aclsparseConstTensorDescr_t self, int64_t dim,
+                                              aclsparseConstTensorDescr_t index, aclsparseConstTensorDescr_t src,
+                                              bool include_self, aclsparseTensorDescr_t output);
+
+/** @brief 查询 aclSparseScatterReduce_prod 一阶反向所需临时工作区字节数（前缀×后缀排除乘积，无除法）。 */
+aclsparseStatus_t aclSparseScatterReduce_prod_backward_bufferSize(
+    aclsparseHandle_t handle, aclsparseConstTensorDescr_t gradOutput, aclsparseConstTensorDescr_t self, int64_t dim,
+    aclsparseConstTensorDescr_t index, aclsparseConstTensorDescr_t src, bool include_self, bool needGradSelf,
+    bool needGradSrc, size_t* workspaceSize);
+
+/** @brief 执行 aclSparseScatterReduce_prod 一阶反向（前缀×后缀排除乘积，禁止 out/in 除法）。 */
+aclsparseStatus_t aclSparseScatterReduce_prod_backward(aclsparseHandle_t handle, aclsparseConstTensorDescr_t gradOutput,
+                                                       aclsparseConstTensorDescr_t self, int64_t dim,
+                                                       aclsparseConstTensorDescr_t index,
+                                                       aclsparseConstTensorDescr_t src, bool include_self,
+                                                       aclsparseTensorDescr_t gradSelf, aclsparseTensorDescr_t gradSrc,
+                                                       void* workspace, size_t workspaceSize);
 
 #ifdef __cplusplus
 }
