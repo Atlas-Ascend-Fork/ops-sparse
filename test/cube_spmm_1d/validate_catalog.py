@@ -45,7 +45,11 @@ def read_catalog():
 def read_dispatch(symbols):
     macros, spaces, dispatch = {}, {}, {}
     cases = []
-    for line in read_source("spmm_1d_kernel.cce").splitlines():
+    source = read_source("spmm_1d_kernel.cce")
+    # Only active case labels and run calls can provide a device specialization.
+    tokens = r'''("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|//[^\n]*|/\*.*?\*/'''
+    source = re.sub(tokens, lambda match: match[1] or " ", source, flags=re.DOTALL)
+    for line in source.splitlines():
         match = re.match(r"#define\s+(SPMM_\w+)\s+(\d+)\s*$", line)
         if match:
             macros[match[1]] = int(match[2])
