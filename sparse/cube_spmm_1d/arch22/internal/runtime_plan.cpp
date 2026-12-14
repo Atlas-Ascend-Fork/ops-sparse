@@ -12,11 +12,13 @@
 #include <acl/acl.h>
 
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
-#include <fstream>
 #include <limits>
 #include <memory>
 #include <new>
@@ -34,6 +36,19 @@
 #endif
 
 namespace {
+
+// Bound the host allocation for a single device kernel object.
+constexpr size_t MAX_KERNEL_BINARY_BYTES = 64U * 1024U * 1024U;
+
+struct ScopedFileDescriptor {
+    int value;
+    ~ScopedFileDescriptor()
+    {
+        if (value >= 0) {
+            close(value);
+        }
+    }
+};
 
 struct RegisteredBinaryStorage {
     std::unique_ptr<char[]> data;
@@ -114,11 +129,7 @@ std::string ResolveKernelBinary(const char* binaryName)
         const std::string libraryPath(info.dli_fname);
         const auto separator = libraryPath.find_last_of('/');
         const std::string libraryDir = separator == std::string::npos ? "" : libraryPath.substr(0, separator + 1);
-        const std::string installed = libraryDir + "cube_spmm_1d_kernels/" + binaryName;
-        struct stat metadata{};
-        if (stat(installed.c_str(), &metadata) == 0 && S_ISREG(metadata.st_mode)) {
-            return installed;
-        }
+        return libraryDir + "cube_spmm_1d_kernels/" + binaryName;
     }
 
     return {};
@@ -131,22 +142,29 @@ RegisteredBinaryStorage ReadKernelBinary(const char* binaryName)
         return {};
     }
 
-    std::ifstream input(binaryPath, std::ios::binary | std::ios::ate);
-    if (!input.is_open()) {
+    ScopedFileDescriptor input{open(binaryPath.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK)};
+    if (input.value < 0) {
         return {};
     }
 
-    const std::streampos end = input.tellg();
-    if (end <= 0) {
+    struct stat metadata{};
+    if (fstat(input.value, &metadata) != 0 || !S_ISREG(metadata.st_mode) || metadata.st_size <= 0 ||
+        static_cast<uintmax_t>(metadata.st_size) > MAX_KERNEL_BINARY_BYTES) {
         return {};
     }
 
-    const size_t size = static_cast<size_t>(end);
+    const size_t size = static_cast<size_t>(metadata.st_size);
     auto buffer = std::make_unique<char[]>(size);
-    input.seekg(0, std::ios::beg);
-    input.read(buffer.get(), static_cast<std::streamsize>(size));
-    if (!input || static_cast<size_t>(input.gcount()) != size) {
-        return {};
+    size_t received = 0;
+    while (received < size) {
+        const ssize_t count = read(input.value, buffer.get() + received, size - received);
+        if (count < 0 && errno == EINTR) {
+            continue;
+        }
+        if (count <= 0) {
+            return {};
+        }
+        received += static_cast<size_t>(count);
     }
     return {std::move(buffer), size, nullptr, false};
 }

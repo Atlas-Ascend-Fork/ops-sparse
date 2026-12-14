@@ -241,6 +241,26 @@ protected:
         return aclsparseCubeSpmm1dExecute(&handle, plan, b.get(), info.bBytes, c.get(), info.cBytes,
                                           workspace.get(), info.workspaceBytes);
     }
+    void RejectInvalidBinary(const std::string& binary)
+    {
+        ASSERT_EQ(unlink(binary.c_str()), 0);
+        EXPECT_EQ(Execute(), ACL_SPARSE_STATUS_EXECUTION_FAILED);
+        ASSERT_EQ(mkdir(binary.c_str(), 0700), 0);
+        EXPECT_EQ(Execute(), ACL_SPARSE_STATUS_EXECUTION_FAILED);
+        ASSERT_EQ(rmdir(binary.c_str()), 0);
+        ASSERT_EQ(mkfifo(binary.c_str(), 0600), 0);
+        EXPECT_EQ(Execute(), ACL_SPARSE_STATUS_EXECUTION_FAILED);
+        ASSERT_EQ(unlink(binary.c_str()), 0);
+        {
+            std::ofstream empty(binary, std::ios::binary);
+            ASSERT_TRUE(empty.good());
+        }
+        EXPECT_EQ(Execute(), ACL_SPARSE_STATUS_EXECUTION_FAILED);
+        ASSERT_EQ(truncate(binary.c_str(), 64LL * 1024 * 1024 + 1), 0);
+        EXPECT_EQ(Execute(), ACL_SPARSE_STATUS_EXECUTION_FAILED);
+        EXPECT_EQ(binaryCalls, 0);
+        ASSERT_EQ(unlink(binary.c_str()), 0);
+    }
     aclsparseContext handle;
     aclsparseCubeSpmm1dPlan_t plan = nullptr;
     aclsparseCubeSpmm1dPlanInfo info{};
@@ -261,19 +281,9 @@ TEST_F(CubeSpmm1dFault, BinaryLookupFailureAndRetry)
     EXPECT_EQ(Execute(), ACL_SPARSE_STATUS_EXECUTION_FAILED);
     libraryPath = directory + "/libops_sparse.so";
     const std::string binary = directory + "/cube_spmm_1d_kernels/spmm_1d_kernel_direct.o";
-    ASSERT_EQ(unlink(binary.c_str()), 0);
-    EXPECT_EQ(Execute(), ACL_SPARSE_STATUS_EXECUTION_FAILED);
-    ASSERT_EQ(mkdir(binary.c_str(), 0700), 0);
-    EXPECT_EQ(Execute(), ACL_SPARSE_STATUS_EXECUTION_FAILED);
-    ASSERT_EQ(rmdir(binary.c_str()), 0);
-    {
-        std::ofstream empty(binary, std::ios::binary);
-        ASSERT_TRUE(empty.good());
-    }
-    EXPECT_EQ(Execute(), ACL_SPARSE_STATUS_EXECUTION_FAILED);
-    EXPECT_EQ(binaryCalls, 0);
-    ASSERT_EQ(unlink(binary.c_str()), 0);
-    // stat follows a valid symlink, matching the previous regular-file check.
+    RejectInvalidBinary(binary);
+    ASSERT_FALSE(HasFatalFailure());
+    // Opening follows a valid symlink, matching the previous regular-file check.
     ASSERT_EQ(symlink("spmm_1d_kernel_workspace_unified.o", binary.c_str()), 0);
     EXPECT_EQ(Execute(), ACL_SPARSE_STATUS_SUCCESS);
     EXPECT_EQ(binaryCalls, 1);
