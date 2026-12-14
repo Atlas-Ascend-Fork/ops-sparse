@@ -66,6 +66,7 @@ git clone -b ${tag_version} https://gitcode.com/cann/ops-sparse.git
 | [gtsv2_strided_batch](sparse/gtsv2_strided_batch/README.md) | `aclsparseSgtsv2StridedBatch` | × | √ |
 | [gtsv_interleaved_batch](sparse/gtsv_interleaved_batch/README.md) | `aclsparseSgtsvInterleavedBatch` | × | √ |
 | [gpsv_interleaved_batch](sparse/gpsv_interleaved_batch/README.md) | `aclsparseSgpsvInterleavedBatch` | × | √ |
+| [cgpsv_interleaved_batch](sparse/cgpsv_interleaved_batch/README.md) | `aclsparseCgpsvInterleavedBatch` | × | √ |
 | [CSR 排序](sparse/csrsort/README.md) | `aclsparseXcsrsort` | × | √ |
 | [CSC 排序](sparse/cscsort/README.md) | `aclsparseXcscsort` | √ | √ |
 | [COO 排序](sparse/coosort/README.md) | `aclsparseXcoosortByRow` | × | √ |

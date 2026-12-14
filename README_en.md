@@ -66,6 +66,7 @@ Legend: `√` supported, `×` not currently supported. Columns are displayed by 
 | [gtsv2_strided_batch](sparse/gtsv2_strided_batch/README_en.md) | `aclsparseSgtsv2StridedBatch` | × | √ |
 | [gtsv_interleaved_batch](sparse/gtsv_interleaved_batch/README_en.md) | `aclsparseSgtsvInterleavedBatch` | × | √ |
 | [gpsv_interleaved_batch](sparse/gpsv_interleaved_batch/README_en.md) | `aclsparseSgpsvInterleavedBatch` | × | √ |
+| [cgpsv_interleaved_batch](sparse/cgpsv_interleaved_batch/README_en.md) | `aclsparseCgpsvInterleavedBatch` | × | √ |
 | [CSR sorting](sparse/csrsort/README_en.md) | `aclsparseXcsrsort` | × | √ |
 | [CSC sorting](sparse/cscsort/README_en.md) | `aclsparseXcscsort` | √ | √ |
 | [COO sorting](sparse/coosort/README_en.md) | `aclsparseXcoosortByRow` | × | √ |

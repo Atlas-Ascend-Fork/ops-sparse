@@ -184,6 +184,8 @@ For the platform-level operator coverage table, see [README · Operator Support]
 | [aclsparseSgtsvInterleavedBatch_bufferSizeExt](../../sparse/gtsv_interleaved_batch/README_en.md#aclsparsesgtsvinterleavedbatch_buffersizeext) | Queries the workspace size required by aclsparseSgtsvInterleavedBatch |
 | [aclsparseSgpsvInterleavedBatch](../../sparse/gpsv_interleaved_batch/README_en.md#aclsparsesgpsvinterleavedbatch) | Batch pentadiagonal solving in interleaved layout, FP32 |
 | [aclsparseSgpsvInterleavedBatch_bufferSizeExt](../../sparse/gpsv_interleaved_batch/README_en.md#aclsparsesgpsvinterleavedbatch_buffersizeext) | Queries the workspace size required by aclsparseSgpsvInterleavedBatch |
+| [aclsparseCgpsvInterleavedBatch](../../sparse/cgpsv_interleaved_batch/README_en.md#aclsparsecgpsvinterleavedbatch) | Batch complex pentadiagonal solving in interleaved layout, complex64, QR (Givens rotations) |
+| [aclsparseCgpsvInterleavedBatch_bufferSizeExt](../../sparse/cgpsv_interleaved_batch/README_en.md#aclsparsecgpsvinterleavedbatch_buffersizeext) | Queries the workspace size required by aclsparseCgpsvInterleavedBatch |
 | [aclsparseScsrgeam2](../../sparse/csrgeam2/README_en.md#aclsparsescsrgeam2) | Weighted sum of two sparse matrices C=alpha*A+beta*B (CSR, FP32) |
 | [aclsparseScsrgeam2_bufferSizeExt](../../sparse/csrgeam2/README_en.md#aclsparsescsrgeam2_buffersizeext) | Queries the workspace size required by aclsparseScsrgeam2 |
 | [aclsparseCcsrgeam2](../../sparse/csrgeam2/README_en.md#aclsparseccsrgeam2) | Weighted sum of two sparse matrices C=alpha*A+beta*B (CSR, complex64) |

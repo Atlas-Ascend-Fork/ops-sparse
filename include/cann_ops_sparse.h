@@ -2449,6 +2449,74 @@ aclsparseStatus_t aclsparseSgpsvInterleavedBatch_bufferSizeExt(aclsparseHandle_t
                                                                int batchCount, size_t* pBufferSizeInBytes);
 
 // ============================================================================
+// Legacy API: aclsparseCgpsvInterleavedBatch
+// ============================================================================
+
+/**
+ * @brief Solve a batch of complex64 pentadiagonal linear systems with interleaved data layout.
+ *
+ * Solves A^(k) * x^(k) = b^(k) for k = 0, ..., batchCount-1 using QR
+ * factorization with Givens rotations (algo=0). Each A^(k) is an m x m
+ * pentadiagonal matrix defined by five complex diagonals: ds (distance-2 sub),
+ * dl (sub), d (main), du (super), dw (distance-2 super).
+ * Data layout: row-major interleaved, array[row * batchCount + batch].
+ * Boundary conditions (user responsibility):
+ *   ds[0][*] = ds[1][*] = 0, dl[0][*] = 0,
+ *   du[m-1][*] = 0, dw[m-2][*] = dw[m-1][*] = 0.
+ *
+ * Only algo=0 (QR) is supported; any other value is rejected. The five
+ * coefficient arrays are read-only and stay bit-identical; x holds the
+ * right-hand side on entry and the solution on exit. The call is
+ * asynchronous on the stream bound to the handle and performs no device
+ * synchronization.
+ *
+ * Workspace: stores the five upper diagonals of the R factor. The workspace
+ * of one launch is capped at 104 MiB unless a single batch alone needs more,
+ * so a large batchCount is processed by several sequential launches on the stream.
+ * Singular/near-singular input: no singularity guards are applied; IEEE-754
+ * division produces Inf/NaN in the solution of that batch.
+ *
+ * @param handle        IN, HOST, aclsparse handle.
+ * @param algo          IN, HOST, algorithm selector (only 0 = QR/Givens rotation).
+ * @param m             IN, HOST, system size (rows = cols), m >= 1.
+ * @param ds            IN, DEVICE, distance-2 sub-diagonal [m * batchCount].
+ * @param dl            IN, DEVICE, sub-diagonal [m * batchCount].
+ * @param d             IN, DEVICE, main diagonal [m * batchCount].
+ * @param du            IN, DEVICE, super-diagonal [m * batchCount].
+ * @param dw            IN, DEVICE, distance-2 super-diagonal [m * batchCount].
+ * @param x             IN/OUT, DEVICE, right-hand side b on input, solution x on output [m * batchCount].
+ * @param batchCount    IN, HOST, number of systems, batchCount >= 1.
+ * @param pBuffer       IN, DEVICE, workspace buffer (128-byte aligned), size from bufferSizeExt.
+ * @return aclsparseStatus_t
+ */
+aclsparseStatus_t aclsparseCgpsvInterleavedBatch(aclsparseHandle_t handle, int algo, int m,
+                                                 aclsparseComplex64* ds, aclsparseComplex64* dl,
+                                                 aclsparseComplex64* d, aclsparseComplex64* du,
+                                                 aclsparseComplex64* dw, aclsparseComplex64* x,
+                                                 int batchCount, void* pBuffer);
+
+/**
+ * @brief Query workspace buffer size for aclsparseCgpsvInterleavedBatch.
+ *
+ * @param handle              IN, HOST, aclsparse handle.
+ * @param algo                IN, HOST, algorithm selector (only 0 = QR/Givens rotation).
+ * @param m                   IN, HOST, system size (m >= 1).
+ * @param ds                  IN, DEVICE, distance-2 sub-diagonal (query ignores pointer; may be NULL).
+ * @param dl                  IN, DEVICE, sub-diagonal (query ignores pointer; may be NULL).
+ * @param d                   IN, DEVICE, main diagonal (query ignores pointer; may be NULL).
+ * @param du                  IN, DEVICE, super-diagonal (query ignores pointer; may be NULL).
+ * @param dw                  IN, DEVICE, distance-2 super-diagonal (query ignores pointer; may be NULL).
+ * @param x                   IN, DEVICE, right-hand side (query ignores pointer; may be NULL).
+ * @param batchCount          IN, HOST, number of systems (>= 1).
+ * @param pBufferSizeInBytes  OUT, HOST, required workspace size in bytes (multiple of 128).
+ * @return aclsparseStatus_t
+ */
+aclsparseStatus_t aclsparseCgpsvInterleavedBatch_bufferSizeExt(
+    aclsparseHandle_t handle, int algo, int m, const aclsparseComplex64* ds, const aclsparseComplex64* dl,
+    const aclsparseComplex64* d, const aclsparseComplex64* du, const aclsparseComplex64* dw,
+    const aclsparseComplex64* x, int batchCount, size_t* pBufferSizeInBytes);
+
+// ============================================================================
 // Legacy API: aclsparseCsr2cscEx2 — CSR to CSC format conversion
 // ============================================================================
 

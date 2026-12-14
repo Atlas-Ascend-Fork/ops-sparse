@@ -184,6 +184,8 @@
 | [aclsparseSgtsvInterleavedBatch_bufferSizeExt](../../sparse/gtsv_interleaved_batch/README.md#aclsparsesgtsvinterleavedbatch_buffersizeext) | 查询 aclsparseSgtsvInterleavedBatch 所需工作区大小 |
 | [aclsparseSgpsvInterleavedBatch](../../sparse/gpsv_interleaved_batch/README.md#aclsparsesgpsvinterleavedbatch) | 交错布局批处理五对角（pentadiagonal）求解，FP32 |
 | [aclsparseSgpsvInterleavedBatch_bufferSizeExt](../../sparse/gpsv_interleaved_batch/README.md#aclsparsesgpsvinterleavedbatch_buffersizeext) | 查询 aclsparseSgpsvInterleavedBatch 所需工作区大小 |
+| [aclsparseCgpsvInterleavedBatch](../../sparse/cgpsv_interleaved_batch/README.md#aclsparsecgpsvinterleavedbatch) | 交错布局批处理复数五对角求解，complex64，QR（Givens 旋转） |
+| [aclsparseCgpsvInterleavedBatch_bufferSizeExt](../../sparse/cgpsv_interleaved_batch/README.md#aclsparsecgpsvinterleavedbatch_buffersizeext) | 查询 aclsparseCgpsvInterleavedBatch 所需工作区大小 |
 | [aclsparseScsrgeam2](../../sparse/csrgeam2/README.md#aclsparsescsrgeam2) | 两稀疏矩阵加权求和 C=alpha*A+beta*B（CSR，FP32） |
 | [aclsparseScsrgeam2_bufferSizeExt](../../sparse/csrgeam2/README.md#aclsparsescsrgeam2_buffersizeext) | 查询 aclsparseScsrgeam2 所需工作区大小 |
 | [aclsparseCcsrgeam2](../../sparse/csrgeam2/README.md#aclsparseccsrgeam2) | 两稀疏矩阵加权求和 C=alpha*A+beta*B（CSR，complex64） |
