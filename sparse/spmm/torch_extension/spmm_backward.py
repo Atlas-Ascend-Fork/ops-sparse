@@ -14,11 +14,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from threading import RLock
-from typing import NamedTuple, Tuple
-from weakref import ref
+from typing import Tuple
+from weakref import finalize, ref
 
 import torch
 from torch._C import _jit_get_operation as get_aten_operation
+from torch.multiprocessing.reductions import StorageWeakRef
 
 from ...matmul.dispatch import COO_TO_CSR_SCHEMA, coo_to_csr_indices, index_conversion_available
 
@@ -26,38 +27,100 @@ from ...matmul.dispatch import COO_TO_CSR_SCHEMA, coo_to_csr_indices, index_conv
 _COO_INDICES, _ = get_aten_operation("aten::_indices")
 _CSR_TO_COO_SCHEMA = "_convert_indices_from_csr_to_coo"
 _CSR_TO_COO_INDICES, _ = get_aten_operation("aten::" + _CSR_TO_COO_SCHEMA)
-_TENSOR_VERSION, _ = get_aten_operation("aten::_version")
-
-
-class _IndexIdentity(NamedTuple):
-    storage_pointer: int
-    storage_offset: int
-    shape: tuple
-    stride: tuple
-    dtype: torch.dtype
-    version: int
 
 
 @dataclass
 class _TransposeEntry:
     owner: object
     index_identity: tuple
+    index_snapshot: torch.Tensor
     offsets: torch.Tensor
     columns: torch.Tensor
     permutation: torch.Tensor
     stream: object
     ready: object
+    scratch: object = None
 
 
 _TRANSPOSE_CACHE = {}
 _TRANSPOSE_LOCK = RLock()
 
 
-def _index_identity(index):
-    return _IndexIdentity(
-        index.untyped_storage().data_ptr(), index.storage_offset(), tuple(index.shape),
-        tuple(index.stride()), index.dtype, _TENSOR_VERSION(index),
-    )
+class _TransposeWorkspace:
+    def __init__(self):
+        self.limit = 128 * 1024 * 1024
+        self.used = 0
+        self.pending = {}
+        self.retired = {}
+        self.reclaim_lock = RLock()
+
+    def release(self, size, device=None, storage=None):
+        with _TRANSPOSE_LOCK:
+            self.used -= size
+            if size and device is not None and device.type in ("npu", "privateuseone"):
+                self.pending[device] = self.pending.get(device, 0) + size
+                if storage is not None:
+                    retired = self.retired.setdefault(device, [])
+                    retired.append((size, storage))
+
+    def reclaim(self, device, count, storages):
+        # Check native storage lifetimes outside the global accounting lock.
+        # Tensor finalizers can run while another alias still owns the storage.
+        alive = [(size, storage) for size, storage in storages if not storage.expired()]
+        count -= sum(size for size, storage in alive)
+        if count == 0:
+            return
+        torch.npu.synchronize(device)
+        with _TRANSPOSE_LOCK:
+            self.pending[device] -= count
+            self.retired[device] = alive + self.retired.get(device, [])[len(storages):]
+
+    def reserve(self, size):
+        with _TRANSPOSE_LOCK:
+            if self.used + size > self.limit:
+                return False
+            # Small CSR comparisons must not accumulate millions of weak handles.
+            if (self.used + sum(self.pending.values()) + size <= self.limit
+                    and all(len(items) < 4096 for items in self.retired.values())):
+                self.used += size
+                return True
+        # Finalization can precede asynchronous allocator release. Serialize
+        # reclamation, and never make its bytes available before synchronization.
+        with self.reclaim_lock:
+            with _TRANSPOSE_LOCK:
+                if (self.used + sum(self.pending.values()) + size <= self.limit
+                        and all(len(items) < 4096 for items in self.retired.values())):
+                    self.used += size
+                    return True
+                pending = [(device, count, list(self.retired.get(device, [])))
+                           for device, count in self.pending.items() if count]
+            for device, count, storages in pending:
+                self.reclaim(device, count, storages)
+            with _TRANSPOSE_LOCK:
+                if self.used + sum(self.pending.values()) + size > self.limit:
+                    return False
+                self.used += size
+                return True
+
+    def allocate(self, size, factory, device=None):
+        if not self.reserve(size):
+            return None
+        completed = False
+        storage = None
+        try:
+            tensor = factory()
+            device = tensor.device
+            if device.type in ("npu", "privateuseone"):
+                storage = StorageWeakRef(tensor.untyped_storage())
+            finalize(tensor, self.release, size, device, storage)
+            completed = True
+            return tensor
+        finally:
+            if not completed:
+                self.release(size, device, storage)
+
+
+_TRANSPOSE_WORKSPACE = _TransposeWorkspace()
 
 
 def _forget_transpose(key, owner):
@@ -67,7 +130,23 @@ def _forget_transpose(key, owner):
             del _TRANSPOSE_CACHE[key]
 
 
-def _transpose_csr(tensor):
+def _narrow_transpose_index(index, name):
+    if index.dtype == torch.int32:
+        return index
+    # Reserve both conversions together; leave native validation in charge
+    # when the optional int32 optimization cannot fit the workspace budget.
+    size = index.numel() * (4 + index.element_size())
+    reservation = _TRANSPOSE_WORKSPACE.allocate(size, lambda: index.to(torch.int32), index.device)
+    if reservation is None:
+        return index
+    # The reservation covers the int64 round trip until this function exits.
+    restored = reservation.to(index.dtype)
+    if not torch.equal(index, restored):
+        raise RuntimeError(f"aclsparseSpMM NPU adapter: CSR {name} values must fit signed int32")
+    return reservation
+
+
+def _transpose_indices(tensor):
     if not index_conversion_available(tensor, COO_TO_CSR_SCHEMA):
         return None
     if tensor.layout == torch.sparse_coo and tensor.sparse_dim() == 2 and tensor.is_coalesced():
@@ -79,41 +158,128 @@ def _transpose_csr(tensor):
         return None
     if any(torch.is_inference(index) for index in indices):
         return None
-    identity = (tensor.device, tuple(tensor.shape), tensor.layout, *map(_index_identity, indices))
-    stream = torch.npu.current_stream(tensor.device)
-    key = id(tensor)
+    return indices
+
+
+def _transpose_snapshot(indices):
+    size = sum(index.numel() for index in indices) * max(index.element_size() for index in indices)
+    try:
+        return _TRANSPOSE_WORKSPACE.allocate(
+            size, lambda: indices[0].clone() if len(indices) == 1 else torch.cat(indices),
+            indices[0].device,
+        )
+    except torch.OutOfMemoryError:
+        return None
+
+
+def _transpose_comparison(indices, entry, stream):
+    scratch = None
+    if entry is not None and stream == entry.stream:
+        with _TRANSPOSE_LOCK:
+            scratch, entry.scratch = entry.scratch, None
+    if scratch is None:
+        return _transpose_snapshot(indices)
+    compatible = (scratch.shape == (sum(index.numel() for index in indices),)
+                  and all(index.dtype == scratch.dtype and index.device == scratch.device for index in indices))
+    if not compatible:
+        scratch = None
+        return _transpose_snapshot(indices)
+    try:
+        return torch.cat(indices, out=scratch)
+    except torch.OutOfMemoryError:
+        return None
+
+
+def _keep_transpose_scratch(key, entry, snapshot, stream):
+    if snapshot is None or stream != entry.stream:
+        return
+    # equal() has completed the copy before this buffer becomes reusable.
     with _TRANSPOSE_LOCK:
-        entry = _TRANSPOSE_CACHE.get(key)
-        if entry is None or entry.owner() is not tensor or entry.index_identity != identity:
-            if len(indices) == 1:
-                rows, columns = indices[0].unbind(0)
-            else:
-                rows, columns = _CSR_TO_COO_INDICES(*indices).unbind(0)
-            # A stable permutation preserves the ascending original rows
-            # within each row of the transposed CSR matrix.
-            # Binary32 exactly represents these column indices. Ascend 950
-            # can sort the floating keys on the vector core.
-            sort_keys = columns.float() if tensor.size(1) <= 1 << 24 else columns
-            permutation = torch.argsort(sort_keys, stable=True)
-            ordered_columns = rows.index_select(0, permutation)
-            offsets = coo_to_csr_indices(
-                columns.index_select(0, permutation), tensor.size(1),
-            )
-            ready = torch.npu.Event()
-            ready.record(stream)
-            entry = _TransposeEntry(
-                ref(tensor, lambda owner: _forget_transpose(key, owner)),
-                identity, offsets, ordered_columns, permutation, stream, ready,
-            )
-            _TRANSPOSE_CACHE[key] = entry
+        if _TRANSPOSE_CACHE.get(key) is entry and entry.scratch is None:
+            entry.scratch = snapshot
+
+
+def _narrow_transpose_indices(offsets, columns):
+    narrowed_offsets = _narrow_transpose_index(offsets, "row-offset")
+    narrowed_columns = _narrow_transpose_index(columns, "column-index")
+    if narrowed_offsets.dtype != narrowed_columns.dtype:
+        return offsets, columns
+    return narrowed_offsets, narrowed_columns
+
+
+def _transpose_matches(indices, current, snapshot):
+    if current is not None:
+        return torch.equal(current, snapshot)
+    sizes = [index.numel() for index in indices]
+    if sum(sizes) != snapshot.numel():
+        return False
+    offsets, columns = snapshot.split(sizes)
+    return torch.equal(indices[0], offsets) and torch.equal(indices[1], columns)
+
+
+def _build_transpose(tensor, indices, identity, stream, snapshot):
+    if len(indices) == 1:
+        rows, columns = indices[0].unbind(0)
+    else:
+        rows, columns = _CSR_TO_COO_INDICES(*indices).unbind(0)
+    # Stable sorting preserves ascending original rows within transpose rows.
+    sort_keys = columns.float() if tensor.size(1) <= 1 << 24 else columns
+    permutation = torch.argsort(sort_keys, stable=True)
+    ordered_columns = rows.index_select(0, permutation)
+    offsets = coo_to_csr_indices(columns.index_select(0, permutation), tensor.size(1))
+    offsets, ordered_columns = _narrow_transpose_indices(offsets, ordered_columns)
+    ready = torch.npu.Event()
+    ready.record(stream)
+    key = id(tensor)
+    return _TransposeEntry(
+        ref(tensor, lambda owner: _forget_transpose(key, owner)),
+        identity, snapshot, offsets, ordered_columns, permutation, stream, ready,
+    )
+
+
+def _lookup_transpose(tensor, identity, stream):
+    with _TRANSPOSE_LOCK:
+        entry = _TRANSPOSE_CACHE.get(id(tensor))
+    if entry is None or entry.owner() is not tensor or entry.index_identity != identity:
+        return None
     if stream != entry.stream:
         stream.wait_event(entry.ready)
-        for cached in (entry.offsets, entry.columns, entry.permutation):
+        for cached in (entry.index_snapshot, entry.offsets, entry.columns, entry.permutation):
             cached.record_stream(stream)
+    return entry
+
+
+def _transpose_csr(tensor):
+    indices = _transpose_indices(tensor)
+    if indices is None:
+        return None
+    identity = (tensor.device, tuple(tensor.shape), tensor.layout, *(index.dtype for index in indices))
+    stream = torch.npu.current_stream(tensor.device)
+    key = id(tensor)
+    entry = _lookup_transpose(tensor, identity, stream)
+    # CSR concatenation is both the comparison temporary and the next snapshot.
+    snapshot = _transpose_comparison(indices, entry, stream) if len(indices) != 1 else None
+    current = indices[0] if len(indices) == 1 else snapshot
+    if entry is None or not _transpose_matches(indices, current, entry.index_snapshot):
+        if len(indices) == 1:
+            snapshot = _transpose_snapshot(indices)
+        with _TRANSPOSE_LOCK:
+            if _TRANSPOSE_CACHE.get(key) is entry:
+                _TRANSPOSE_CACHE.pop(key, None)
+        entry = _build_transpose(tensor, indices, identity, stream, snapshot)
+        if snapshot is not None:
+            with _TRANSPOSE_LOCK:
+                _TRANSPOSE_CACHE[key] = entry
+    else:
+        _keep_transpose_scratch(key, entry, snapshot, stream)
     values = tensor.values().index_select(0, entry.permutation)
-    return torch.sparse_csr_tensor(
+    result = torch.sparse_csr_tensor(
         entry.offsets, entry.columns, values.conj(), size=(tensor.size(1), tensor.size(0)),
     )
+    # CSR construction shares index storage. Keep its charged tensor owners
+    # alive even for uncached results until the returned CSR is released.
+    finalize(result, lambda retained: None, entry)
+    return result
 
 
 def _scalar_conjugate(value, dtype):
