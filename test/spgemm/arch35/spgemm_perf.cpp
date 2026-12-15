@@ -22,7 +22,8 @@
 #include <vector>
 
 #include "securec.h"
-#include "test_common.h"
+#include "descriptor_manager.h"
+#include "sparse_test.h"
 
 using sparse_test::DeviceBuffer;
 using sparse_test::HandleManager;

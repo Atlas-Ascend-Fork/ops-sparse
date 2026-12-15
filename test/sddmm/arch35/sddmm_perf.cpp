@@ -31,7 +31,7 @@
  * the pre-built libops_sparse.so. Built manually (not via the gtest CMake target).
  */
 
-#include "test_common.h"
+#include "descriptor_manager.h"
 #include "sddmm_golden.h"
 #include "sddmm_npu_wrapper.h"
 #include "sddmm_param.h"
