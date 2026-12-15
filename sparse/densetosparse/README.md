@@ -51,6 +51,8 @@ values 载荷按填充网格（`ceil(rows/b)*b x ellCols`）分配，空槽的�
 | COO | 无结构数组要求 | `rowIndices[nnz]`、`colIndices[nnz]`、`values[nnz]` | 按逻辑 row-major 顺序输出坐标 |
 | BELL | `ellColInd[ceil(ellCols / blockSize) * ceil(m / blockSize)]`、`ellValue[blockRows * b * slots * b]` | 无 | 按预置 block-column pattern 提取块值 |
 
+在 arch35 上，CSR 输出的三个数组可以通过 `aclsparseCsrSetStrides` 分别配置正的元素步长。请在 Analysis 前设置步长并在 Convert 完成前保持不变。Analysis 按行偏移步长写入，Convert 分别按列索引和值的步长写入。对于长度为 N > 0 的数组，至少分配 (N − 1) × 步长 + 1 个元素。填充区保持原值。
+
 CSR/CSC 的 descriptor 创建能力与 DenseToSparse 的执行能力需要区分：
 `aclsparseCreateCsr` 和 `aclsparseCreateCsc` 可接受 I32/I32、I32/I64、I64/I32、
 I64/I64 四种 offset/index 组合；但 DenseToSparse 为与 cuSPARSE 的实际算子行为

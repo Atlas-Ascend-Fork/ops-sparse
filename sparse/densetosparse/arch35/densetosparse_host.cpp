@@ -312,6 +312,12 @@ aclsparseStatus_t ValidateDescriptorShape(const aclsparseDnMatDescr *dense,
   return ACL_SPARSE_STATUS_SUCCESS;
 }
 
+bool FitsCsrOutput(uint64_t count, int64_t stride, size_t width) {
+  return stride > 0 && width != 0 &&
+         (count <= 1 || static_cast<uint64_t>(stride) <=
+                            (SIZE_MAX / width - 1) / (count - 1));
+}
+
 aclsparseStatus_t ValidateSparseStorage(const aclsparseSpMatDescr *sparse) {
   if (sparse->format == ACL_SPARSE_FORMAT_BLOCKED_ELL) {
     return ValidateBell(sparse);
@@ -322,6 +328,17 @@ aclsparseStatus_t ValidateSparseStorage(const aclsparseSpMatDescr *sparse) {
     OP_LOGE(kApi, "sparse offsets is nullptr for format=%d",
             static_cast<int>(sparse->format));
     return ACL_SPARSE_STATUS_INVALID_VALUE;
+  }
+  if (sparse->format == ACL_SPARSE_FORMAT_CSR) {
+    const size_t indexBytes = sparse->IdxType == ACL_SPARSE_INDEX_32I
+                                  ? sizeof(int32_t) : sizeof(int64_t);
+    if (!FitsCsrOutput(sparse->rows + 1, sparse->ptrStride, indexBytes) ||
+        !FitsCsrOutput(sparse->nnz, sparse->idxStride, indexBytes) ||
+        !FitsCsrOutput(sparse->nnz, sparse->valueStride,
+                       GetElementBytes(sparse->valueType))) {
+      OP_LOGE(kApi, "invalid CSR output span");
+      return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
   }
   return ACL_SPARSE_STATUS_SUCCESS;
 }
@@ -579,6 +596,11 @@ aclsparseStatus_t BuildTiling(const aclsparseDnMatDescr *dense,
   tiling->cols = sparse->cols;
   tiling->ld = static_cast<uint64_t>(dense->ld);
   tiling->nnz = sparse->nnz;
+  if (sparse->format == ACL_SPARSE_FORMAT_CSR) {
+    tiling->offsetStride = static_cast<uint64_t>(sparse->ptrStride);
+    tiling->indexStride = static_cast<uint64_t>(sparse->idxStride);
+    tiling->valueStride = static_cast<uint64_t>(sparse->valueStride);
+  }
   tiling->ellBlockSize = sparse->ellBlockSize;
   tiling->ellCols = sparse->ellCols;
   const bool contiguous = ScanIsContiguous(sparse, dense->order);

@@ -51,6 +51,8 @@ three phases: querying the workspace, analyzing the structure, and executing the
 | COO | No structure array requirement | `rowIndices[nnz]`, `colIndices[nnz]`, `values[nnz]` | Outputs coordinates in logical row-major order |
 | BELL | `ellColInd[ceil(ellCols / blockSize) * ceil(m / blockSize)]`, `ellValue[blockRows * b * slots * b]` | None | Extracts block values by the preset block-column pattern |
 
+On arch35, set independent positive element strides for the three CSR output arrays with `aclsparseCsrSetStrides` before Analysis. Keep them unchanged through Convert. Analysis writes strided row offsets. Convert writes strided column indices and values. For an array of length N > 0, allocate at least (N − 1) × stride + 1 elements. Padding is preserved.
+
 You need to distinguish the descriptor creation capability for CSR/CSC from the execution capability of DenseToSparse:
 `aclsparseCreateCsr` and `aclsparseCreateCsc` accept four offset/index combinations: I32/I32, I32/I64, I64/I32, and
 I64/I64. However, to keep consistent with the actual operator behavior of cuSPARSE, DenseToSparse

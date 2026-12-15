@@ -344,6 +344,42 @@ TEST_F(DenseToSparseExceptionTest, BlockedEllTailMatchesGoldenForAllBlockSizes) 
   }
 }
 
+TEST_F(DenseToSparseExceptionTest, CsrOutputPreservesStridePadding) {
+  for (auto order : {ACL_SPARSE_ORDER_ROW, ACL_SPARSE_ORDER_COL}) {
+    SCOPED_TRACE(order);
+    const std::vector<float> input = order == ACL_SPARSE_ORDER_ROW
+        ? std::vector<float>{0, 0, 4, 0, 0, 0, 5, 6, 0}
+        : std::vector<float>{0, 0, 5, 0, 0, 6, 4, 0, 0};
+    std::vector<int32_t> offsets(7, -1);
+    std::vector<int32_t> columns(7, -1);
+    std::vector<float> values(9, -1);
+    auto dInput = DeviceBuffer::copyFrom(input.data(), input.size() * sizeof(float));
+    auto dRows = DeviceBuffer::copyFrom(offsets.data(), offsets.size() * sizeof(int32_t));
+    auto dCols = DeviceBuffer::copyFrom(columns.data(), columns.size() * sizeof(int32_t));
+    auto dVals = DeviceBuffer::copyFrom(values.data(), values.size() * sizeof(float));
+    auto dense = DnMatManager::create(3, 3, 3, dInput.get(), ACL_FLOAT, order);
+    auto sparse = SpMatManager::createCsr(3, 3, 3, dRows.get(), dCols.get(), dVals.get());
+    ASSERT_EQ(aclsparseCsrSetStrides(sparse.get(), 2, 3, 4), ACL_SPARSE_STATUS_SUCCESS);
+    constexpr auto alg = ACL_SPARSE_DENSETOSPARSE_ALG_DEFAULT;
+    size_t bytes = 0;
+    ASSERT_EQ(aclsparseDenseToSparseGetBufferSize(handle_->get(), dense.get(),
+                  sparse.get(), alg, &bytes), ACL_SPARSE_STATUS_SUCCESS);
+    auto workspace = DeviceBuffer::alloc(bytes);
+    ASSERT_EQ(aclsparseDenseToSparseAnalysis(handle_->get(), dense.get(),
+                  sparse.get(), alg, workspace.get()), ACL_SPARSE_STATUS_SUCCESS);
+    ASSERT_EQ(aclrtSynchronizeStream(env_->stream()), ACL_SUCCESS);
+    dRows.copyToHost(offsets.data(), offsets.size() * sizeof(int32_t));
+    EXPECT_EQ(offsets, (std::vector<int32_t>{0, -1, 1, -1, 1, -1, 3}));
+    ASSERT_EQ(aclsparseDenseToSparseConvert(handle_->get(), dense.get(),
+                  sparse.get(), alg, workspace.get()), ACL_SPARSE_STATUS_SUCCESS);
+    ASSERT_EQ(aclrtSynchronizeStream(env_->stream()), ACL_SUCCESS);
+    dCols.copyToHost(columns.data(), columns.size() * sizeof(int32_t));
+    dVals.copyToHost(values.data(), values.size() * sizeof(float));
+    EXPECT_EQ(columns, (std::vector<int32_t>{2, -1, -1, 0, -1, -1, 1}));
+    EXPECT_EQ(values, (std::vector<float>{4, -1, -1, -1, 5, -1, -1, -1, 6}));
+  }
+}
+
 TEST_F(DenseToSparseExceptionTest, GetBufferSizeIsRepeatablePureQuery) {
   const auto p = MakeStatelessParam("CSR");
   const auto host = MakeDenseToSparseInput(p);

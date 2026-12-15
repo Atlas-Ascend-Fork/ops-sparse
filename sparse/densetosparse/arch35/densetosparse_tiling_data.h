@@ -26,6 +26,10 @@ struct DenseToSparseTilingData {
     uint64_t cols;
     uint64_t ld;
     uint64_t nnz;
+    // Physical element spacing. Logical counts and workspace prefixes stay packed.
+    uint64_t offsetStride = 1;
+    uint64_t indexStride = 1;
+    uint64_t valueStride = 1;
     uint64_t ellBlockSize;
     uint64_t ellCols;
     uint64_t unitCount;

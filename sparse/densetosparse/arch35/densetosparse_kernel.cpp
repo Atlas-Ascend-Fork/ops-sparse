@@ -348,17 +348,23 @@ __simt_callee__ __aicore__ inline uint64_t NextNonzero(
     return n;
 }
 
+struct OutputStrides {
+    uint64_t offsets;
+    uint64_t indices;
+    uint64_t values;
+};
+
 /// Emit the non-zeros of one CSR/CSC run; returns the advanced output cursor.
 template <typename ValueT, typename IndexT>
 __simt_callee__ __aicore__ inline uint64_t EmitCompressedRun(
     __gm__ const ValueT *ptr, uint64_t step, uint64_t n, uint64_t firstItem,
-    uint32_t base, __gm__ IndexT *indices, __gm__ ValueT *values, uint64_t out)
+    uint32_t base, __gm__ IndexT *indices, __gm__ ValueT *values, uint64_t out, OutputStrides spacing)
 {
     if (step == 1) {
         for (uint64_t i = NextNonzero<ValueT>(ptr, 0, n); i < n;
              i = NextNonzero<ValueT>(ptr, i + 1, n)) {
-            indices[out] = static_cast<IndexT>(firstItem + i + base);
-            values[out] = ptr[i];
+            indices[out * spacing.indices] = static_cast<IndexT>(firstItem + i + base);
+            values[out * spacing.values] = ptr[i];
             ++out;
         }
         return out;
@@ -366,8 +372,8 @@ __simt_callee__ __aicore__ inline uint64_t EmitCompressedRun(
     for (uint64_t i = 0; i < n; ++i, ptr += step) {
         const ValueT bits = *ptr;
         if (IsNonzero<ValueT>(bits)) {
-            indices[out] = static_cast<IndexT>(firstItem + i + base);
-            values[out] = bits;
+            indices[out * spacing.indices] = static_cast<IndexT>(firstItem + i + base);
+            values[out * spacing.values] = bits;
             ++out;
         }
     }
@@ -428,7 +434,7 @@ __simt_callee__ __aicore__ inline uint64_t EmitScalarRange(
     __gm__ const ValueT *ptr, uint64_t begin, uint64_t end, uint64_t firstItem,
     uint32_t base, IndexT encodedRow, __gm__ IndexT *indices,
     __gm__ IndexT *rowIndices, __gm__ IndexT *colIndices, __gm__ ValueT *values,
-    uint64_t out, uint32_t lane, uint64_t limit)
+    uint64_t out, uint32_t lane, uint64_t limit, OutputStrides spacing)
 {
     for (uint64_t i = begin; i < end; ++i) {
         if (!IsNonzero<ValueT>(ptr[i])) {
@@ -439,9 +445,9 @@ __simt_callee__ __aicore__ inline uint64_t EmitScalarRange(
                 rowIndices[out] = encodedRow;
                 colIndices[out] = static_cast<IndexT>(firstItem + i + base);
             } else {
-                indices[out] = static_cast<IndexT>(firstItem + i + base);
+                indices[out * spacing.indices] = static_cast<IndexT>(firstItem + i + base);
             }
-            values[out] = ptr[i];
+            values[out * spacing.values] = ptr[i];
         }
         ++out;
     }
@@ -455,7 +461,7 @@ __simt_callee__ __aicore__ inline void EmitWindow(
     __gm__ const ValueT *ptr, uint64_t first, uint64_t firstItem, uint32_t base,
     IndexT encodedRow, __gm__ IndexT *indices, __gm__ IndexT *rowIndices,
     __gm__ IndexT *colIndices, __gm__ ValueT *values, uint64_t cursor,
-    uint64_t limit)
+    uint64_t limit, OutputStrides spacing)
 {
     constexpr uint64_t perWindow = kWideBytes / sizeof(ValueT);
     for (uint64_t k = 0; k < perWindow; ++k) {
@@ -469,10 +475,10 @@ __simt_callee__ __aicore__ inline void EmitWindow(
                 colIndices[cursor] =
                     static_cast<IndexT>(firstItem + first + k + base);
             } else {
-                indices[cursor] =
+                indices[cursor * spacing.indices] =
                     static_cast<IndexT>(firstItem + first + k + base);
             }
-            values[cursor] = bits;
+            values[cursor * spacing.values] = bits;
         }
         ++cursor;
     }
@@ -486,7 +492,8 @@ __simt_callee__ __aicore__ inline uint64_t EmitRunWarp(
     __gm__ const ValueT *ptr, uint64_t n, uint64_t firstItem, uint32_t base,
     __gm__ IndexT *indices, __gm__ IndexT *rowIndices, __gm__ IndexT *colIndices,
     __gm__ ValueT *values, uint64_t out, uint32_t lane, uint64_t cooRow,
-    uint64_t limit, __gm__ const uint32_t *bitmap, uint64_t bitmapBase)
+    uint64_t limit, __gm__ const uint32_t *bitmap, uint64_t bitmapBase,
+    OutputStrides spacing)
 {
     constexpr uint64_t perWindow = kWideBytes / sizeof(ValueT);
     const IndexT encodedRow = static_cast<IndexT>(cooRow + base);
@@ -499,7 +506,7 @@ __simt_callee__ __aicore__ inline uint64_t EmitRunWarp(
 
     out = EmitScalarRange<ValueT, IndexT, Coo>(
         ptr, 0, head, firstItem, base, encodedRow, indices, rowIndices,
-        colIndices, values, out, lane, limit);
+        colIndices, values, out, lane, limit, spacing);
 
     // A per-lane guard would only be predicated, not skipped, so every skip has
     // to be a branch the whole warp agrees on. Two levels: one bitmap word
@@ -533,7 +540,7 @@ __simt_callee__ __aicore__ inline uint64_t EmitRunWarp(
                 EmitWindow<ValueT, IndexT, Coo>(
                     ptr, head + window * perWindow, firstItem, base, encodedRow,
                     indices, rowIndices, colIndices, values,
-                    out + static_cast<uint64_t>(offset), limit);
+                    out + static_cast<uint64_t>(offset), limit, spacing);
             }
             out += static_cast<uint64_t>(total);
         }
@@ -541,7 +548,7 @@ __simt_callee__ __aicore__ inline uint64_t EmitRunWarp(
 
     return EmitScalarRange<ValueT, IndexT, Coo>(
         ptr, tailBegin, n, firstItem, base, encodedRow, indices, rowIndices,
-        colIndices, values, out, lane, limit);
+        colIndices, values, out, lane, limit, spacing);
 }
 
 /// CSR/CSC unit geometry: the run is contiguous when the compressed major
@@ -815,7 +822,7 @@ template <typename OffsetT>
 __simt_vf__ __aicore__ __launch_bounds__(kDenseToSparseThreads) inline void
 WriteOffsets(__gm__ const uint64_t *prefix, __gm__ OffsetT *offsets,
     __gm__ int32_t *status, uint64_t majorDim, uint64_t chunks,
-    uint32_t base, uint32_t numBlocks)
+    uint32_t base, uint32_t numBlocks, uint64_t offsetStride)
 {
     const uint64_t tid = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     const uint64_t stride = static_cast<uint64_t>(numBlocks) * blockDim.x;
@@ -827,7 +834,7 @@ WriteOffsets(__gm__ const uint64_t *prefix, __gm__ OffsetT *offsets,
         if (sizeof(OffsetT) == sizeof(int32_t) && value > 0x7FFFFFFFULL) {
             status[0] = kDeviceStatusInvalid;
         } else {
-            offsets[major + 1] = static_cast<OffsetT>(value);
+            offsets[(major + 1) * offsetStride] = static_cast<OffsetT>(value);
         }
     }
 }
@@ -835,12 +842,12 @@ WriteOffsets(__gm__ const uint64_t *prefix, __gm__ OffsetT *offsets,
 template <typename OffsetT>
 __simt_vf__ __aicore__ __launch_bounds__(kDenseToSparseThreads) inline void
 FillEmptyOffsets(__gm__ OffsetT *offsets, uint64_t count, uint32_t base,
-    uint32_t numBlocks)
+    uint32_t numBlocks, uint64_t offsetStride)
 {
     const uint64_t tid = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     const uint64_t stride = static_cast<uint64_t>(numBlocks) * blockDim.x;
     for (uint64_t i = tid; i < count; i += stride) {
-        offsets[i] = static_cast<OffsetT>(base);
+        offsets[i * offsetStride] = static_cast<OffsetT>(base);
     }
 }
 
@@ -848,13 +855,13 @@ template <typename OffsetT>
 __simt_vf__ __aicore__ __launch_bounds__(kDenseToSparseThreads) inline void
 ValidateOffsets(__gm__ const uint64_t *prefix, __gm__ const OffsetT *offsets,
     __gm__ int32_t *status, uint64_t majorDim, uint64_t chunks,
-    uint64_t nnz, uint32_t base, uint32_t numBlocks)
+    uint64_t nnz, uint32_t base, uint32_t numBlocks, uint64_t offsetStride)
 {
     const uint64_t tid = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     const uint64_t stride = static_cast<uint64_t>(numBlocks) * blockDim.x;
     for (uint64_t major = tid; major < majorDim; major += stride) {
-        const int64_t encodedStart = static_cast<int64_t>(offsets[major]);
-        const int64_t encodedEnd = static_cast<int64_t>(offsets[major + 1]);
+        const int64_t encodedStart = static_cast<int64_t>(offsets[major * offsetStride]);
+        const int64_t encodedEnd = static_cast<int64_t>(offsets[(major + 1) * offsetStride]);
         const uint64_t expectedStart = major == 0 ?
             0 : prefix[major * chunks - 1];
         const uint64_t expectedEnd = prefix[(major + 1) * chunks - 1];
@@ -874,14 +881,14 @@ ValidateOffsets(__gm__ const uint64_t *prefix, __gm__ const OffsetT *offsets,
 __simt_callee__ __aicore__ inline uint64_t GetUnitOutputPosition(
     __gm__ const uint64_t *prefix, GM_ADDR offsets, uint64_t unit,
     uint64_t major, uint64_t chunks, uint32_t format, uint32_t base,
-    uint32_t offsetType)
+    uint32_t offsetType, uint64_t offsetStride)
 {
     if (format == kFormatCoo) {
         return unit == 0 ? 0 : prefix[unit - 1];
     }
     const int64_t encodedOffset = offsetType == 0 ?
-        static_cast<int64_t>(((__gm__ const int32_t *)offsets)[major]) :
-        ((__gm__ const int64_t *)offsets)[major];
+        static_cast<int64_t>(((__gm__ const int32_t *)offsets)[major * offsetStride]) :
+        ((__gm__ const int64_t *)offsets)[major * offsetStride];
     const uint64_t start = static_cast<uint64_t>(encodedOffset - base);
     if (chunks == 1) {
         // One unit per major: the unit prefix and the major prefix are the same
@@ -893,11 +900,11 @@ __simt_callee__ __aicore__ inline uint64_t GetUnitOutputPosition(
 }
 
 __simt_callee__ __aicore__ inline uint64_t NextMajorStart(
-    GM_ADDR offsets, uint64_t major, uint32_t base, uint32_t offsetType)
+    GM_ADDR offsets, uint64_t major, uint32_t base, uint32_t offsetType, uint64_t offsetStride)
 {
     const int64_t encoded = offsetType == 0 ?
-        static_cast<int64_t>(((__gm__ const int32_t *)offsets)[major + 1]) :
-        ((__gm__ const int64_t *)offsets)[major + 1];
+        static_cast<int64_t>(((__gm__ const int32_t *)offsets)[(major + 1) * offsetStride]) :
+        ((__gm__ const int64_t *)offsets)[(major + 1) * offsetStride];
     return static_cast<uint64_t>(encoded - base);
 }
 
@@ -912,7 +919,7 @@ ConvertUnitsWarp(__gm__ const ValueT *dense, __gm__ const uint64_t *prefix,
     uint64_t chunks, uint64_t minorDim, uint64_t logical, uint64_t tilingNnz,
     __gm__ const uint32_t *bitmap, uint64_t bitmapWordsPerUnit, uint32_t format,
     uint32_t base, uint32_t offsetType, uint32_t singlePass, bool flatCoo,
-    uint64_t tid, uint64_t stride)
+    uint64_t tid, uint64_t stride, OutputStrides spacing)
 {
     const uint32_t lane = static_cast<uint32_t>(tid % kWarpSize);
     const uint64_t warpId = tid / kWarpSize;
@@ -920,7 +927,7 @@ ConvertUnitsWarp(__gm__ const ValueT *dense, __gm__ const uint64_t *prefix,
     for (uint64_t unit = warpId; unit < unitCount; unit += warpStride) {
         const uint64_t major = flatCoo ? 0 : unit / chunks;
         uint64_t out = GetUnitOutputPosition(prefix, offsets, unit, major,
-            chunks, format, base, offsetType);
+            chunks, format, base, offsetType, spacing.offsets);
         __gm__ const uint32_t *unitBitmap =
             bitmap == nullptr ? nullptr : bitmap + unit * bitmapWordsPerUnit;
         uint64_t bitmapBase = 0;
@@ -931,7 +938,7 @@ ConvertUnitsWarp(__gm__ const ValueT *dense, __gm__ const uint64_t *prefix,
                 out = EmitRunWarp<ValueT, IndexT, true>(
                     at, run.len, run.col, base, indices, rowIndices, colIndices,
                     values, out, lane, run.row, tilingNnz, unitBitmap,
-                    bitmapBase);
+                    bitmapBase, spacing);
                 bitmapBase += RunBitmapWords<ValueT>(at, run.len);
             }
             continue;
@@ -940,12 +947,12 @@ ConvertUnitsWarp(__gm__ const ValueT *dense, __gm__ const uint64_t *prefix,
         uint64_t end = 0;
         ChunkSpan(unit, major, chunks, chunk, minorDim, &begin, &end);
         const uint64_t limit = singlePass
-            ? NextMajorStart(offsets, major, base, offsetType)
+            ? NextMajorStart(offsets, major, base, offsetType, spacing.offsets)
             : tilingNnz;
         const uint64_t emitted = EmitRunWarp<ValueT, IndexT, false>(
             dense + major * ld + begin, end - begin, begin, base, indices,
             rowIndices, colIndices, values, out, lane, 0, limit, unitBitmap,
-            bitmapBase) - out;
+            bitmapBase, spacing) - out;
         // 单遍转换下每个 major 的产出必须正好填满它那段 offsets，否则说明
         // count 与 emit 两遍看到的非零不一致。
         if (singlePass && lane == 0 && out + emitted != limit) {
@@ -954,7 +961,7 @@ ConvertUnitsWarp(__gm__ const ValueT *dense, __gm__ const uint64_t *prefix,
     }
 }
 
-template <typename ValueT, typename IndexT>
+template <typename ValueT, typename IndexT, bool UnitOutput>
 __simt_vf__ __aicore__ __launch_bounds__(kDenseToSparseThreads) inline void
 ConvertUnits(__gm__ const ValueT *dense, __gm__ const uint64_t *prefix,
     __gm__ int32_t *status, GM_ADDR offsets, __gm__ IndexT *indices,
@@ -963,13 +970,16 @@ ConvertUnits(__gm__ const ValueT *dense, __gm__ const uint64_t *prefix,
     uint64_t unitCount, uint64_t kMajorChunk, uint64_t tilingNnz,
     __gm__ const uint32_t *bitmap, uint64_t bitmapWordsPerUnit,
     uint32_t format, uint32_t order, uint32_t base, uint32_t offsetType,
-    uint32_t singlePass, uint32_t numBlocks)
+    uint32_t singlePass, uint32_t numBlocks, uint64_t offsetStride,
+    uint64_t indexStride, uint64_t valueStride)
 {
     if (status[0] != kDeviceStatusSuccess) {
         return;
     }
     const uint64_t tid = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     const uint64_t stride = static_cast<uint64_t>(numBlocks) * blockDim.x;
+    const OutputStrides spacing = UnitOutput ? OutputStrides{1, 1, 1}
+                                             : OutputStrides{offsetStride, indexStride, valueStride};
     const UnitLayout plan = PlanUnits(rows, cols, ld, kMajorChunk, format, order);
     const uint64_t chunks = plan.chunks;
     const uint64_t minorDim = plan.minorDim;
@@ -981,7 +991,7 @@ ConvertUnits(__gm__ const ValueT *dense, __gm__ const uint64_t *prefix,
             rowIndices, colIndices, values, cols, ld, unitCount, kMajorChunk,
             chunks, minorDim, plan.logical, tilingNnz, bitmap,
             bitmapWordsPerUnit, format, base, offsetType, singlePass,
-            plan.flatCoo, tid, stride);
+            plan.flatCoo, tid, stride, spacing);
         return;
     }
     if (chunks == 0) {
@@ -1000,7 +1010,7 @@ ConvertUnits(__gm__ const ValueT *dense, __gm__ const uint64_t *prefix,
             continue;
         }
         const uint64_t out = GetUnitOutputPosition(prefix, offsets, unit, major,
-            chunks, format, base, offsetType);
+            chunks, format, base, offsetType, spacing.offsets);
         uint64_t begin = 0;
         uint64_t end = 0;
         ChunkSpan(unit, major, chunks, kMajorChunk, minorDim, &begin, &end);
@@ -1013,7 +1023,7 @@ ConvertUnits(__gm__ const ValueT *dense, __gm__ const uint64_t *prefix,
                 major, begin, base, rowIndices, colIndices, values, out);
         } else {
             (void)EmitCompressedRun<ValueT, IndexT>(run, compressedStep,
-                end - begin, begin, base, indices, values, out);
+                end - begin, begin, base, indices, values, out, spacing);
         }
         (void)tilingNnz;
     }
@@ -1090,13 +1100,13 @@ __aicore__ inline void DispatchCount(
         tiling.format, tiling.order, tiling.numBlocks);
 }
 
-template <typename ValueT, typename IndexT>
-__aicore__ inline void DispatchConvert(
+template <typename ValueT, typename IndexT, bool UnitOutput>
+__aicore__ inline void LaunchConvertUnits(
     GM_ADDR dense, GM_ADDR prefix, GM_ADDR status, GM_ADDR offsets,
     GM_ADDR indices, GM_ADDR rowIndices, GM_ADDR colIndices, GM_ADDR values,
     GM_ADDR bitmap, const DenseToSparseTilingData &tiling)
 {
-    asc_vf_call<ConvertUnits<ValueT, IndexT>>(dim3{kDenseToSparseThreads},
+    asc_vf_call<ConvertUnits<ValueT, IndexT, UnitOutput>>(dim3{kDenseToSparseThreads},
         (__gm__ const ValueT *)dense, (__gm__ const uint64_t *)prefix,
         (__gm__ int32_t *)status, offsets,
         (__gm__ IndexT *)indices, (__gm__ IndexT *)rowIndices,
@@ -1104,7 +1114,25 @@ __aicore__ inline void DispatchConvert(
         tiling.cols, tiling.ld, tiling.unitCount, tiling.majorChunk,
         tiling.nnz, (__gm__ const uint32_t *)bitmap, tiling.bitmapWordsPerUnit,
         tiling.format, tiling.order, tiling.base, tiling.offsetType,
-        tiling.singlePassConvert, tiling.numBlocks);
+        tiling.singlePassConvert, tiling.numBlocks, tiling.offsetStride,
+        tiling.indexStride, tiling.valueStride);
+}
+
+template <typename ValueT, typename IndexT>
+__aicore__ inline void DispatchConvert(
+    GM_ADDR dense, GM_ADDR prefix, GM_ADDR status, GM_ADDR offsets,
+    GM_ADDR indices, GM_ADDR rowIndices, GM_ADDR colIndices, GM_ADDR values,
+    GM_ADDR bitmap, const DenseToSparseTilingData &tiling)
+{
+    // Specialize once per launch. Unit output strides then fold out of the
+    // per-element address calculations for either dense input order.
+    if (tiling.offsetStride == 1 && tiling.indexStride == 1 && tiling.valueStride == 1) {
+        LaunchConvertUnits<ValueT, IndexT, true>(dense, prefix, status, offsets,
+            indices, rowIndices, colIndices, values, bitmap, tiling);
+    } else {
+        LaunchConvertUnits<ValueT, IndexT, false>(dense, prefix, status, offsets,
+            indices, rowIndices, colIndices, values, bitmap, tiling);
+    }
 }
 
 template <typename ValueT>
@@ -1222,12 +1250,12 @@ extern "C" __global__ __aicore__ void densetosparse_offsets_kernel(
         asc_vf_call<WriteOffsets<int32_t>>(dim3{kDenseToSparseThreads},
             (__gm__ const uint64_t *)prefix, (__gm__ int32_t *)offsets,
             (__gm__ int32_t *)status, major, chunks, tiling.base,
-            tiling.numBlocks);
+            tiling.numBlocks, tiling.offsetStride);
     } else {
         asc_vf_call<WriteOffsets<int64_t>>(dim3{kDenseToSparseThreads},
             (__gm__ const uint64_t *)prefix, (__gm__ int64_t *)offsets,
             (__gm__ int32_t *)status, major, chunks, tiling.base,
-            tiling.numBlocks);
+            tiling.numBlocks, tiling.offsetStride);
     }
 }
 
@@ -1255,12 +1283,12 @@ extern "C" __global__ __aicore__ void densetosparse_validate_offsets_kernel(
         asc_vf_call<ValidateOffsets<int32_t>>(dim3{kDenseToSparseThreads},
             (__gm__ const uint64_t *)prefix, (__gm__ const int32_t *)offsets,
             (__gm__ int32_t *)status, major, chunks, tiling.nnz, tiling.base,
-            tiling.numBlocks);
+            tiling.numBlocks, tiling.offsetStride);
     } else {
         asc_vf_call<ValidateOffsets<int64_t>>(dim3{kDenseToSparseThreads},
             (__gm__ const uint64_t *)prefix, (__gm__ const int64_t *)offsets,
             (__gm__ int32_t *)status, major, chunks, tiling.nnz, tiling.base,
-            tiling.numBlocks);
+            tiling.numBlocks, tiling.offsetStride);
     }
 }
 
@@ -1272,12 +1300,12 @@ template <typename OffsetT>
 __simt_vf__ __aicore__ __launch_bounds__(kDenseToSparseThreads) inline void
 CheckOffsetSpans(__gm__ const OffsetT *offsets, __gm__ int32_t *status,
     __gm__ uint64_t *total, uint64_t majorDim, uint64_t minorDim, uint64_t nnz,
-    uint32_t base, uint32_t numBlocks)
+    uint32_t base, uint32_t numBlocks, uint64_t offsetStride)
 {
     const uint64_t tid = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     const uint64_t stride = static_cast<uint64_t>(numBlocks) * blockDim.x;
     if (tid == 0) {
-        const int64_t last = static_cast<int64_t>(offsets[majorDim]);
+        const int64_t last = static_cast<int64_t>(offsets[majorDim * offsetStride]);
         total[0] = static_cast<uint64_t>(last - static_cast<int64_t>(base));
         if (static_cast<int64_t>(offsets[0]) != static_cast<int64_t>(base) ||
             last - static_cast<int64_t>(base) != static_cast<int64_t>(nnz)) {
@@ -1285,8 +1313,8 @@ CheckOffsetSpans(__gm__ const OffsetT *offsets, __gm__ int32_t *status,
         }
     }
     for (uint64_t major = tid; major < majorDim; major += stride) {
-        const int64_t begin = static_cast<int64_t>(offsets[major]);
-        const int64_t end = static_cast<int64_t>(offsets[major + 1]);
+        const int64_t begin = static_cast<int64_t>(offsets[major * offsetStride]);
+        const int64_t end = static_cast<int64_t>(offsets[(major + 1) * offsetStride]);
         const int64_t span = end - begin;
         if (span < 0 || static_cast<uint64_t>(span) > minorDim ||
             begin < static_cast<int64_t>(base) ||
@@ -1307,12 +1335,12 @@ extern "C" __global__ __aicore__ void densetosparse_span_check_kernel(
         asc_vf_call<CheckOffsetSpans<int32_t>>(dim3{kDenseToSparseThreads},
             (__gm__ const int32_t *)offsets, (__gm__ int32_t *)status,
             (__gm__ uint64_t *)total, major, minor, tiling.nnz, tiling.base,
-            tiling.numBlocks);
+            tiling.numBlocks, tiling.offsetStride);
     } else {
         asc_vf_call<CheckOffsetSpans<int64_t>>(dim3{kDenseToSparseThreads},
             (__gm__ const int64_t *)offsets, (__gm__ int32_t *)status,
             (__gm__ uint64_t *)total, major, minor, tiling.nnz, tiling.base,
-            tiling.numBlocks);
+            tiling.numBlocks, tiling.offsetStride);
     }
 }
 
@@ -1325,11 +1353,11 @@ extern "C" __global__ __aicore__ void densetosparse_empty_offsets_kernel(
     if (tiling.offsetType == 0) {
         asc_vf_call<FillEmptyOffsets<int32_t>>(dim3{kDenseToSparseThreads},
             (__gm__ int32_t *)offsets, major + 1, tiling.base,
-            tiling.numBlocks);
+            tiling.numBlocks, tiling.offsetStride);
     } else {
         asc_vf_call<FillEmptyOffsets<int64_t>>(dim3{kDenseToSparseThreads},
             (__gm__ int64_t *)offsets, major + 1, tiling.base,
-            tiling.numBlocks);
+            tiling.numBlocks, tiling.offsetStride);
     }
 }
 
