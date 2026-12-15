@@ -195,7 +195,7 @@ static aclsparseStatus_t ValidateExecuteEnumsAndMode(
     if (copyModeOut < 0) {
         OP_LOGE(apiName, "incompatible block dims (%dx%d -> %dx%d)",
                 rowBlockDimA, colBlockDimA, rowBlockDimC, colBlockDimC);
-        return ACL_SPARSE_STATUS_INVALID_VALUE;
+        return ACL_SPARSE_STATUS_NOT_SUPPORTED;
     }
     if (copyValues != ACL_SPARSE_ACTION_SYMBOLIC && copyValues != ACL_SPARSE_ACTION_NUMERIC) {
         OP_LOGE(apiName, "invalid copyValues: %d", static_cast<int>(copyValues));

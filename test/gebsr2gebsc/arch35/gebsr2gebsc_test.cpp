@@ -345,6 +345,23 @@ TEST_F(Gebsr2GebscExceptionTest, UnsupportedBlockDimCombo) {
     EXPECT_EQ(ret, ACL_SPARSE_STATUS_NOT_SUPPORTED);
 }
 
+TEST_F(Gebsr2GebscExceptionTest, InvalidOutputBlockDim) {
+    for (int dim : {0, -1}) {
+        auto ret = aclsparseGebsr2gebsc(
+            handle_->get(), 4, 4, 4, nullptr, nullptr, nullptr, 2, 3,
+            nullptr, nullptr, nullptr, dim, 3,
+            ACL_SPARSE_ACTION_NUMERIC, ACL_SPARSE_INDEX_BASE_ZERO,
+            ACL_SPARSE_DIRECTION_ROW, ACL_FLOAT, nullptr);
+        EXPECT_EQ(ret, ACL_SPARSE_STATUS_INVALID_VALUE);
+        ret = aclsparseGebsr2gebsc(
+            handle_->get(), 4, 4, 4, nullptr, nullptr, nullptr, 2, 3,
+            nullptr, nullptr, nullptr, 2, dim,
+            ACL_SPARSE_ACTION_NUMERIC, ACL_SPARSE_INDEX_BASE_ZERO,
+            ACL_SPARSE_DIRECTION_ROW, ACL_FLOAT, nullptr);
+        EXPECT_EQ(ret, ACL_SPARSE_STATUS_INVALID_VALUE);
+    }
+}
+
 TEST_F(Gebsr2GebscExceptionTest, NullBscColPtr) {
     int rowPtr[5] = {0, 1, 2, 3, 4};
     int colInd[4] = {0, 1, 2, 3};
