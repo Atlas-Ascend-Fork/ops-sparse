@@ -292,44 +292,56 @@ __simt_callee__ inline void CgpsvSolveM1(__gm__ const Complex *dGm, __gm__ Compl
     WriteComplex(xGm, myBatch, CgpsvDivide<true>(ReadComplex(xGm, myBatch), ReadComplex(dGm, myBatch)));
 }
 
-// m == 2: single Givens rotation on rows (0, 1), then back-substitution.
+// Keep both product residuals and the TwoSum error until after subtracting from rhs.
+__simt_callee__ inline float CgpsvSubtractProducts(float rhs, float a, float b, float c, float d)
+{
+    const float p = a * b;
+    const float q = c * d;
+    const float sum = p + q;
+    const float qPart = sum - p;
+    const float sumError = (p - (sum - qPart)) + (q - qPart);
+    const float productError = fmaf(a, b, -p) + fmaf(c, d, -q);
+    return (rhs - sum) - (sumError + productError);
+}
+
+// A two-row solve needs just one product. Normalize the upper coefficient only
+// on overflow, keeping the scaled product below FLT_MAX even for a huge x1.
+__simt_callee__ inline Complex CgpsvFirstRow(Complex rhs, Complex upper, Complex x1, Complex pivot)
+{
+    Complex value = CgpsvSubProduct(rhs, upper, x1);
+    if ((!isfinite(value.real) || !isfinite(value.imag)) &&
+        isfinite(upper.real) && isfinite(upper.imag) && isfinite(x1.real) && isfinite(x1.imag)) {
+        const float magnitude = CgpsvMagnitude(upper);
+        // Scaling by 2^(-exponent-3) leaves room for both complex components.
+        const int32_t exponent = static_cast<int32_t>(__float_as_uint(magnitude) >> 23U) - 127;
+        const float scale = __uint_as_float(static_cast<uint32_t>(124 - (exponent > 0 ? exponent : 0)) << 23U);
+        const Complex scaledUpper = CgpsvScale(upper, scale);
+        value = {
+            CgpsvSubtractProducts(rhs.real * scale, scaledUpper.real, x1.real, -scaledUpper.imag, x1.imag),
+            CgpsvSubtractProducts(rhs.imag * scale, scaledUpper.real, x1.imag, scaledUpper.imag, x1.real)};
+        pivot = CgpsvScale(pivot, scale);
+    }
+    return CgpsvDivide(value, pivot);
+}
+
+// m == 2: keep the rotated pair in registers instead of storing five workspace bands.
 __simt_callee__ inline void
 CgpsvSolveM2(__gm__ const Complex *dlGm, __gm__ const Complex *dGm,
-             __gm__ const Complex *duGm, __gm__ const Complex *dwGm, __gm__ Complex *xGm,
-             __gm__ Complex *wsD, __gm__ Complex *wsDU, __gm__ Complex *wsDW,
-             __gm__ Complex *wsD4, __gm__ Complex *wsD5,
-             int32_t rowStride, int32_t bc, uint32_t myBatch,
-             Complex dR0, Complex duR0, Complex dwR0, Complex bR0)
+             __gm__ const Complex *duGm, __gm__ Complex *xGm, int32_t rowStride, uint32_t myBatch)
 {
-    int64_t idx1 = (int64_t)rowStride + myBatch;
+    const int64_t idx1 = static_cast<int64_t>(rowStride) + myBatch;
+    Complex dR0 = ReadComplex(dGm, myBatch), duR0 = ReadComplex(duGm, myBatch);
+    Complex bR0 = ReadComplex(xGm, myBatch), bR1 = ReadComplex(xGm, idx1);
     Complex dlR1 = ReadComplex(dlGm, idx1), dR1 = ReadComplex(dGm, idx1);
-    Complex duR1 = ReadComplex(duGm, idx1), dwR1 = ReadComplex(dwGm, idx1);
-    Complex bR1 = ReadComplex(xGm, idx1);
-
-    // Scale each equation before the rotation so that no rotated entry can overflow.
     Complex unused{0.0f, 0.0f};
-    CgpsvScaleEquation(dR0, duR0, dwR0, bR0, unused, unused);
-    CgpsvScaleEquation(dlR1, dR1, duR1, dwR1, bR1, unused);
-
+    CgpsvScaleEquation(dR0, duR0, bR0, unused, unused, unused);
+    CgpsvScaleEquation(dlR1, dR1, bR1, unused, unused, unused);
     const CgpsvRotation g = CgpsvGivens(dR0, dlR1);
-    dR0 = g.hyp;
     CgpsvRotatePair(g.cos, g.sin, duR0, dR1, duR0, dR1);
-    CgpsvRotatePair(g.cos, g.sin, dwR0, duR1, dwR0, duR1);
-    dwR1 = {g.cos * dwR1.real, g.cos * dwR1.imag};
     CgpsvRotatePair(g.cos, g.sin, bR0, bR1, bR0, bR1);
-
-    int64_t idxW = myBatch;
-    WriteComplex(wsD, idxW, dR0); WriteComplex(wsDU, idxW, duR0); WriteComplex(wsDW, idxW, dwR0);
-    WriteComplex(xGm, idxW, bR0);
-    int64_t idxW1 = (int64_t)bc + myBatch;
-    WriteComplex(wsD, idxW1, dR1); WriteComplex(wsDU, idxW1, duR1); WriteComplex(wsDW, idxW1, dwR1);
-    WriteComplex(xGm, idx1, bR1);
-    // The shared back substitution reads all five bands of every row.
-    const Complex zero{0.0f, 0.0f};
-    WriteComplex(wsD4, idxW, zero); WriteComplex(wsD5, idxW, zero);
-    WriteComplex(wsD4, idxW1, zero); WriteComplex(wsD5, idxW1, zero);
-
-    CgpsvBackwardSub(wsD, wsDU, wsDW, wsD4, wsD5, xGm, 2, bc, rowStride, myBatch);
+    const Complex x1 = CgpsvDivide(bR1, dR1);
+    WriteComplex(xGm, idx1, x1);
+    WriteComplex(xGm, myBatch, CgpsvFirstRow(bR0, duR0, x1, g.hyp));
 }
 
 // One row's state in the R-factor diagonal space: main diagonal (d), super-
@@ -399,10 +411,7 @@ CgpsvProcessOneBatch(
     if (m == 1) {
         CgpsvSolveM1(dGm, xGm, myBatch);
     } else if (m == 2) {
-        CgpsvSolveM2(dlGm, dGm, duGm, dwGm, xGm, wsD, wsDU, wsDW, wsD4, wsD5,
-                     rowStride, bc, myBatch,
-                     ReadComplex(dGm, myBatch), ReadComplex(duGm, myBatch), ReadComplex(dwGm, myBatch),
-                     ReadComplex(xGm, myBatch));
+        CgpsvSolveM2(dlGm, dGm, duGm, xGm, rowStride, myBatch);
     } else {
         // m >= 3: row 1 special (only Step 2, since ds[1] == 0)
         int64_t idx1 = (int64_t)rowStride + myBatch;

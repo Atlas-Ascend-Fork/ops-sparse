@@ -525,6 +525,44 @@ TEST_F(CgpsvInterleavedBatchContractTest, ScaledSystemsCoverHypotAndSmithRanges)
     }
 }
 
+// The back substitution numerator can overflow before division by the pivot.
+TEST_F(CgpsvInterleavedBatchContractTest, BackSubstitutionHugeIntermediateStaysFinite)
+{
+    const float magnitude = std::ldexp(1.0f, 127);
+    PentadiagMatrixC a = NewPentadiagC(2, 1);
+    a.d[0] = MakeComplex64(2.0f, 0.0f);
+    a.d[1] = MakeComplex64(1.0f, 0.0f);
+    a.du[0] = MakeComplex64(2.0f, 0.0f);
+    const std::vector<Complex64> rhs{MakeComplex64(0.0f, 0.0f), MakeComplex64(magnitude, 0.0f)};
+    const CgpsvRun run = RunCgpsvInterleavedBatch(handle_->get(), env_->stream(), 0, a, rhs);
+    ASSERT_NO_FATAL_FAILURE(ExpectSuccessfulRun("huge_back_substitution", run));
+    ASSERT_EQ(run.x.size(), 2u);
+    for (const auto& value : run.x) {
+        ASSERT_TRUE(std::isfinite(value.real));
+        ASSERT_TRUE(std::isfinite(value.imag));
+    }
+    EXPECT_NEAR(static_cast<double>(run.x[0].real) / magnitude, -1.0, 1e-5);
+    EXPECT_NEAR(static_cast<double>(run.x[1].real) / magnitude, 1.0, 1e-5);
+    EXPECT_NEAR(static_cast<double>(run.x[0].imag) / magnitude, 0.0, 1e-5);
+    EXPECT_NEAR(static_cast<double>(run.x[1].imag) / magnitude, 0.0, 1e-5);
+}
+
+TEST_F(CgpsvInterleavedBatchContractTest, BackSubstitutionRetainsRhsResidual)
+{
+    constexpr float u = 0x1p-23f;
+    PentadiagMatrixC a = NewPentadiagC(2, 1);
+    a.d[0] = MakeComplex64(0x1p10f, 0.0f);
+    a.d[1] = MakeComplex64(1.0f, 0.0f);
+    a.du[0] = MakeComplex64(0x1p65f * (1.0f + u), 0x1p65f);
+    const std::vector<Complex64> rhs{
+        MakeComplex64(0x1p119f, 0.0f), MakeComplex64(0x1p65f * (1.0f - u), 0x1p65f * (1.0f - 0x1p-11f))};
+    const CgpsvRun run = RunCgpsvInterleavedBatch(handle_->get(), env_->stream(), 0, a, rhs);
+    ASSERT_NO_FATAL_FAILURE(ExpectSuccessfulRun("rhs_residual", run));
+    ASSERT_EQ(run.x.size(), 2u);
+    EXPECT_FLOAT_EQ(run.x[0].real, 0x1p74f);
+    EXPECT_FLOAT_EQ(run.x[0].imag, -0x1.ffep120f);
+}
+
 // Coefficients and right-hand sides near the largest finite value make the rotated
 // right-hand side overflow unless every equation is scaled before the rotations.
 TEST_F(CgpsvInterleavedBatchContractTest, HugeOperandsAreScaledBeforeTheRotations)
