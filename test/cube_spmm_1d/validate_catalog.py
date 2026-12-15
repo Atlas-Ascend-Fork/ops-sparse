@@ -17,6 +17,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2] / "sparse/cube_spmm_1d/arch22"
 
 
+FUSION_GROUPS = {48: 2, 49: 4, 50: 8}
+
+
 def require(condition, detail):
     if not condition:
         raise ValueError(str(detail))
@@ -33,10 +36,14 @@ def read_catalog():
         \s*(\d+)\s*,\s*(true|false)\s*,\s*(true|false)\s*,\s*(true|false)\s*\}
     """
     catalog = {}
-    for _, nt, kt, pack, key, panel, ub, l0c, direct in re.findall(
+    for factory, nt, kt, pack, key, panel, ub, l0c, direct in re.findall(
             pattern, read_source("internal/spmm_1d_catalog.h"), flags=re.VERBOSE):
         key = int(key)
         require(key not in catalog, f"duplicate catalog key {key}")
+        expected = "Direct" if direct == "true" else "Workspace"
+        if key in FUSION_GROUPS:
+            expected = "Fusion"
+        require(factory == expected, f"key {key}: expected Make{expected}Tiling, got Make{factory}Tiling")
         catalog[key] = dict(nt=int(nt), kt=int(kt), pack=int(pack), panel=int(panel),
                             ub=ub == "true", l0c=l0c == "true", direct=direct == "true")
     return catalog
@@ -76,7 +83,7 @@ def read_dispatch(symbols):
 
 
 def validate_fusion(key, entry):
-    group = {48: 2, 49: 4, 50: 8}.get(key)
+    group = FUSION_GROUPS.get(key)
     require(group is not None, f"invalid fusion key {key}")
     capacity = min(64 * group, 2048 // group)
     expected = dict(nt=32 // group, kt=capacity, pack=32, panel=32, ub=True, l0c=True, direct=False)
@@ -114,7 +121,7 @@ def validate():
     require(set(catalog) == set(symbols.values()), "catalog/enum key mismatch")
     dispatch = read_dispatch(symbols)
     for key, entry in catalog.items():
-        if key in (48, 49, 50):
+        if key in FUSION_GROUPS:
             validate_fusion(key, entry)
         else:
             for side in ("aic", "aiv"):
