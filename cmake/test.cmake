@@ -8,6 +8,8 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # ----------------------------------------------------------------------------------------------------------
 
+include("${CMAKE_CURRENT_LIST_DIR}/third_party/eigen.cmake")
+
 if(DEFINED ENV{EAGER_LIBRARY_PATH} AND NOT "$ENV{EAGER_LIBRARY_PATH}" STREQUAL "")
     set(_ops_sparse_ascendcl_lib "$ENV{EAGER_LIBRARY_PATH}/libascendcl.so")
     set(_ops_sparse_libc_sec "$ENV{EAGER_LIBRARY_PATH}/libc_sec.so")
@@ -89,11 +91,19 @@ function(ops_sparse_add_test operator link_lib)
     )
 
     if(TEST_USE_EIGEN)
-        find_package(Eigen3 3.3 QUIET)
-        if(Eigen3_FOUND)
-            target_link_libraries(${target} PRIVATE Eigen3::Eigen)
-            target_compile_definitions(${target} PRIVATE SPARSE_TEST_USE_EIGEN)
-        endif()
+        ops_sparse_link_test_eigen(${target} FALSE)
+    endif()
+endfunction()
+
+function(ops_sparse_link_test_eigen target required)
+    if(required)
+        ops_sparse_require_eigen()
+    else()
+        ops_sparse_find_eigen()
+    endif()
+    if(required OR (Eigen3_FOUND AND TARGET Eigen3::Eigen))
+        target_link_libraries(${target} PRIVATE Eigen3::Eigen)
+        target_compile_definitions(${target} PRIVATE SPARSE_TEST_USE_EIGEN)
     endif()
 endfunction()
 
@@ -254,17 +264,8 @@ function(ops_sparse_add_gtest_tests operator link_lib)
     )
 
     # Mandatory references resolve their dependency before compiling tests.
-    if(ARG_EIGEN_REQUIRED)
-        include("${CMAKE_SOURCE_DIR}/cmake/third_party/eigen.cmake")
-        ops_sparse_require_eigen()
-        target_link_libraries(${target} PRIVATE Eigen3::Eigen)
-        target_compile_definitions(${target} PRIVATE SPARSE_TEST_USE_EIGEN)
-    elseif(ARG_EIGEN OR TEST_USE_EIGEN)
-        find_package(Eigen3 3.3 QUIET)
-        if(Eigen3_FOUND)
-            target_link_libraries(${target} PRIVATE Eigen3::Eigen)
-            target_compile_definitions(${target} PRIVATE SPARSE_TEST_USE_EIGEN)
-        endif()
+    if(ARG_EIGEN_REQUIRED OR ARG_EIGEN OR TEST_USE_EIGEN)
+        ops_sparse_link_test_eigen(${target} ${ARG_EIGEN_REQUIRED})
     endif()
 
     # Copy CSV to build dir so binary can find it via relative path.
