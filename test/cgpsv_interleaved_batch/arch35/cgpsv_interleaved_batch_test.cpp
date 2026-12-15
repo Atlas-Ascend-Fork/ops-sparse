@@ -564,6 +564,22 @@ TEST_F(CgpsvInterleavedBatchContractTest, SingleHugeEquationDividesExactly)
     EXPECT_NEAR(run.x[0].imag, 0.0f, 1e-6f);
 }
 
+// The true quotient is finite even though an unscaled Smith numerator overflows.
+TEST_F(CgpsvInterleavedBatchContractTest, SingleRowHugeNumeratorStaysFinite)
+{
+    const float magnitude = std::ldexp(1.0f, 127);
+    PentadiagMatrixC a = NewPentadiagC(1, 1);
+    a.d[0] = MakeComplex64(1.0f, 1.0f);
+    const std::vector<Complex64> rhs{MakeComplex64(magnitude, magnitude)};
+    const CgpsvRun run = RunCgpsvInterleavedBatch(handle_->get(), env_->stream(), 0, a, rhs);
+    ASSERT_NO_FATAL_FAILURE(ExpectSuccessfulRun("single_huge_numerator", run));
+    ASSERT_EQ(run.x.size(), 1u);
+    ASSERT_TRUE(std::isfinite(run.x[0].real));
+    ASSERT_TRUE(std::isfinite(run.x[0].imag));
+    EXPECT_NEAR(static_cast<double>(run.x[0].real) / magnitude, 1.0, 1e-5);
+    EXPECT_NEAR(static_cast<double>(run.x[0].imag) / magnitude, 0.0, 1e-5);
+}
+
 // Multiplying every equation of a longer system by the same huge factor triggers the
 // equation scaling on all rows and must leave the solution unchanged.
 TEST_F(CgpsvInterleavedBatchContractTest, AllEquationsScaledByAHugeFactor)

@@ -125,8 +125,22 @@ __simt_callee__ inline float CgpsvDivideComponent(float numerator, float denomin
     return negative ? -std::numeric_limits<float>::infinity() : std::numeric_limits<float>::infinity();
 }
 
+// Recompute only an overflowing Smith numerator. Keep the divisor intact so
+// a small divisor cannot flush to zero, and avoid scaling a finite component.
+template <bool ProtectNumerator>
+__simt_callee__ inline float CgpsvSmithComponent(float cross, float ratio, float leading, float denominator)
+{
+    const float numerator = fmaf(cross, ratio, leading);
+    if (ProtectNumerator && !isfinite(numerator) && isfinite(cross) && isfinite(ratio) && isfinite(leading)) {
+        const float halfNumerator = fmaf(cross * 0.5f, ratio, leading * 0.5f);
+        return 2.0f * CgpsvDivideComponent(halfNumerator, denominator);
+    }
+    return CgpsvDivideComponent(numerator, denominator);
+}
+
 // Smith complex division: the larger denominator component carries the ratio, so
 // neither the denominator nor its components are squared.
+template <bool ProtectNumerator = false>
 __simt_callee__ inline Complex CgpsvDivide(Complex a, Complex b)
 {
     // Above 2^126 the sum c + d * (d / c) of the Smith formula can overflow. Scaling both
@@ -150,13 +164,13 @@ __simt_callee__ inline Complex CgpsvDivide(Complex a, Complex b)
     if (fabsf(b.real) >= fabsf(b.imag)) {
         const float ratio = b.imag / b.real;
         const float denominator = fmaf(b.imag, ratio, b.real);
-        return {CgpsvDivideComponent(fmaf(a.imag, ratio, a.real), denominator),
-                CgpsvDivideComponent(fmaf(-a.real, ratio, a.imag), denominator)};
+        return {CgpsvSmithComponent<ProtectNumerator>(a.imag, ratio, a.real, denominator),
+                CgpsvSmithComponent<ProtectNumerator>(-a.real, ratio, a.imag, denominator)};
     }
     const float ratio = b.real / b.imag;
     const float denominator = fmaf(b.real, ratio, b.imag);
-    return {CgpsvDivideComponent(fmaf(a.real, ratio, a.imag), denominator),
-            CgpsvDivideComponent(fmaf(a.imag, ratio, -a.real), denominator)};
+    return {CgpsvSmithComponent<ProtectNumerator>(a.real, ratio, a.imag, denominator),
+            CgpsvSmithComponent<ProtectNumerator>(a.imag, ratio, -a.real, denominator)};
 }
 
 __simt_callee__ inline Complex CgpsvConj(Complex value)
@@ -275,7 +289,7 @@ CgpsvBackwardSub(
 // m == 1: trivial Smith division.
 __simt_callee__ inline void CgpsvSolveM1(__gm__ const Complex *dGm, __gm__ Complex *xGm, uint32_t myBatch)
 {
-    WriteComplex(xGm, myBatch, CgpsvDivide(ReadComplex(xGm, myBatch), ReadComplex(dGm, myBatch)));
+    WriteComplex(xGm, myBatch, CgpsvDivide<true>(ReadComplex(xGm, myBatch), ReadComplex(dGm, myBatch)));
 }
 
 // m == 2: single Givens rotation on rows (0, 1), then back-substitution.
