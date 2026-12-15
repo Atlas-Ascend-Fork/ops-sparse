@@ -8,7 +8,7 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # ----------------------------------------------------------------------------------------------------------
 
-ops_sparse_add_gtest_tests(spsv ${OPS_SPARSE} EIGEN)
+ops_sparse_add_gtest_tests(spsv ${OPS_SPARSE} EIGEN_REQUIRED)
 
 if(TARGET spsv_test AND "arch35" IN_LIST SOC_ARCH_DIRS)
     target_sources(spsv_test PRIVATE arch35/spsv_certificate_test.cpp arch35/spsv_schedule_cache_test.cpp)

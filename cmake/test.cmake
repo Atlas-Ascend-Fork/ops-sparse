@@ -107,6 +107,7 @@ endfunction()
 #                                          # - CSV copied as <variant>_test.csv
 #       [WARN_ON_MISSING_SRC]              # emit warning instead of FATAL_ERROR when sparse/<op>/<arch>/ is missing
 #       [EIGEN]                            # link Eigen3 (unconditionally, regardless of TEST_USE_EIGEN cache var)
+#       [EIGEN_REQUIRED]                   # resolve mandatory Eigen3, downloading headers if absent
 #       [NO_SRC_DIR]                       # Host-only interface (no sparse/<op>/<arch>/ kernel dir);
 #                                          # - skip sparse source dir existence check
 #                                          # - test sources searched at test/<op>/ (no arch subdir)
@@ -116,7 +117,7 @@ endfunction()
 # Always links test/frame/test_main.cpp (shared main); test cpp files MUST NOT define main().
 function(ops_sparse_add_gtest_tests operator link_lib)
     cmake_parse_arguments(ARG
-        "WARN_ON_MISSING_SRC;EIGEN;NO_SRC_DIR"
+        "WARN_ON_MISSING_SRC;EIGEN;EIGEN_REQUIRED;NO_SRC_DIR"
         "VARIANT"
         "EXTRA_INCLUDES"
         ${ARGN})
@@ -252,8 +253,13 @@ function(ops_sparse_add_gtest_tests operator link_lib)
         pthread
     )
 
-    # Eigen3: explicit EIGEN kwarg OR legacy TEST_USE_EIGEN cache var
-    if(ARG_EIGEN OR TEST_USE_EIGEN)
+    # Mandatory references resolve their dependency before compiling tests.
+    if(ARG_EIGEN_REQUIRED)
+        include("${CMAKE_SOURCE_DIR}/cmake/third_party/eigen.cmake")
+        ops_sparse_require_eigen()
+        target_link_libraries(${target} PRIVATE Eigen3::Eigen)
+        target_compile_definitions(${target} PRIVATE SPARSE_TEST_USE_EIGEN)
+    elseif(ARG_EIGEN OR TEST_USE_EIGEN)
         find_package(Eigen3 3.3 QUIET)
         if(Eigen3_FOUND)
             target_link_libraries(${target} PRIVATE Eigen3::Eigen)

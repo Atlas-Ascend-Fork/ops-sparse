@@ -18,8 +18,8 @@
 #
 # WARN_ON_MISSING_SRC: sparse/spsm/arch35 may not exist yet (developer-code in progress);
 #                      the test target is skipped until the operator source lands.
-# EIGEN: golden uses Eigen SparseMatrix<double> (FP64).
-ops_sparse_add_gtest_tests(spsm ${OPS_SPARSE} VARIANT spsm WARN_ON_MISSING_SRC EIGEN)
+# EIGEN_REQUIRED: golden uses Eigen SparseMatrix<double> (FP64).
+ops_sparse_add_gtest_tests(spsm ${OPS_SPARSE} VARIANT spsm WARN_ON_MISSING_SRC EIGEN_REQUIRED)
 if(TARGET spsm_test AND "arch35" IN_LIST SOC_ARCH_DIRS)
     target_sources(spsm_test PRIVATE spsm/arch35/spsm_extended_test.cpp)
 
