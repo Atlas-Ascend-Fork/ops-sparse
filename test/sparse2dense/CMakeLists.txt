@@ -22,6 +22,8 @@ ops_sparse_add_gtest_tests(sparse2dense ${OPS_SPARSE}
 )
 
 if(TARGET sparse2dense_test)
+    set_property(TARGET sparse2dense_test APPEND PROPERTY LINK_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/arch35/sparse2dense_l2_cases.csv")
     add_custom_command(TARGET sparse2dense_test POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy
             ${CMAKE_CURRENT_SOURCE_DIR}/arch35/sparse2dense_l2_cases.csv

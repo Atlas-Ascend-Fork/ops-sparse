@@ -270,16 +270,28 @@ fi
 # ==========================
 # 构建
 # ==========================
-rm -rf -- "${BUILD_PATH}"
+# PreSmoke invokes build.sh once per operator in the same workspace.
+if [ "${SPARSE_TEST_PRESMOKE:-0}" != "1" ] || [ "${RUN_TEST}" != "ON" ]; then
+    rm -rf -- "${BUILD_PATH}"
+fi
 mkdir -p -- "${BUILD_PATH}"
 
 # Default Release; override via CMAKE_BUILD_TYPE=Debug.
 BUILD_TYPE="${CMAKE_BUILD_TYPE:-Release}"
 CMAKE_OPTIONS=(
+    # Rediscover SDK paths if a previous PreSmoke run used another toolkit.
+    "-UASC_DIR" "-UASCEND_CANN_PACKAGE_LINUX_PATH"
     "-DSOC_VERSION=${SOC_VERSION}"
     "-DASCEND_CANN_PACKAGE_PATH=${ASCEND_HOME}"
     "-DCMAKE_BUILD_TYPE=${BUILD_TYPE}"
+    "-DENABLE_PACKAGE=${ENABLE_PACKAGE}"
 )
+
+# Some SDKs leave this CMake variable unset. Use the same existing platform
+# directory as LINUX_INCLUDE_PATH without inventing a path for other layouts.
+if [ -d "${ASCEND_HOME}/${ARCH_INFO}-linux" ]; then
+    CMAKE_OPTIONS+=("-DASCEND_CANN_PACKAGE_LINUX_PATH=${ASCEND_HOME}/${ARCH_INFO}-linux")
+fi
 
 # 帮助 find_package(ASC) 定位 ASCConfig.cmake（CMake 查找 ASC/ASCConfig.cmake 或 ASC/asc-config.cmake）
 if [ -z "${ASC_DIR}" ]; then
@@ -301,7 +313,7 @@ if [ -n "${BUILD_OPS}" ]; then
 fi
 
 if [ "${ENABLE_PACKAGE}" == "TRUE" ]; then
-    CMAKE_OPTIONS+=("-DENABLE_PACKAGE=ON" "-DCANN_3RD_LIB_PATH=${CANN_3RD_LIB_PATH}")
+    CMAKE_OPTIONS+=("-DCANN_3RD_LIB_PATH=${CANN_3RD_LIB_PATH}")
 fi
 
 cmake -S "${BASE_PATH}" -B "${BUILD_PATH}" "${CMAKE_OPTIONS[@]}"
@@ -344,6 +356,10 @@ if [ "${RUN_TEST}" == "ON" ]; then
             continue
         fi
 
+        # A previous configuration may have left a binary for a removed target.
+        if [ "${SPARSE_TEST_PRESMOKE:-0}" = "1" ]; then
+            cmake --build "${BUILD_PATH}" --target "${op}_test"
+        fi
         TEST_BIN="${BUILD_PATH}/test/${op}/${op}_test"
         if [ ! -f "${TEST_BIN}" ]; then
             found=$(find "${BUILD_PATH}/test" -name "${op}_test" -type f 2>/dev/null | head -1)
