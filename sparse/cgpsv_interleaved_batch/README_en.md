@@ -128,7 +128,7 @@ workspace bytes         = 0                                     (m == 1)
 - Each thread solves one batch and the R factor of a batch must stay in the workspace as a whole, so a longer m means fewer batches can run in parallel per launch.
 - Maximum legal sizes: m and batchCount may both reach INT_MAX. Size products and workspace byte counts use checked 64-bit arithmetic and never wrap; for m = batchCount = INT_MAX the workspace is 85,899,345,920 bytes.
 
-Examples: m=4, batchCount=2 needs 5 × 8 × 16 = 640 bytes; m=1024, batchCount=64 needs 2,621,440 bytes; m=1024, batchCount=4096 needs 108,933,120 bytes (2 launches).
+Examples: m=4, batchCount=2 needs 5 × 8 × 16 = 640 bytes; m=1024, batchCount=64 needs 2,621,440 bytes; m=1024, batchCount=4096 needs 109,035,520 bytes (2 launches).
 
 #### Concurrency and Resources
 
