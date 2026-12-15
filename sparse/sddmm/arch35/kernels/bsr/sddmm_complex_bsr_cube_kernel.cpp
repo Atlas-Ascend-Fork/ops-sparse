@@ -941,6 +941,8 @@ extern "C" __global__ __aicore__ void sddmm_complex_bsr_cube_kernel(
     const SddmmTilingData tiling)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIC_ONLY);
+    // Both components of complex64 are packed as full-precision FP32.
+    SetHF32Mode(HF32Mode::DISABLE);
     if (tiling.blockDim == 16) {
         SddmmComplexBsrCubeDispatch<16>(sparseOffsets, sparseColumns,
             packedX, packedY, scratch, tiling);

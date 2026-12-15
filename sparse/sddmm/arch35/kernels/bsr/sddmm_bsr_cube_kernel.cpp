@@ -615,6 +615,8 @@ extern "C" __global__ __aicore__ void sddmm_bsr_cube_fp32_kernel(
     const SddmmTilingData tiling)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIC_ONLY);
+    // FP32 SDDMM requires the full input mantissa for Cube accumulation.
+    SetHF32Mode(HF32Mode::DISABLE);
     SddmmBsrCubeDispatchReduction<float>(
         sparseOffsets, sparseColumns, matX, matY, scratch, tiling);
 }
