@@ -149,8 +149,12 @@ __aicore__ __simt_callee__ inline uint16_t SpmvFloatToBf16(float value)
 {
     uint32_t bits = 0U;
     __builtin_memcpy(&bits, &value, sizeof(bits));
+    // Only NaNs have an unsigned magnitude above infinity. Select the
+    // quieted payload without branching around finite round-to-nearest-even.
     const uint32_t rounding = 0x7FFFU + ((bits >> 16U) & 1U);
-    return static_cast<uint16_t>((bits + rounding) >> 16U);
+    const uint32_t rounded = bits + rounding;
+    const bool isNan = (bits & 0x7FFFFFFFU) > 0x7F800000U;
+    return static_cast<uint16_t>((isNan ? (bits | 0x00400000U) : rounded) >> 16U);
 }
 
 template <typename T>

@@ -143,11 +143,12 @@ INT8→INT32 结果最终饱和到 INT32 范围，缩放时保留抵消并检查
 | RejectsNonzeroNnzWithZeroDimensions | N/T 的零行/零列且非零 nnz，三阶段均拒绝 |
 | QueriesWorkspaceBeforeBindingStorage | 查询时未绑定数据、预处理后再绑定 values/x/y |
 | SaturatesPositiveAndNegativeInt32Overflow | INT8→INT32 正负饱和，N/T/H、DEFAULT/ALG2、2/4096 行 |
+| PreservesBfloat16NanClassification | BF16 写回覆盖三种 NaN、正负无穷及两种中点舍入 |
 | RoundsHalfwayResultsToEven | FP16 中点舍入 |
 | ComplexConjugateTranspose | complex64 共轭转置 |
 
-上述测试覆盖 FP32、INT8→INT32、FP16 和 complex64 场景，并非完整九组类型组合回归。
-BF16、输入只读/alias 断言和 ALG2 逐比特确定性仍缺少仓库内对应回归用例。
+上述测试覆盖 FP32、INT8→INT32、FP16、BF16 和 complex64 场景，并非完整九组类型组合回归。
+BF16 常规数值、输入只读/alias 断言和 ALG2 逐比特确定性仍缺少仓库内对应回归用例。
 各用例的精度要求由源码中的 EXPECT_NEAR、EXPECT_FLOAT_EQ、EXPECT_EQ 等断言决定；
 这里不额外承诺统一的匹配率、ULP 或 NaN/Infinity 门禁。
 

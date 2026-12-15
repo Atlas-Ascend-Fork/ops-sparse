@@ -142,11 +142,12 @@ This is not a bit-by-bit determinism comparison of the same input.
 | RejectsNonzeroNnzWithZeroDimensions | Zero rows/columns with non-zero nnz for N/T; all three stages reject |
 | QueriesWorkspaceBeforeBindingStorage | Data not bound at query time, and values/x/y bound after preprocessing |
 | SaturatesPositiveAndNegativeInt32Overflow | INT8→INT32 positive and negative saturation, N/T/H, DEFAULT/ALG2, 2/4096 rows |
+| PreservesBfloat16NanClassification | BF16 writeback for three NaN payloads, both infinities and two halfway rounding cases |
 | RoundsHalfwayResultsToEven | FP16 midpoint rounding |
 | ComplexConjugateTranspose | complex64 conjugate transpose |
 
-The preceding tests cover FP32, INT8→INT32, FP16, and complex64 scenarios, and are not a complete regression of the nine type combinations.
-BF16, input read-only/alias assertions, and ALG2 bit-by-bit determinism still lack corresponding in-repo regression test cases.
+The preceding tests cover FP32, INT8→INT32, FP16, BF16, and complex64 scenarios, and are not a complete regression of the nine type combinations.
+Finite BF16 values, input read-only/alias assertions, and ALG2 bit-by-bit determinism still lack corresponding in-repo regression test cases.
 The accuracy requirements of each test case are determined by assertions such as EXPECT_NEAR, EXPECT_FLOAT_EQ, and EXPECT_EQ in the source code;
 this document does not additionally promise a unified match rate, ULP, or NaN/Infinity gate.
 

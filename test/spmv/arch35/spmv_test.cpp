@@ -739,6 +739,45 @@ TEST_F(SpmvArch35ExceptionTest, SaturatesPositiveAndNegativeInt32Overflow) {
     }
 }
 
+TEST_F(SpmvArch35ExceptionTest, PreservesBfloat16NanClassification) {
+    HandleManager handle;
+    handle.setStream(env_->stream());
+    const int32_t rows[] = {0, 1};
+    const int32_t col = 0;
+    const uint16_t one = 0x3F80U;
+    auto dRows = DeviceBuffer::copyFrom(rows, sizeof(rows));
+    auto dCol = DeviceBuffer::copyFrom(&col, sizeof(col));
+    auto dVal = DeviceBuffer::copyFrom(&one, sizeof(one));
+    auto dX = DeviceBuffer::copyFrom(&one, sizeof(one));
+    auto dY = DeviceBuffer::alloc(sizeof(one));
+    auto mat = SpMatManager::createCsr(1, 1, 1, dRows.raw(), dCol.raw(), dVal.raw(),
+        ACL_SPARSE_INDEX_32I, ACL_SPARSE_INDEX_32I, ACL_SPARSE_INDEX_BASE_ZERO, ACL_BF16);
+    auto x = DnVecManager::create(1, dX.raw(), ACL_BF16);
+    auto y = DnVecManager::create(1, dY.raw(), ACL_BF16);
+    const float beta = 0.0f;
+    auto writeBack = [&](uint32_t bits) {
+        float alpha;
+        static_assert(sizeof(alpha) == sizeof(bits));
+        __builtin_memcpy(&alpha, &bits, sizeof(alpha));
+        (void)ExecuteThreeStage(handle, ACL_SPARSE_OP_NON_TRANSPOSE, &alpha, &beta,
+            mat, x, y, ACL_SPARSE_SPMV_ALG_DEFAULT, env_->stream());
+        uint16_t result = 0U;
+        dY.copyToHost(&result, sizeof(result));
+        return result;
+    };
+    // Both halfway cases round to even. Infinities must not be quieted as NaNs.
+    EXPECT_EQ(writeBack(0x3F808000U), 0x3F80U);
+    EXPECT_EQ(writeBack(0x3F818000U), 0x3F82U);
+    EXPECT_EQ(writeBack(0x7F800000U), 0x7F80U);
+    EXPECT_EQ(writeBack(0xFF800000U), 0xFF80U);
+    // Rounding a maximal NaN payload as a finite value carries into the sign bit.
+    for (uint32_t bits : {0x7FFFFFFFU, 0xFFFFFFFFU, 0x7FC00000U}) {
+        SCOPED_TRACE(bits);
+        const uint16_t result = writeBack(bits);
+        EXPECT_EQ(result & 0x7FC0U, 0x7FC0U) << "BF16 bits: " << result;
+    }
+}
+
 TEST_F(SpmvArch35ExceptionTest, RoundsHalfwayResultsToEven) {
     HandleManager handle;
     handle.setStream(env_->stream());
