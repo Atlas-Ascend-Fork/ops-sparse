@@ -270,4 +270,23 @@ reject staged-prefix 'Eigen3 module resolved outside Eigen3_ROOT' \
     -DCMAKE_FIND_ROOT_PATH="$tmp/sysroot" -DCMAKE_STAGING_PREFIX="$tmp/v" \
     -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=NEVER \
     -DCMAKE_MODULE_PATH="$tmp/alias-modules" -DEigen3_ROOT="$tmp/v4"
+# Exercise the pinned archive when supplied by an offline test environment.
+if [ -n "${EIGEN3_TEST_ARCHIVE:-}" ]; then
+    mkdir -p "$tmp/archive" "$tmp/bad-archive"
+    cp "$EIGEN3_TEST_ARCHIVE" "$tmp/archive/eigen-3.4.0.tar.gz"
+    printf 'invalid archive\n' > "$tmp/bad-archive/eigen-3.4.0.tar.gz"
+    for name in archive archive-clean; do
+        pass "$name" -DCANN_3RD_LIB_PATH="$tmp/archive" \
+            -DFETCHCONTENT_FULLY_DISCONNECTED=OFF -DEXPECTED="$tmp/$name/_deps/eigen-src"
+    done
+    CANN_3RD_LIB_PATH="$tmp/archive" pass archive-env \
+        -DFETCHCONTENT_FULLY_DISCONNECTED=OFF -DEXPECTED="$tmp/archive-env/_deps/eigen-src"
+    pass archive-explicit -DCANN_3RD_LIB_PATH="$tmp/bad-archive" -DEIGEN3_INCLUDE_DIR="$tmp/v4"
+    pass archive-optional -DCANN_3RD_LIB_PATH="$tmp/archive" -DOPTIONAL_ONLY=ON \
+        -DFETCHCONTENT_FULLY_DISCONNECTED=OFF
+    reject archive-invalid 'SHA256' -DCANN_3RD_LIB_PATH="$tmp/bad-archive" \
+        -DFETCHCONTENT_FULLY_DISCONNECTED=OFF
+    CANN_3RD_LIB_PATH="$tmp/bad-archive" reject archive-env-invalid 'SHA256' \
+        -DFETCHCONTENT_FULLY_DISCONNECTED=OFF
+fi
 echo 'PASS Eigen3 modules, ordered headers, optional lookup, multiple roots and corrected root'

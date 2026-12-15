@@ -317,9 +317,21 @@ function(ops_sparse_require_eigen)
     if(POLICY CMP0135)
         cmake_policy(SET CMP0135 NEW)
     endif()
+    set(eigen_url https://gitcode.com/cann-src-third-party/eigen/releases/download/3.4.0/eigen-3.4.0.tar.gz)
+    # A preloaded archive can be shared by clean builds without network access.
+    # Keep the same hash verification for local and downloaded archives.
+    unset(_ops_sparse_eigen_archive CACHE)
+    unset(_ops_sparse_eigen_archive)
+    find_file(_ops_sparse_eigen_archive eigen-3.4.0.tar.gz
+        HINTS ${CANN_3RD_LIB_PATH} ENV CANN_3RD_LIB_PATH
+        NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+    if(_ops_sparse_eigen_archive)
+        set(eigen_url "${_ops_sparse_eigen_archive}")
+    endif()
+    unset(_ops_sparse_eigen_archive CACHE)
     # Populate headers without importing Eigen's tests or installation rules.
     FetchContent_Declare(eigen
-        URL https://gitcode.com/cann-src-third-party/eigen/releases/download/3.4.0/eigen-3.4.0.tar.gz
+        URL "${eigen_url}"
         URL_HASH SHA256=8586084f71f9bde545ee7fa6d00288b264a2b7ac3607b974e54d13e7162c1c72
         TLS_VERIFY ON)
     FetchContent_GetProperties(eigen)
