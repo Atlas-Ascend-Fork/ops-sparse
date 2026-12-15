@@ -361,18 +361,20 @@ static bool allocate_test_buffers(
             *hB && *hC && *hY && *hYBase);
 }
 
-static double prepare_host_data_and_cpu_baseline(
+// Returns false on allocation failure; cpu_ms is only set on success.
+static bool prepare_host_data_and_cpu_baseline(
     uint64_t M, uint64_t K, uint64_t N, uint64_t nnz, CsrDist dist,
     float alpha, float beta,
     int **hA_offsets, int **hA_indices, float **hA_values,
-    float **hB, float **hC, float **hY, float **hYBase, int cpu_repeat)
+    float **hB, float **hC, float **hY, float **hYBase, int cpu_repeat,
+    double &cpu_ms)
 {
     if (cpu_repeat <= 0) {
         cpu_repeat = 1;
     }
     if (!allocate_test_buffers(M, K, N, nnz,
             hA_offsets, hA_indices, hA_values, hB, hC, hY, hYBase)) {
-        return 0.0;
+        return false;
     }
 
     if (dist == DIST_POWERLAW) {
@@ -401,10 +403,8 @@ static double prepare_host_data_and_cpu_baseline(
     clock_gettime(CLOCK_MONOTONIC, &ts1);
     const double elapsed_ms = (ts1.tv_sec - ts0.tv_sec) * 1e3 +
                               (ts1.tv_nsec - ts0.tv_nsec) / 1e6;
-    if (cpu_repeat > 0) {
-        return elapsed_ms / cpu_repeat;
-    }
-    return elapsed_ms;
+    cpu_ms = cpu_repeat > 1 ? elapsed_ms / cpu_repeat : elapsed_ms;
+    return true;
 }
 
 int run_spmm_test(uint64_t M, uint64_t K, uint64_t N, uint64_t nnz,
@@ -424,9 +424,24 @@ int run_spmm_test(uint64_t M, uint64_t K, uint64_t N, uint64_t nnz,
 
     int *hA_offsets, *hA_indices;
     float *hA_values, *hB, *hC, *hY, *hYBase;
-    double cpu_ms = prepare_host_data_and_cpu_baseline(M, K, N, nnz, dist,
-        alpha, beta, &hA_offsets, &hA_indices, &hA_values,
-        &hB, &hC, &hY, &hYBase, cpu_repeat);
+    auto free_buffers = [&]() {
+        free(hA_offsets);
+        free(hA_indices);
+        free(hA_values);
+        free(hB);
+        free(hC);
+        free(hY);
+        free(hYBase);
+    };
+
+    double cpu_ms = 0.0;
+    if (!prepare_host_data_and_cpu_baseline(M, K, N, nnz, dist,
+            alpha, beta, &hA_offsets, &hA_indices, &hA_values,
+            &hB, &hC, &hY, &hYBase, cpu_repeat, cpu_ms)) {
+        printf("  [Failed] host buffer allocation failed.\n");
+        free_buffers();
+        return 1;
+    }
 
     int error_count = 0;
     double npu_ms = run_npu_spmm_benchmark(M, K, N, nnz, alpha, beta,
@@ -443,13 +458,7 @@ int run_spmm_test(uint64_t M, uint64_t K, uint64_t N, uint64_t nnz,
         printf("  [Success] test case accuracy is verification passed.\r\n\n");
     }
 
-    free(hA_offsets);
-    free(hA_indices);
-    free(hA_values);
-    free(hB);
-    free(hC);
-    free(hY);
-    free(hYBase);
+    free_buffers();
 
     return (error_count > 0) ? 1 : 0;
 }
