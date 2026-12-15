@@ -2219,6 +2219,35 @@ aclsparseStatus_t aclsparseSgtsv2StridedBatch(aclsparseHandle_t handle, int m, c
                                               const float* du, float* x, int batchCount, int batchStride,
                                               void* pBuffer);
 
+// Ascend 950, no pivoting. Stride is in complex elements. On success the solve
+// enqueues work on the handle stream and overwrites only each batch's m RHS elements.
+// Query workspace first and allocate the returned bytes with 128-byte alignment.
+// A zero-byte workspace may be passed as nullptr. Device buffer capacities are
+// the caller's responsibility.
+aclsparseStatus_t aclsparseCgtsv2StridedBatch_bufferSizeExt(
+    aclsparseHandle_t handle,
+    int m,
+    const aclsparseComplex64* dl,
+    const aclsparseComplex64* d,
+    const aclsparseComplex64* du,
+    const aclsparseComplex64* x,
+    int batchCount,
+    int batchStride,
+    size_t* bufferSizeInBytes
+);
+
+aclsparseStatus_t aclsparseCgtsv2StridedBatch(
+    aclsparseHandle_t handle,
+    int m,
+    const aclsparseComplex64* dl,
+    const aclsparseComplex64* d,
+    const aclsparseComplex64* du,
+    aclsparseComplex64* x,
+    int batchCount,
+    int batchStride,
+    void* workspace
+);
+
 // ============================================================================
 // Legacy API: aclsparseSgtsv2Nopivot
 // ============================================================================
