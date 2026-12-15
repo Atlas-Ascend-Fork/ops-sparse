@@ -14,31 +14,11 @@
 #define SPSV_COMPLEX_CERTIFICATE_SCHEDULE_H_
 
 #include "../common/spsv_complex_workspace.h"
+#include "../common/spsv_schedule_common.h"
 
 #include "../../shared/spsv_workspace_layout.h"
 
 #include "spsv_complex_triple_prefix.h"
-
-__aicore__ inline void SpsvRefreshComplexCertificateFlags(__gm__ uint32_t* flags)
-{
-    // The scalar risk scan may cache the adjacent validation flags before
-    // SIMT overwrites them. Cross-core completion alone does not invalidate
-    // that scalar cache line, including when only one block participates.
-    AscendC::GlobalTensor<uint32_t> memory;
-    memory.SetGlobalBuffer(flags);
-    AscendC::DataCacheCleanAndInvalid<uint32_t, AscendC::CacheLine::ENTIRE_DATA_CACHE, AscendC::DcciDst::CACHELINE_OUT>(
-        memory);
-}
-
-__aicore__ inline uint32_t SpsvReadCertificateRisk(__gm__ uint32_t* risk, uint32_t blocks)
-{
-    SpsvRefreshComplexCertificateFlags(risk);
-    uint32_t any = 0U;
-    for (uint32_t block = 0; block < blocks; ++block) {
-        any |= risk[block];
-    }
-    return any;
-}
 
 __aicore__ inline int64_t SpsvCertificateLeafCount(int64_t count)
 {

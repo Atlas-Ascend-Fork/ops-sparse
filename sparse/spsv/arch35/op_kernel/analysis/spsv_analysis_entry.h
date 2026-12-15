@@ -353,35 +353,6 @@ extern "C" __global__ __aicore__ void spsv_analysis_complex_kernel(GM_ADDR rowPt
     }
 }
 
-#define SPSV_CALL_SOLVE(RowPtrT, ColIndT, PermT, FWD, NU, Func, rp, ci, val, vx, vy, lp, lr, dp, vc, a, e1, e2, nt) \
-    asc_vf_call<Func<RowPtrT, ColIndT, FWD, NU, PermT>>(                                                            \
-        dim3{nt, 1, 1}, (__gm__ const RowPtrT*)rp, (__gm__ const ColIndT*)ci, (__gm__ const float*)val,             \
-        (__gm__ const float*)vx, (__gm__ float*)vy, yLow, lp, lr, dp, vc, a, e1, e2)
-
-#define SPSV_CALL_SOLVE_COMPLEX(RowPtrT, ColIndT, PermT, FWD, NU, SR, rp, ci, val, vx, vy, yw, lp, lr, dp, vc, a, e1, \
-                                e2, nt)                                                                               \
-    asc_vf_call<SpsvSolveComplexSimtCompute<RowPtrT, ColIndT, FWD, NU, PermT, SR>>(                                   \
-        dim3{nt, 1, 1}, (__gm__ const RowPtrT*)rp, (__gm__ const ColIndT*)ci, (__gm__ const SpsvComplex64*)val,       \
-        (__gm__ const SpsvComplex64*)vx, (__gm__ SpsvComplex64*)vy, yw, lp, lr, dp, vc, a, 0, e2)
-
-#define SPSV_DISPATCH_SOLVE(RowPtrT, ColIndT, PermT, Func, rp, ci, val, vx, vy, lp, lr, dp, vc, a, e1, e2, nt, fwd,    \
-                            nonUnit)                                                                                   \
-    do {                                                                                                               \
-        if (fwd && nonUnit) {                                                                                          \
-            SPSV_CALL_SOLVE(RowPtrT, ColIndT, PermT, true, true, Func, rp, ci, val, vx, vy, lp, lr, dp, vc, a, e1, e2, \
-                            nt);                                                                                       \
-        } else if (fwd) {                                                                                              \
-            SPSV_CALL_SOLVE(RowPtrT, ColIndT, PermT, true, false, Func, rp, ci, val, vx, vy, lp, lr, dp, vc, a, e1,    \
-                            e2, nt);                                                                                   \
-        } else if (nonUnit) {                                                                                          \
-            SPSV_CALL_SOLVE(RowPtrT, ColIndT, PermT, false, true, Func, rp, ci, val, vx, vy, lp, lr, dp, vc, a, e1,    \
-                            e2, nt);                                                                                   \
-        } else {                                                                                                       \
-            SPSV_CALL_SOLVE(RowPtrT, ColIndT, PermT, false, false, Func, rp, ci, val, vx, vy, lp, lr, dp, vc, a, e1,   \
-                            e2, nt);                                                                                   \
-        }                                                                                                              \
-    } while (0)
-
 // Single-core analysis path: one block runs the whole analysis (format
 // conversion, level computation, scatter, diag/validCount, finalize) using
 // block-level asc_syncthreads. The multi-core path is split into three

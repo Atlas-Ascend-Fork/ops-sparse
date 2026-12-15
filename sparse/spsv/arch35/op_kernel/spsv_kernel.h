@@ -54,6 +54,9 @@ void spsv_real_binary64_primary_do(GM_ADDR, GM_ADDR, GM_ADDR, GM_ADDR, GM_ADDR, 
 void spsv_solve_kernel_do(GM_ADDR rowPtr, GM_ADDR colInd, GM_ADDR values, GM_ADDR vecX, GM_ADDR vecY, GM_ADDR workspace,
                           uint32_t numBlocks, const SpsvTilingData& tiling, void* stream);
 
+void spsv_solve_complex_kernel_do(GM_ADDR rowPtr, GM_ADDR colInd, GM_ADDR values, GM_ADDR vecX, GM_ADDR vecY,
+                                  GM_ADDR workspace, uint32_t numBlocks, const SpsvTilingData& tiling, void* stream);
+
 void spsv_complex_dyadic_recovery_kernel_do(GM_ADDR rowPtr, GM_ADDR colInd, GM_ADDR values, GM_ADDR vecX, GM_ADDR vecY,
                                             GM_ADDR workspace, const SpsvTilingData& tiling, void* stream);
 

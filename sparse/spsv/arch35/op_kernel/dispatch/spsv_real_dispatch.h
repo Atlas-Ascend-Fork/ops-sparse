@@ -15,6 +15,29 @@
 
 #include "spsv_direction_dispatch.h"
 
+#define SPSV_CALL_SOLVE(RowPtrT, ColIndT, PermT, FWD, NU, Func, rp, ci, val, vx, vy, lp, lr, dp, vc, a, e1, e2, nt) \
+    asc_vf_call<Func<RowPtrT, ColIndT, FWD, NU, PermT>>(                                                            \
+        dim3{nt, 1, 1}, (__gm__ const RowPtrT*)rp, (__gm__ const ColIndT*)ci, (__gm__ const float*)val,             \
+        (__gm__ const float*)vx, (__gm__ float*)vy, yLow, lp, lr, dp, vc, a, e1, e2)
+
+#define SPSV_DISPATCH_SOLVE(RowPtrT, ColIndT, PermT, Func, rp, ci, val, vx, vy, lp, lr, dp, vc, a, e1, e2, nt, fwd,    \
+                            nonUnit)                                                                                   \
+    do {                                                                                                               \
+        if (fwd && nonUnit) {                                                                                          \
+            SPSV_CALL_SOLVE(RowPtrT, ColIndT, PermT, true, true, Func, rp, ci, val, vx, vy, lp, lr, dp, vc, a, e1, e2, \
+                            nt);                                                                                       \
+        } else if (fwd) {                                                                                              \
+            SPSV_CALL_SOLVE(RowPtrT, ColIndT, PermT, true, false, Func, rp, ci, val, vx, vy, lp, lr, dp, vc, a, e1,    \
+                            e2, nt);                                                                                   \
+        } else if (nonUnit) {                                                                                          \
+            SPSV_CALL_SOLVE(RowPtrT, ColIndT, PermT, false, true, Func, rp, ci, val, vx, vy, lp, lr, dp, vc, a, e1,    \
+                            e2, nt);                                                                                   \
+        } else {                                                                                                       \
+            SPSV_CALL_SOLVE(RowPtrT, ColIndT, PermT, false, false, Func, rp, ci, val, vx, vy, lp, lr, dp, vc, a, e1,   \
+                            e2, nt);                                                                                   \
+        }                                                                                                              \
+    } while (0)
+
 template <typename RowPtrT, typename ColIndT, typename PermT>
 __aicore__ inline void SpsvSolveSingleCore(GM_ADDR rowPtr, GM_ADDR colInd, GM_ADDR values, GM_ADDR vecX, GM_ADDR vecY,
                                            __gm__ float* yLow, __gm__ const int32_t* levelPtr,
@@ -164,6 +187,109 @@ __aicore__ inline void SpsvSolveFloatDispatchPass(GM_ADDR rowPtr, GM_ADDR colInd
     SpsvSolveSingleCore<RowPtrT, ColIndT, PermT>(rowPtr, colInd, values, vecX, vecY, yLow, levelPtr, levelRow,
                                                  diagPtr, validCount, alpha, m, numLevels, nthreads, fwd,
                                                  nonUnit);
+}
+
+// Check product and reduction error during each row's normal traversal.
+// Uncertified rows retry with wider arithmetic and, when necessary, the
+// integer accumulator. Every scheduled path carries solution low words to
+// subsequent rows, avoiding a separate whole-matrix refinement pass.
+template <typename RowPtrT, typename ColIndT, typename PermT>
+__aicore__ inline void SpsvSolveFloatDispatch(GM_ADDR rowPtr, GM_ADDR colInd, GM_ADDR values, GM_ADDR vecX,
+                                              GM_ADDR vecY, __gm__ float* yLow, __gm__ const int32_t* levelPtr,
+                                              __gm__ const int32_t* levelRow, __gm__ const PermT* diagPtr,
+                                              __gm__ const int32_t* validCount, float alpha, int64_t m,
+                                              int32_t numLevels, uint32_t nthreads, uint32_t numBlocks, bool fwd,
+                                              bool nonUnit)
+{
+    // Row-local checks and retries are part of this single scheduled pass.
+    SpsvSolveFloatDispatchPass<RowPtrT, ColIndT, PermT>(rowPtr, colInd, values, vecX, vecY, yLow, levelPtr, levelRow,
+                                                        diagPtr, validCount, alpha, m, numLevels, nthreads, numBlocks,
+                                                        fwd, nonUnit);
+}
+
+// Match SPSV_DISPATCH_SOLVE_BLOCKS at the call site. The FP32 dispatch owns
+// the scheduled solve, its forward-error scan, and any dependency retry.
+#define SPSV_DISPATCH_SOLVE_REFINE(RowPtrT, ColIndT, PermT, rowPtr, colInd, values, vecX, vecY, levelPtr, levelRow, \
+                                   diagPtr, validCount, alpha, m, numLevels, nthreads, numBlocks, fwd, nonUnit)     \
+    SpsvSolveFloatDispatch<RowPtrT, ColIndT, PermT>((rowPtr), (colInd), (values), (vecX), (vecY), yLow, (levelPtr), \
+                                                    (levelRow), (diagPtr), (validCount), (alpha), (m), (numLevels), \
+                                                    (nthreads), (numBlocks), (fwd), (nonUnit))
+
+// Prepare solve kernel local variables from tiling data.
+// Reads levelPtr/levelRow/validCount pointers, numLevels from workspace,
+// computes fwd/nonUnit flags, and resolves alpha (host or device pointer).
+__aicore__ inline void PrepareSolveKernelArgs(const SpsvTilingData& tiling, __gm__ uint8_t* workspace,
+                                              __gm__ const int32_t*& levelPtr, __gm__ const int32_t*& levelRow,
+                                              __gm__ const int32_t*& validCount, int32_t& numLevels, bool& fwd,
+                                              bool& nonUnit, float& alpha)
+{
+    levelPtr = (__gm__ const int32_t*)(workspace + tiling.levelPtrOffset);
+    levelRow = (__gm__ const int32_t*)(workspace + tiling.levelRowOffset);
+    validCount = (__gm__ const int32_t*)(workspace + tiling.validCountOffset);
+
+    // numLevels is read from workspace (written by the analysis kernel),
+    // NOT from tiling.numLevels (which is 0 in the host-supplied params).
+    __gm__ SpsvTilingData* tilingWs = (__gm__ SpsvTilingData*)workspace;
+    numLevels = tilingWs->numLevels;
+
+    int32_t fm = tiling.fillMode;
+    if (tiling.opA != 0) {
+        fm = (fm == 0) ? 1 : 0;
+    }
+    fwd = (fm == 0);
+    // diagType == 0 corresponds to ACL_SPARSE_DIAG_TYPE_NON_UNIT (non-unit
+    // diagonal), meaning the solve must divide by the diagonal element.
+    nonUnit = (tiling.diagType == 0);
+
+    alpha = tiling.alpha;
+    if (tiling.alphaDevicePtr != 0) {
+        // alphaDevicePtr is a device pointer to a float. The caller must
+        // ensure at least 4-byte alignment (float requirement).
+        alpha = *(__gm__ const float*)(tiling.alphaDevicePtr);
+    }
+}
+
+// One float pass per (row-pointer, column-index) width, over both
+// permutation widths.
+#define SPSV_CALL_FLOAT_PASS(RowPtrT, ColIndT)                                                           \
+    do {                                                                                                 \
+        if (tiling.permType == 0) {                                                                      \
+            SPSV_DISPATCH_SOLVE_REFINE(                                                                  \
+                RowPtrT, ColIndT, int32_t, rowPtr, colInd, values, vecX, vecY, levelPtr, levelRow,       \
+                (__gm__ const int32_t *)(workspace + tiling.diagPtrOffset), validCount, alpha, tiling.m, \
+                numLevels, tiling.nthreads, tiling.numBlocks, fwd, nonUnit);                             \
+        } else {                                                                                         \
+            SPSV_DISPATCH_SOLVE_REFINE(                                                                  \
+                RowPtrT, ColIndT, int64_t, rowPtr, colInd, values, vecX, vecY, levelPtr, levelRow,       \
+                (__gm__ const int64_t *)(workspace + tiling.diagPtrOffset), validCount, alpha, tiling.m, \
+                numLevels, tiling.nthreads, tiling.numBlocks, fwd, nonUnit);                             \
+        }                                                                                                \
+    } while (0)
+
+// The float32 half of the solve entry.
+__aicore__ inline void SpsvSolveFloatEntry(GM_ADDR rowPtr, GM_ADDR colInd, GM_ADDR values, GM_ADDR vecX,
+                                           GM_ADDR vecY, GM_ADDR workspace, const SpsvTilingData &tiling)
+{
+    __gm__ const int32_t *levelPtr;
+    __gm__ const int32_t *levelRow;
+    __gm__ const int32_t *validCount;
+    int32_t numLevels;
+    bool fwd;
+    bool nonUnit;
+    float alpha;
+    PrepareSolveKernelArgs(tiling, (__gm__ uint8_t *)workspace, levelPtr, levelRow, validCount, numLevels,
+                           fwd, nonUnit, alpha);
+
+    const SpsvRealWorkspaceGeometry geometry{static_cast<uint64_t>(tiling.m)};
+    __gm__ float *yLow = (__gm__ float *)(workspace + tiling.yWideOffset) + geometry.stateWord;
+    // Dispatch based on (indexType, colIndType, permType)
+    if (tiling.indexType == 0 && tiling.colIndType == 0) {
+        SPSV_CALL_FLOAT_PASS(int32_t, int32_t);
+    } else if (tiling.indexType == 1 && tiling.colIndType == 0) {
+        SPSV_CALL_FLOAT_PASS(int64_t, int32_t);
+    } else {
+        SPSV_CALL_FLOAT_PASS(int64_t, int64_t);
+    }
 }
 
 #endif // OP_KERNEL_DISPATCH_SPSV_REAL_DISPATCH_H_

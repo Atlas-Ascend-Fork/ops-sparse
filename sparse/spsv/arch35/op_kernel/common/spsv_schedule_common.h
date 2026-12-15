@@ -14,6 +14,7 @@
 #define OP_KERNEL_COMMON_SPSV_SCHEDULE_COMMON_H_
 
 #include "../spsv_kernel.h"
+#include "../math/spsv_arith.h"
 
 // Average nonzeros per row below which a matrix is solved by the short-row
 // instantiation.  Measured on this part, running a row whole on every lane
@@ -78,6 +79,36 @@ __aicore__ inline int32_t SpsvComplexSingletonPrefix(__gm__ const int32_t* level
         ++prefix;
     }
     return prefix;
+}
+
+__aicore__ inline SpsvComplex64 ReadComplexAlpha(const SpsvTilingData& tiling)
+{
+    if (tiling.alphaDevicePtr != 0) {
+        __gm__ const float* p = (__gm__ const float*)(tiling.alphaDevicePtr);
+        return {p[0], p[1]};
+    }
+    return {tiling.alpha, tiling.alphaImag};
+}
+
+__aicore__ inline void SpsvRefreshComplexCertificateFlags(__gm__ uint32_t* flags)
+{
+    // The scalar risk scan may cache the adjacent validation flags before
+    // SIMT overwrites them. Cross-core completion alone does not invalidate
+    // that scalar cache line, including when only one block participates.
+    AscendC::GlobalTensor<uint32_t> memory;
+    memory.SetGlobalBuffer(flags);
+    AscendC::DataCacheCleanAndInvalid<uint32_t, AscendC::CacheLine::ENTIRE_DATA_CACHE, AscendC::DcciDst::CACHELINE_OUT>(
+        memory);
+}
+
+__aicore__ inline uint32_t SpsvReadCertificateRisk(__gm__ uint32_t* risk, uint32_t blocks)
+{
+    SpsvRefreshComplexCertificateFlags(risk);
+    uint32_t any = 0U;
+    for (uint32_t block = 0; block < blocks; ++block) {
+        any |= risk[block];
+    }
+    return any;
 }
 
 #endif // OP_KERNEL_COMMON_SPSV_SCHEDULE_COMMON_H_

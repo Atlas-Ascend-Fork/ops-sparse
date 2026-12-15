@@ -278,47 +278,5 @@ __aicore__ inline void SpsvSolveComplexEntry(GM_ADDR rowPtr, GM_ADDR colInd, GM_
     // Instantiate only that public API combination.
     SPSV_CALL_COMPLEX_PASS(int32_t, int32_t, int32_t);
 }
-// One float pass per (row-pointer, column-index) width, over both
-// permutation widths.
-#define SPSV_CALL_FLOAT_PASS(RowPtrT, ColIndT)                                                           \
-    do {                                                                                                 \
-        if (tiling.permType == 0) {                                                                      \
-            SPSV_DISPATCH_SOLVE_REFINE(                                                                  \
-                RowPtrT, ColIndT, int32_t, rowPtr, colInd, values, vecX, vecY, levelPtr, levelRow,       \
-                (__gm__ const int32_t *)(workspace + tiling.diagPtrOffset), validCount, alpha, tiling.m, \
-                numLevels, tiling.nthreads, tiling.numBlocks, fwd, nonUnit);                             \
-        } else {                                                                                         \
-            SPSV_DISPATCH_SOLVE_REFINE(                                                                  \
-                RowPtrT, ColIndT, int64_t, rowPtr, colInd, values, vecX, vecY, levelPtr, levelRow,       \
-                (__gm__ const int64_t *)(workspace + tiling.diagPtrOffset), validCount, alpha, tiling.m, \
-                numLevels, tiling.nthreads, tiling.numBlocks, fwd, nonUnit);                             \
-        }                                                                                                \
-    } while (0)
-
-// The float32 half of the solve entry.
-__aicore__ inline void SpsvSolveFloatEntry(GM_ADDR rowPtr, GM_ADDR colInd, GM_ADDR values, GM_ADDR vecX,
-                                           GM_ADDR vecY, GM_ADDR workspace, const SpsvTilingData &tiling)
-{
-    __gm__ const int32_t *levelPtr;
-    __gm__ const int32_t *levelRow;
-    __gm__ const int32_t *validCount;
-    int32_t numLevels;
-    bool fwd;
-    bool nonUnit;
-    float alpha;
-    PrepareSolveKernelArgs(tiling, (__gm__ uint8_t *)workspace, levelPtr, levelRow, validCount, numLevels,
-                           fwd, nonUnit, alpha);
-
-    const SpsvRealWorkspaceGeometry geometry{static_cast<uint64_t>(tiling.m)};
-    __gm__ float *yLow = (__gm__ float *)(workspace + tiling.yWideOffset) + geometry.stateWord;
-    // Dispatch based on (indexType, colIndType, permType)
-    if (tiling.indexType == 0 && tiling.colIndType == 0) {
-        SPSV_CALL_FLOAT_PASS(int32_t, int32_t);
-    } else if (tiling.indexType == 1 && tiling.colIndType == 0) {
-        SPSV_CALL_FLOAT_PASS(int64_t, int32_t);
-    } else {
-        SPSV_CALL_FLOAT_PASS(int64_t, int64_t);
-    }
-}
 
 #endif // OP_KERNEL_DISPATCH_SPSV_SOLVE_ENTRY_H_

@@ -17,34 +17,14 @@
 #include "simt_api/device_sync_functions.h"
 #include "simt_api/device_warp_functions.h"
 #include "spsv_kernel.h"
-#include "math/spsv_arith.h"
-#include "math/spsv_range.h"
-#include "math/spsv_exact.h"
-#include "recovery/spsv_rational.h"
-#include "recovery/spsv_dyadic.h"
-#include "validation/spsv_block_bound.h"
-#include "validation/spsv_two_band_bound.h"
-#include "validation/spsv_inverse_bound.h"
-#include "analysis/spsv_analysis_impl.h"
-
-#include "common/spsv_schedule_common.h"
-#include "solve/spsv_complex_row_math.h"
-#include "common/spsv_dispatch_types.h"
-#include "validation/spsv_exact_row.h"
-#include "validation/spsv_enclosed_arithmetic.h"
-#include "validation/spsv_complex_row.h"
-#include "validation/spsv_complex_preparation.h"
-#include "solve/spsv_complex_fast_row.h"
-#include "solve/spsv_complex_levels.h"
+#include "../shared/spsv_workspace_layout.h"
+#include "spsv_solve_dependencies.h"
 #include "solve/spsv_real_shadow.h"
 #include "solve/spsv_real_schedule.h"
 #include "common/spsv_vector_ops.h"
-#include "analysis/spsv_analysis_entry.h"
 #include "dispatch/spsv_real_dispatch.h"
 #include "validation/spsv_real_dependency.h"
 #include "validation/spsv_dependency_recovery.h"
-#include "dispatch/spsv_schedule_dispatch.h"
-#include "dispatch/spsv_solve_entry.h"
 
 #include "common/spsv_primary_status.h"
 
@@ -217,27 +197,6 @@ extern "C" __schedmode__(1) __global__ __aicore__ void spsv_solve_kernel(
             (tiling.fillMode == 0) == (tiling.opA == 0), tiling.diagType == 0,
             tiling.indexType != 0, tiling.colIndType != 0, tiling.permType != 0);
     }
-}
-
-// Separate resource allocation: adding an FP32 error certificate must not
-// raise the register/spill requirements of the ordinary complex64 solve.
-extern "C" __schedmode__(1) __global__ __aicore__ void spsv_solve_complex_kernel(
-    GM_ADDR rowPtr, GM_ADDR colInd, GM_ADDR values,
-    GM_ADDR vecX, GM_ADDR vecY, GM_ADDR workspace,
-    const SpsvTilingData tiling)
-{
-    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIV_1_0);
-    if (SpsvUseEarlyComplexBinary64Primary(tiling) && SpsvBinary64PrimaryCompleted(workspace, tiling.m)) {
-        return;
-    }
-    if (tiling.m >= 1024 && AscendC::GetBlockIdx() == 0) {
-        ((__gm__ SpsvTilingData*)workspace)->primaryStatus = 0;
-        AscendC::GlobalTensor<uint8_t> state;
-        state.SetGlobalBuffer(workspace);
-        AscendC::DataCacheCleanAndInvalid<uint8_t, AscendC::CacheLine::ENTIRE_DATA_CACHE,
-                                          AscendC::DcciDst::CACHELINE_OUT>(state);
-    }
-    SpsvSolveComplexEntry(rowPtr, colInd, values, vecX, vecY, workspace, tiling);
 }
 
 extern "C" __global__ __aicore__ void spsv_dependency_retry_kernel(
@@ -459,46 +418,6 @@ extern "C" __global__ __aicore__ void spsv_copy_values_kernel(
 // (spmm/gpsv follow the same pattern).
 // ---------------------------------------------------------------------------
 
-void spsv_analysis_kernel_do(
-    GM_ADDR rowPtr, GM_ADDR colInd, GM_ADDR values, GM_ADDR workspace,
-    uint32_t numBlocks, const SpsvTilingData &tiling, void *stream)
-{
-    spsv_analysis_kernel<<<numBlocks, nullptr, stream>>>(
-        rowPtr, colInd, values, workspace, tiling);
-}
-
-void spsv_analysis_complex_kernel_do(
-    GM_ADDR rowPtr, GM_ADDR colInd, GM_ADDR values, GM_ADDR workspace,
-    const SpsvTilingData &tiling, void *stream)
-{
-    spsv_analysis_complex_kernel<<<1, nullptr, stream>>>(
-        rowPtr, colInd, values, workspace, tiling);
-}
-
-void spsv_analysis_serial_kernel_do(
-    GM_ADDR rowPtr, GM_ADDR colInd, GM_ADDR values, GM_ADDR workspace,
-    const SpsvTilingData &tiling, void *stream)
-{
-    // One AIV block runs serial analysis on SIMT thread 0.
-    spsv_analysis_serial_kernel<<<1, nullptr, stream>>>(
-        rowPtr, colInd, values, workspace, tiling);
-}
-
-void spsv_analysis_parallel_kernel_do(
-    GM_ADDR rowPtr, GM_ADDR colInd, GM_ADDR workspace,
-    uint32_t numBlocks, const SpsvTilingData &tiling, void *stream)
-{
-    spsv_analysis_parallel_kernel<<<numBlocks, nullptr, stream>>>(
-        rowPtr, colInd, workspace, tiling);
-}
-
-void spsv_analysis_final_kernel_do(
-    GM_ADDR workspace, const SpsvTilingData &tiling, void *stream)
-{
-    // Finalize the schedule on SIMT thread 0 of one AIV block.
-    spsv_analysis_final_kernel<<<1, nullptr, stream>>>(workspace, tiling);
-}
-
 void spsv_float_prefix_certificate_kernel_do(GM_ADDR,GM_ADDR,GM_ADDR,GM_ADDR,GM_ADDR,GM_ADDR,const SpsvTilingData&,void*);
 
 static bool SpsvTryLaunchTransposeSolve(
@@ -534,8 +453,7 @@ void spsv_solve_kernel_do(
         spsv_complex_binary64_primary_do(rowPtr, colInd, values, vecX, vecY, workspace, tiling, stream, true);
     }
     if (tiling.valueType == 1) {
-        spsv_solve_complex_kernel<<<numBlocks, nullptr, stream>>>(
-            rowPtr, colInd, values, vecX, vecY, workspace, tiling);
+        spsv_solve_complex_kernel_do(rowPtr, colInd, values, vecX, vecY, workspace, numBlocks, tiling, stream);
     } else {
         spsv_solve_kernel<<<numBlocks, nullptr, stream>>>(
             rowPtr, colInd, values, vecX, vecY, workspace, tiling);

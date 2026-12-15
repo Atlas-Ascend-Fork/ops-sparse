@@ -239,8 +239,10 @@ set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/sparse/cgtsv2/arch35/cgtsv2_kern
 
 # SpSV certificates also depend on the rounded intermediates in TwoSum and
 # the explicit fmaf residuals. Apply the same contract to every device
-# translation units; keep exact recovery separate for register allocation.
+# translation unit. Compile analysis and each solve path independently.
 set_property(SOURCE
+    ${CMAKE_CURRENT_SOURCE_DIR}/sparse/spsv/arch35/op_kernel/spsv_analysis.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/sparse/spsv/arch35/op_kernel/spsv_solve_complex.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/sparse/spsv/arch35/op_kernel/spsv_kernel.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/sparse/spsv/arch35/op_kernel/spsv_complex_dyadic_recovery.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/sparse/spsv/arch35/op_kernel/spsv_float_prefix_certificate.cpp

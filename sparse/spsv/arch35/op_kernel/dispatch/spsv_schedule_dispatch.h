@@ -15,74 +15,11 @@
 
 #include "spsv_direction_dispatch.h"
 
-// Check product and reduction error during each row's normal traversal.
-// Uncertified rows retry with wider arithmetic and, when necessary, the
-// integer accumulator. Every scheduled path carries solution low words to
-// subsequent rows, avoiding a separate whole-matrix refinement pass.
-template <typename RowPtrT, typename ColIndT, typename PermT>
-__aicore__ inline void SpsvSolveFloatDispatch(GM_ADDR rowPtr, GM_ADDR colInd, GM_ADDR values, GM_ADDR vecX,
-                                              GM_ADDR vecY, __gm__ float* yLow, __gm__ const int32_t* levelPtr,
-                                              __gm__ const int32_t* levelRow, __gm__ const PermT* diagPtr,
-                                              __gm__ const int32_t* validCount, float alpha, int64_t m,
-                                              int32_t numLevels, uint32_t nthreads, uint32_t numBlocks, bool fwd,
-                                              bool nonUnit)
-{
-    // Row-local checks and retries are part of this single scheduled pass.
-    SpsvSolveFloatDispatchPass<RowPtrT, ColIndT, PermT>(rowPtr, colInd, values, vecX, vecY, yLow, levelPtr, levelRow,
-                                                        diagPtr, validCount, alpha, m, numLevels, nthreads, numBlocks,
-                                                        fwd, nonUnit);
-}
-
-// Match SPSV_DISPATCH_SOLVE_BLOCKS at the call site. The FP32 dispatch owns
-// the scheduled solve, its forward-error scan, and any dependency retry.
-#define SPSV_DISPATCH_SOLVE_REFINE(RowPtrT, ColIndT, PermT, rowPtr, colInd, values, vecX, vecY, levelPtr, levelRow, \
-                                   diagPtr, validCount, alpha, m, numLevels, nthreads, numBlocks, fwd, nonUnit)     \
-    SpsvSolveFloatDispatch<RowPtrT, ColIndT, PermT>((rowPtr), (colInd), (values), (vecX), (vecY), yLow, (levelPtr), \
-                                                    (levelRow), (diagPtr), (validCount), (alpha), (m), (numLevels), \
-                                                    (nthreads), (numBlocks), (fwd), (nonUnit))
-
-// Prepare solve kernel local variables from tiling data.
-// Reads levelPtr/levelRow/validCount pointers, numLevels from workspace,
-// computes fwd/nonUnit flags, and resolves alpha (host or device pointer).
-__aicore__ inline void PrepareSolveKernelArgs(const SpsvTilingData& tiling, __gm__ uint8_t* workspace,
-                                              __gm__ const int32_t*& levelPtr, __gm__ const int32_t*& levelRow,
-                                              __gm__ const int32_t*& validCount, int32_t& numLevels, bool& fwd,
-                                              bool& nonUnit, float& alpha)
-{
-    levelPtr = (__gm__ const int32_t*)(workspace + tiling.levelPtrOffset);
-    levelRow = (__gm__ const int32_t*)(workspace + tiling.levelRowOffset);
-    validCount = (__gm__ const int32_t*)(workspace + tiling.validCountOffset);
-
-    // numLevels is read from workspace (written by the analysis kernel),
-    // NOT from tiling.numLevels (which is 0 in the host-supplied params).
-    __gm__ SpsvTilingData* tilingWs = (__gm__ SpsvTilingData*)workspace;
-    numLevels = tilingWs->numLevels;
-
-    int32_t fm = tiling.fillMode;
-    if (tiling.opA != 0) {
-        fm = (fm == 0) ? 1 : 0;
-    }
-    fwd = (fm == 0);
-    // diagType == 0 corresponds to ACL_SPARSE_DIAG_TYPE_NON_UNIT (non-unit
-    // diagonal), meaning the solve must divide by the diagonal element.
-    nonUnit = (tiling.diagType == 0);
-
-    alpha = tiling.alpha;
-    if (tiling.alphaDevicePtr != 0) {
-        // alphaDevicePtr is a device pointer to a float. The caller must
-        // ensure at least 4-byte alignment (float requirement).
-        alpha = *(__gm__ const float*)(tiling.alphaDevicePtr);
-    }
-}
-
-__aicore__ inline SpsvComplex64 ReadComplexAlpha(const SpsvTilingData& tiling)
-{
-    if (tiling.alphaDevicePtr != 0) {
-        __gm__ const float* p = (__gm__ const float*)(tiling.alphaDevicePtr);
-        return {p[0], p[1]};
-    }
-    return {tiling.alpha, tiling.alphaImag};
-}
+#define SPSV_CALL_SOLVE_COMPLEX(RowPtrT, ColIndT, PermT, FWD, NU, SR, rp, ci, val, vx, vy, yw, lp, lr, dp, vc, a, e1, \
+                                e2, nt)                                                                               \
+    asc_vf_call<SpsvSolveComplexSimtCompute<RowPtrT, ColIndT, FWD, NU, PermT, SR>>(                                   \
+        dim3{nt, 1, 1}, (__gm__ const RowPtrT*)rp, (__gm__ const ColIndT*)ci, (__gm__ const SpsvComplex64*)val,       \
+        (__gm__ const SpsvComplex64*)vx, (__gm__ SpsvComplex64*)vy, yw, lp, lr, dp, vc, a, 0, e2)
 
 // One level across every block, and the whole schedule on one block: the two
 // shapes the complex dispatch chooses between, each spelled once instead of
