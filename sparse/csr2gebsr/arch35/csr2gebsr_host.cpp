@@ -44,7 +44,9 @@ static inline bool ComputeBlockDimsSafe(
     int m, int n, int rowBlockDim, int colBlockDim,
     int32_t &mbOut, int32_t &nbOut)
 {
-    if (m < 0 || n < 0 || rowBlockDim <= 0 || colBlockDim <= 0) {
+    constexpr int32_t dimLimit = std::numeric_limits<int32_t>::max() / 2;
+    if (m < 0 || n < 0 || rowBlockDim <= 0 || colBlockDim <= 0 ||
+        m > dimLimit || n > dimLimit || rowBlockDim > dimLimit || colBlockDim > dimLimit) {
         return false;
     }
     int64_t rbd = static_cast<int64_t>(rowBlockDim);
@@ -116,7 +118,7 @@ static uint32_t GetFallbackCores(int32_t nb, uint32_t aivCoreNum)
 
 static aclsparseStatus_t BufferSizeCommon(
     const char *apiName, aclsparseHandle_t handle, aclsparseDirection_t dir,
-    int m, int n, const aclsparseMatDescr_t descrA,
+    int m, int n, const aclsparseMatDescr_t descrA, const int *csrRowPtrA,
     int rowBlockDim, int colBlockDim, size_t *pBufferSizeInBytes)
 {
     int32_t mb = 0;
@@ -125,8 +127,8 @@ static aclsparseStatus_t BufferSizeCommon(
     if (st != ACL_SPARSE_STATUS_SUCCESS) {
         return st;
     }
-    if (pBufferSizeInBytes == nullptr) {
-        OP_LOGE(apiName, "pBufferSizeInBytes is nullptr");
+    if (pBufferSizeInBytes == nullptr || (m > 0 && csrRowPtrA == nullptr)) {
+        OP_LOGE(apiName, "pBufferSizeInBytes or required csrRowPtrA is nullptr");
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
     if (m == 0 || n == 0 || rowBlockDim <= kCsr2gebsrMaxMergeR) {
@@ -194,6 +196,26 @@ static void SelectConvertLaunch(
     numBlocks = std::max<uint32_t>(1u, std::min(GetFallbackCores(nb, aivCoreNum), static_cast<uint32_t>(mb)));
 }
 
+static aclsparseStatus_t ValidateEmptyCsr(
+    const char *apiName, aclsparseHandle_t handle, const int *csrRowPtrA, int m, int32_t baseA)
+{
+    int32_t endpoints[2]{};
+    auto stream = Csr2gebsrToInternalHandle(handle)->stream;
+    aclError first = aclrtMemcpyAsync(endpoints, sizeof(int32_t), csrRowPtrA,
+        sizeof(int32_t), ACL_MEMCPY_DEVICE_TO_HOST, stream);
+    aclError last = aclrtMemcpyAsync(endpoints + 1, sizeof(int32_t), csrRowPtrA + m,
+        sizeof(int32_t), ACL_MEMCPY_DEVICE_TO_HOST, stream);
+    aclError sync = aclrtSynchronizeStream(stream);
+    if (first != ACL_SUCCESS || last != ACL_SUCCESS || sync != ACL_SUCCESS) {
+        return ACL_SPARSE_STATUS_EXECUTION_FAILED;
+    }
+    if (endpoints[0] != baseA || endpoints[1] != baseA) {
+        OP_LOGE(apiName, "null data pointer requires an empty CSR matrix");
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    return ACL_SPARSE_STATUS_SUCCESS;
+}
+
 static aclsparseStatus_t ConvertCommon(
     const char *apiName, aclsparseHandle_t handle, aclsparseDirection_t dir,
     int m, int n, const aclsparseMatDescr_t descrA,
@@ -214,6 +236,9 @@ static aclsparseStatus_t ConvertCommon(
     if (pBuffer == nullptr) {
         OP_LOGE(apiName, "pBuffer is nullptr");
         return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    if (csrValA == nullptr || csrColIndA == nullptr || bsrValC == nullptr || bsrColIndC == nullptr) {
+        return ValidateEmptyCsr(apiName, handle, csrRowPtrA, m, Csr2gebsrGetBase(descrA));
     }
 
     uint32_t aivCoreNum = 0;
@@ -326,8 +351,8 @@ aclsparseStatus_t aclsparseScsr2gebsr_bufferSize(
     const int *csrRowPtrA, const int *csrColIndA, int rowBlockDim,
     int colBlockDim, size_t *pBufferSizeInBytes)
 {
-    (void)csrValA; (void)csrRowPtrA; (void)csrColIndA;
-    return BufferSizeCommon("aclsparseScsr2gebsr_bufferSize", handle, dir, m, n, descrA,
+    (void)csrValA; (void)csrColIndA;
+    return BufferSizeCommon("aclsparseScsr2gebsr_bufferSize", handle, dir, m, n, descrA, csrRowPtrA,
                             rowBlockDim, colBlockDim, pBufferSizeInBytes);
 }
 
@@ -337,8 +362,8 @@ aclsparseStatus_t aclsparseHcsr2gebsr_bufferSize(
     const int *csrRowPtrA, const int *csrColIndA, int rowBlockDim,
     int colBlockDim, size_t *pBufferSizeInBytes)
 {
-    (void)csrValA; (void)csrRowPtrA; (void)csrColIndA;
-    return BufferSizeCommon("aclsparseHcsr2gebsr_bufferSize", handle, dir, m, n, descrA,
+    (void)csrValA; (void)csrColIndA;
+    return BufferSizeCommon("aclsparseHcsr2gebsr_bufferSize", handle, dir, m, n, descrA, csrRowPtrA,
                             rowBlockDim, colBlockDim, pBufferSizeInBytes);
 }
 
@@ -348,8 +373,8 @@ aclsparseStatus_t aclsparseBhcsr2gebsr_bufferSize(
     const int *csrRowPtrA, const int *csrColIndA, int rowBlockDim,
     int colBlockDim, size_t *pBufferSizeInBytes)
 {
-    (void)csrValA; (void)csrRowPtrA; (void)csrColIndA;
-    return BufferSizeCommon("aclsparseBhcsr2gebsr_bufferSize", handle, dir, m, n, descrA,
+    (void)csrValA; (void)csrColIndA;
+    return BufferSizeCommon("aclsparseBhcsr2gebsr_bufferSize", handle, dir, m, n, descrA, csrRowPtrA,
                             rowBlockDim, colBlockDim, pBufferSizeInBytes);
 }
 
@@ -359,8 +384,8 @@ aclsparseStatus_t aclsparseIcsr2gebsr_bufferSize(
     const int *csrRowPtrA, const int *csrColIndA, int rowBlockDim,
     int colBlockDim, size_t *pBufferSizeInBytes)
 {
-    (void)csrValA; (void)csrRowPtrA; (void)csrColIndA;
-    return BufferSizeCommon("aclsparseIcsr2gebsr_bufferSize", handle, dir, m, n, descrA,
+    (void)csrValA; (void)csrColIndA;
+    return BufferSizeCommon("aclsparseIcsr2gebsr_bufferSize", handle, dir, m, n, descrA, csrRowPtrA,
                             rowBlockDim, colBlockDim, pBufferSizeInBytes);
 }
 
@@ -370,8 +395,8 @@ aclsparseStatus_t aclsparseCcsr2gebsr_bufferSize(
     const int *csrRowPtrA, const int *csrColIndA, int rowBlockDim,
     int colBlockDim, size_t *pBufferSizeInBytes)
 {
-    (void)csrValA; (void)csrRowPtrA; (void)csrColIndA;
-    return BufferSizeCommon("aclsparseCcsr2gebsr_bufferSize", handle, dir, m, n, descrA,
+    (void)csrValA; (void)csrColIndA;
+    return BufferSizeCommon("aclsparseCcsr2gebsr_bufferSize", handle, dir, m, n, descrA, csrRowPtrA,
                             rowBlockDim, colBlockDim, pBufferSizeInBytes);
 }
 
@@ -394,13 +419,11 @@ aclsparseStatus_t aclsparseXcsr2gebsrNnz(
         OP_LOGE("aclsparseXcsr2gebsrNnz", "pBuffer is nullptr");
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
-
     auto *h = Csr2gebsrToInternalHandle(handle);
     st = ValidateNnzPointerMode(h->pointerMode, nnzTotalDevHostPtr);
     if (st != ACL_SPARSE_STATUS_SUCCESS) {
         return st;
     }
-
     uint32_t aivCoreNum = 0;
     st = GetCappedAivCores(aivCoreNum);
     if (st != ACL_SPARSE_STATUS_SUCCESS) {

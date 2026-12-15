@@ -77,7 +77,6 @@ aclsparseStatus_t aclsparseScsr2gebsr_bufferSize(
 - `m >= 0` and `n >= 0`
 - `rowBlockDim > 0` and `colBlockDim > 0`
 - `m`, `n`, `rowBlockDim`, and `colBlockDim` are each ≤ INT32_MAX/2
-- `mb × nb ≤ INT32_MAX` (mb = ceil(m/rowBlockDim), nb = ceil(n/colBlockDim))
 - The matrixType of `descrA` must be GENERAL, and indexBase must be ZERO or ONE
 - `csrRowPtrA` cannot be nullptr when `m > 0`
 
@@ -119,7 +118,7 @@ aclsparseStatus_t aclsparseXcsr2gebsrNnz(
 | bsrRowPtrC | Output | int* | Block row offset array with length mb+1; it cannot be nullptr |
 | rowBlockDim | Input | int | Block row dimension, > 0 |
 | colBlockDim | Input | int | Block column dimension, > 0 |
-| nnzTotalDevHostPtr | Output | int* | Output pointer for the number of non-zero blocks; it cannot be nullptr |
+| nnzTotalDevHostPtr | Output | int* | Output pointer for the number of non-zero blocks; nullptr omits the total writeback |
 | pBuffer | Input | void* | Workspace; it cannot be nullptr |
 
 #### Constraints
@@ -127,10 +126,10 @@ aclsparseStatus_t aclsparseXcsr2gebsrNnz(
 - Same constraints as bufferSize
 - `descrC` cannot be nullptr, and matrixType must be GENERAL
 - `bsrRowPtrC` cannot be nullptr
-- `nnzTotalDevHostPtr` cannot be nullptr (a host pointer in HOST mode, and a device pointer in DEVICE mode)
+- `nnzTotalDevHostPtr` may be nullptr; otherwise it must be a host pointer in HOST mode or a device pointer in DEVICE mode
 - `pBuffer` cannot be nullptr
 - The pointer type of `nnzTotalDevHostPtr` must be consistent with the `aclsparseSetPointerMode` setting: pass a host pointer in HOST mode (the operator returns nnzb by D2H), and pass a device pointer in DEVICE mode (the operator returns it by D2D)
-- This API executes asynchronously (on stream), and the caller must synchronize the stream or read back nnzb to confirm that Nnz completes before calling Convert
+- HOST mode with a non-null total pointer synchronizes to return nnzb; DEVICE mode or a null total pointer submits Nnz asynchronously, including zero-NNZ inputs with a nonzero shape and `csrColIndA == nullptr`. Synchronize the stream or read back nnzb before using the outputs.
 
 ### aclsparseScsr2gebsr
 
@@ -165,13 +164,13 @@ aclsparseStatus_t aclsparseScsr2gebsr(
 | m | Input | int | Number of matrix rows, m >= 0 |
 | n | Input | int | Number of matrix columns, n >= 0 |
 | descrA | Input | aclsparseMatDescr_t | Input matrix descriptor |
-| csrValA | Input | const float* | CSR non-zero value array; it cannot be nullptr when m > 0 |
+| csrValA | Input | const float* | CSR non-zero value array; it cannot be nullptr when nnz > 0 |
 | csrRowPtrA | Input | const int* | CSR row offset array with length m+1; it cannot be nullptr when m > 0 |
-| csrColIndA | Input | const int* | CSR column index array; it cannot be nullptr when m > 0 |
+| csrColIndA | Input | const int* | CSR column index array; it cannot be nullptr when nnz > 0 |
 | descrC | Input | aclsparseMatDescr_t | Output matrix descriptor |
-| bsrValC | Output | float* | GEBSR non-zero block value array with length nnzb×rowBlockDim×colBlockDim; it cannot be nullptr when m > 0 and n > 0 |
+| bsrValC | Output | float* | GEBSR non-zero block value array with length nnzb×rowBlockDim×colBlockDim; it cannot be nullptr when nnzb > 0 |
 | bsrRowPtrC | Input/Output | int* | Block row offset array with length mb+1; it cannot be nullptr |
-| bsrColIndC | Output | int* | Block column index array with length nnzb; it cannot be nullptr when m > 0 and n > 0 |
+| bsrColIndC | Output | int* | Block column index array with length nnzb; it cannot be nullptr when nnzb > 0 |
 | rowBlockDim | Input | int | Block row dimension, > 0 |
 | colBlockDim | Input | int | Block column dimension, > 0 |
 | pBuffer | Input | void* | Workspace; it cannot be nullptr |
@@ -179,8 +178,8 @@ aclsparseStatus_t aclsparseScsr2gebsr(
 #### Constraints
 
 - Same constraints as Nnz
-- `csrValA`, `csrRowPtrA`, and `csrColIndA` cannot be nullptr when `m > 0`
-- `bsrValC` and `bsrColIndC` cannot be nullptr when `m > 0 && n > 0`
+- `csrRowPtrA` cannot be nullptr when `m > 0`; `csrValA` and `csrColIndA` cannot be nullptr when `nnz > 0`
+- `bsrValC` and `bsrColIndC` cannot be nullptr when `nnzb > 0`. For a nonzero shape with null data pointers, CSR row endpoints are read on the handle stream and synchronized to confirm nnz is zero. Calls with all data pointers present remain asynchronous.
 - The kernel is skipped when `m == 0 || n == 0`, and SUCCESS is returned directly
 - This API depends on the preceding Nnz having completed on the stream, and the caller must synchronize the stream before the call
 
@@ -197,10 +196,10 @@ aclsparseStatus_t aclsparseScsr2gebsr(
 
 ### Workspace computation formula
 
-- workspace size = `(mb + 1 + mb×nb + aivCoreNum) × sizeof(int32_t)`
-- workspace layout: `[nnzBlocksPerRow(mb) | nnzbDev(1) | marker(mb×nb) | segSum(aivCoreNum)]`
-- `mb = ceil(m / rowBlockDim)` and `nb = ceil(n / colBlockDim)`
-- `aivCoreNum` is the number of AI Cores
+- Workspace is `512 B` when `m == 0 || n == 0 || rowBlockDim <= 32`.
+- Otherwise it is `512 + cores × nb × sizeof(int32_t)` bytes, where `nb = ceil(n / colBlockDim)`.
+- `cores = min(clamp(aivCoreNum, 1, 64), max(1, floor(64 MiB / (nb × sizeof(int32_t)))))`.
+- The fixed region holds nnzb and partial sums; each fallback core reuses one marker array of length `nb`.
 
 ### Input data contract
 
@@ -406,12 +405,12 @@ The test files reside in `test/csr2gebsr/`, adopt the GTest + CSV parameterized 
 
 | Test category | Coverage content |
 |----------|----------|
-| Null pointer | handle / descrA / descrC / csrRowPtrA / bsrRowPtrC / nnzTotalDevHostPtr / pBuffer / pBufferSizeInBytes being nullptr |
+| Null pointer | handle / descrA / descrC / csrRowPtrA / bsrRowPtrC / pBuffer / pBufferSizeInBytes being nullptr |
 | Invalid dimension | m < 0 / n < 0 |
 | Invalid block dimension | rowBlockDim == 0 / colBlockDim == 0 |
 | Invalid enum | dir being an illegal value / indexBase being an illegal value |
 | Matrix type | type not GENERAL (SYMMETRIC) |
-| Dimension overflow | m/n/blockDim > INT32_MAX/2 / mb×nb > INT32_MAX |
+| Dimension overflow | m/n/blockDim > INT32_MAX/2 |
 | Convert null pointer | csrValA / csrColIndA / bsrValC / bsrColIndC being nullptr (when nnz > 0) |
 
 ### Data type coverage
@@ -458,4 +457,5 @@ test/csr2gebsr/
 
 - **Prototypes**: Typed `aclsparseComplex64` variants (`aclsparseCcsr2gebsr_bufferSize`, `aclsparseCcsr2gebsr`) sharing `aclsparseXcsr2gebsrNnz`.
 - **Semantics**: Groups CSR entries by `(r // rowBlockDim, c // colBlockDim)` using stored coordinates (explicit zeros, `NaN`, `±Inf` preserved bit-for-bit; empty/tail slots zero-padded with `+0.0+0.0i`). Supports independent 0/1 index bases (`descrA`/`descrC`), `ROW`/`COLUMN` intra-block layout, `m == 0 || n == 0` full `bsrRowPtrC` initialization, and `HOST`/`DEVICE`/`nullptr` `nnzTotalDevHostPtr`.
-- **Workspace Upper Bound**: Constant `512 B` for all `rowBlockDim <= 32` via warp-parallel K-way merge; capped at `<= 64 MiB + 512 B` for `rowBlockDim > 32` (well below Ascend 950PR 112 MiB on-chip L2).
+- **Null-data exception**: Zero-NNZ inputs with a nonzero shape may use `csrColIndA == nullptr`; Nnz retains the asynchronous behavior above. Convert synchronizes zero-NNZ validation before returning when data pointers are null. Calls with all data pointers present add no synchronization.
+- **Workspace Upper Bound**: Constant `512 B` for all `rowBlockDim <= 32` via warp-parallel K-way merge; for `rowBlockDim > 32`, a `64 MiB` marker budget limits the core count, with at least one complete marker array allocated when a single array exceeds that budget.

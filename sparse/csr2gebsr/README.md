@@ -78,7 +78,6 @@ aclsparseStatus_t aclsparseScsr2gebsr_bufferSize(
 - `m >= 0`，`n >= 0`
 - `rowBlockDim > 0`，`colBlockDim > 0`
 - `m`、`n`、`rowBlockDim`、`colBlockDim` 各自 ≤ INT32_MAX/2
-- `mb × nb ≤ INT32_MAX`（mb = ceil(m/rowBlockDim)，nb = ceil(n/colBlockDim)）
 - `descrA` 的 matrixType 必须为 GENERAL，indexBase 必须为 ZERO 或 ONE
 - `m > 0` 时 `csrRowPtrA` 不可为 nullptr
 
@@ -120,7 +119,7 @@ aclsparseStatus_t aclsparseXcsr2gebsrNnz(
 | bsrRowPtrC | 输出 | int* | 块行偏移数组，长度 mb+1，不可为 nullptr |
 | rowBlockDim | 输入 | int | 块行维度，> 0 |
 | colBlockDim | 输入 | int | 块列维度，> 0 |
-| nnzTotalDevHostPtr | 输出 | int* | 非零块数输出指针，不可为 nullptr |
+| nnzTotalDevHostPtr | 输出 | int* | 非零块数输出指针，可为 nullptr（省略总数写回） |
 | pBuffer | 输入 | void* | workspace，不可为 nullptr |
 
 #### 约束说明
@@ -128,10 +127,10 @@ aclsparseStatus_t aclsparseXcsr2gebsrNnz(
 - 同 bufferSize 约束
 - `descrC` 不可为 nullptr，matrixType 必须为 GENERAL
 - `bsrRowPtrC` 不可为 nullptr
-- `nnzTotalDevHostPtr` 不可为 nullptr（HOST 模式为 host 指针，DEVICE 模式为 device 指针）
+- `nnzTotalDevHostPtr` 可为 nullptr；非空时 HOST 模式为 host 指针，DEVICE 模式为 device 指针
 - `pBuffer` 不可为 nullptr
 - `nnzTotalDevHostPtr` 的指针类型必须与 `aclsparseSetPointerMode` 设置一致：HOST 模式传 host 指针（算子 D2H 回传 nnzb），DEVICE 模式传 device 指针（算子 D2D 回传）
-- 本 API 异步执行（on stream），调用方在调用 Convert 前须同步 stream 或读回 nnzb 确认 Nnz 完成
+- HOST 模式且总数指针非空时同步回传 nnzb；DEVICE 模式或总数指针为空时异步提交 Nnz，包括零 NNZ 且 `csrColIndA == nullptr` 的非零 shape 输入。调用方在使用输出前须同步 stream 或读回 nnzb 确认 Nnz 完成。
 
 ### aclsparseScsr2gebsr
 
@@ -166,13 +165,13 @@ aclsparseStatus_t aclsparseScsr2gebsr(
 | m | 输入 | int | 矩阵行数，m >= 0 |
 | n | 输入 | int | 矩阵列数，n >= 0 |
 | descrA | 输入 | aclsparseMatDescr_t | 输入矩阵描述符 |
-| csrValA | 输入 | const float* | CSR 非零值数组，m > 0 时不可为 nullptr |
+| csrValA | 输入 | const float* | CSR 非零值数组，nnz > 0 时不可为 nullptr |
 | csrRowPtrA | 输入 | const int* | CSR 行偏移数组，长度 m+1，m > 0 时不可为 nullptr |
-| csrColIndA | 输入 | const int* | CSR 列索引数组，m > 0 时不可为 nullptr |
+| csrColIndA | 输入 | const int* | CSR 列索引数组，nnz > 0 时不可为 nullptr |
 | descrC | 输入 | aclsparseMatDescr_t | 输出矩阵描述符 |
-| bsrValC | 输出 | float* | GEBSR 非零块值数组，长度 nnzb×rowBlockDim×colBlockDim，m > 0 且 n > 0 时不可为 nullptr |
+| bsrValC | 输出 | float* | GEBSR 非零块值数组，长度 nnzb×rowBlockDim×colBlockDim，nnzb > 0 时不可为 nullptr |
 | bsrRowPtrC | 输入/输出 | int* | 块行偏移数组，长度 mb+1，不可为 nullptr |
-| bsrColIndC | 输出 | int* | 块列索引数组，长度 nnzb，m > 0 且 n > 0 时不可为 nullptr |
+| bsrColIndC | 输出 | int* | 块列索引数组，长度 nnzb，nnzb > 0 时不可为 nullptr |
 | rowBlockDim | 输入 | int | 块行维度，> 0 |
 | colBlockDim | 输入 | int | 块列维度，> 0 |
 | pBuffer | 输入 | void* | workspace，不可为 nullptr |
@@ -180,8 +179,8 @@ aclsparseStatus_t aclsparseScsr2gebsr(
 #### 约束说明
 
 - 同 Nnz 约束
-- `m > 0` 时 `csrValA`、`csrRowPtrA`、`csrColIndA` 不可为 nullptr
-- `m > 0 && n > 0` 时 `bsrValC`、`bsrColIndC` 不可为 nullptr
+- `m > 0` 时 `csrRowPtrA` 不可为 nullptr；`nnz > 0` 时 `csrValA`、`csrColIndA` 不可为 nullptr
+- `nnzb > 0` 时 `bsrValC`、`bsrColIndC` 不可为 nullptr。非零 shape 的数据指针为空时，在 handle 流上读取 CSR 行指针首尾并同步，确认 nnz 为零后返回成功；全部数据指针非空时保持异步。
 - `m == 0 || n == 0` 时跳过 kernel，直接返回 SUCCESS
 - 本 API 依赖前置 Nnz 已在 stream 上完成，调用方须在调用前同步 stream
 
@@ -198,10 +197,10 @@ aclsparseStatus_t aclsparseScsr2gebsr(
 
 ### workspace 计算公式
 
-- workspace 大小 = `(mb + 1 + mb×nb + aivCoreNum) × sizeof(int32_t)`
-- workspace 布局：`[nnzBlocksPerRow(mb) | nnzbDev(1) | marker(mb×nb) | segSum(aivCoreNum)]`
-- `mb = ceil(m / rowBlockDim)`，`nb = ceil(n / colBlockDim)`
-- `aivCoreNum` 为 AI Core 数量
+- `m == 0 || n == 0 || rowBlockDim <= 32` 时工作区为 `512 B`。
+- 其他情况工作区为 `512 + cores × nb × sizeof(int32_t)` 字节，其中 `nb = ceil(n / colBlockDim)`。
+- `cores = min(clamp(aivCoreNum, 1, 64), max(1, floor(64 MiB / (nb × sizeof(int32_t)))))`。
+- 固定部分保存 nnzb 和分段和；回退路径每核复用一个 `nb` 长度的标记数组。
 
 ### 输入数据契约
 
@@ -407,12 +406,12 @@ bash build.sh --soc=ascend950 --ops=csr2gebsr --run
 
 | 测试类别 | 覆盖内容 |
 |----------|----------|
-| 空指针 | handle / descrA / descrC / csrRowPtrA / bsrRowPtrC / nnzTotalDevHostPtr / pBuffer / pBufferSizeInBytes 为 nullptr |
+| 空指针 | handle / descrA / descrC / csrRowPtrA / bsrRowPtrC / pBuffer / pBufferSizeInBytes 为 nullptr |
 | 非法维度 | m < 0 / n < 0 |
 | 非法块维度 | rowBlockDim == 0 / colBlockDim == 0 |
 | 非法枚举 | dir 为非法值 / indexBase 为非法值 |
 | 矩阵类型 | type 非 GENERAL（SYMMETRIC） |
-| 维度溢出 | m/n/blockDim > INT32_MAX/2 / mb×nb > INT32_MAX |
+| 维度溢出 | m/n/blockDim > INT32_MAX/2 |
 | Convert 空指针 | csrValA / csrColIndA / bsrValC / bsrColIndC 为 nullptr（nnz > 0 时） |
 
 ### 数据类型覆盖
@@ -479,6 +478,7 @@ aclsparseStatus_t aclsparseCcsr2gebsr(
 
 - **块映射与布局**：`mb = ceil(m / rowBlockDim)`，`nb = ceil(n / colBlockDim)`。按存储坐标 `(r // rowBlockDim, c // colBlockDim)` 分组，显式零（`±0.0`）、`NaN`、`±Inf` 均参与块结构统计并按原始 64-bit 位级搬运；块内未命中坐标及非整除尾块补复数零 `+0.0+0.0i`。`dir = ROW` 按 `lr * colBlockDim + lc`、`dir = COLUMN` 按 `lc * rowBlockDim + lr` 排布。
 - **索引基数与空边界**：`descrA` 与 `descrC` 各自独立支持 0-based / 1-based；`m == 0` 或 `n == 0` 时填充全部 `mb + 1` 个 `bsrRowPtrC` 为 `baseC` 并写入 `nnzb = 0`。
-- **Pointer Mode 与异步语义**：`aclsparseXcsr2gebsrNnz` 支持 `HOST`、`DEVICE` 及 `nnzTotalDevHostPtr == nullptr`（调用方可从 `bsrRowPtrC[mb] - bsrRowPtrC[0]` 获取 `nnzb`）；`HOST` 模式内部完成 D2H 拷贝与流同步，`DEVICE`/`nullptr` 及 `aclsparseCcsr2gebsr` 异步提交到 `handle->stream`。
-- **O(1) 零标记工作区上界**：对 `rowBlockDim <= 32` 采用 Warp 并行 K-路归并，**全部规模工作区恒为 `512 B`**；对 `rowBlockDim > 32` 回退为按核分片标记数组，总工作区上限不超过 `64 MiB + 512 B`（远低于 Ascend 950PR 片上 L2 容量 `112 MiB`）。
+- **Pointer Mode 与异步语义**：`aclsparseXcsr2gebsrNnz` 支持 `HOST`、`DEVICE` 及 `nnzTotalDevHostPtr == nullptr`（调用方可从 `bsrRowPtrC[mb] - bsrRowPtrC[0]` 获取 `nnzb`）；`HOST` 模式且总数指针非空时内部完成 D2H 拷贝与流同步，`DEVICE`/`nullptr` 及 `aclsparseCcsr2gebsr` 异步提交到 `handle->stream`。
+- **空数据指针特例**：非零 shape 的零 NNZ 输入允许 `csrColIndA == nullptr`，Nnz 保留上述异步语义。Convert 的数据指针为空时同步核验零 NNZ 后返回；全部数据指针非空时不增加同步。
+- **O(1) 零标记工作区上界**：对 `rowBlockDim <= 32` 采用 Warp 并行 K-路归并，**全部规模工作区恒为 `512 B`**；对 `rowBlockDim > 32` 回退为按核分片标记数组，标记工作区按 `64 MiB` 预算限制核数；若单核标记数组已超过该预算，则仍须分配一个完整数组。
 - **错误校验**：严格校验空指针、非法描述符/方向/索引基数、负尺寸、非正块尺寸及 `int32`/字节乘积溢出。

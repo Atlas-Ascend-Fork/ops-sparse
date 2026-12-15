@@ -238,20 +238,20 @@ static void VerifyNonEmptyOutput(const Csr2GebsrTestParam& p,
 
 // Verify bufferSize value
 static void VerifyBufferSize(const Csr2GebsrTestParam& p, size_t actual) {
-    if (p.m == 0) {
-        EXPECT_EQ(actual, 0u) << "empty matrix (m==0) should have bufferSize=0";
+    if (p.m == 0 || p.n == 0 || p.row_block_dim <= 32) {
+        EXPECT_EQ(actual, 512u) << "empty and merge paths use a fixed workspace";
         return;
     }
-    int mb = (p.m + p.row_block_dim - 1) / p.row_block_dim;
     int nb = (p.n + p.col_block_dim - 1) / p.col_block_dim;
     int32_t devId = 0;
     aclrtGetDevice(&devId);
     int64_t aivCoreNum = 0;
     aclrtGetDeviceInfo(static_cast<uint32_t>(devId),
                        ACL_DEV_ATTR_VECTOR_CORE_NUM, &aivCoreNum);
-    size_t expected = (static_cast<size_t>(mb) + 1 +
-        static_cast<size_t>(mb) * static_cast<size_t>(nb) +
-        static_cast<size_t>(aivCoreNum)) * sizeof(int32_t);
+    size_t perCoreBytes = static_cast<size_t>(nb) * sizeof(int32_t);
+    size_t cores = std::max<size_t>(1, std::min<size_t>(64, aivCoreNum));
+    cores = std::min(cores, std::max<size_t>(1, 64u * 1024u * 1024u / perCoreBytes));
+    size_t expected = 512u + cores * perCoreBytes;
     EXPECT_EQ(actual, expected) << "bufferSize mismatch";
 }
 
@@ -565,6 +565,24 @@ TEST_F(Csr2GebsrExceptionTest, NullRowPtr) {
         csr0_.values.data(), nullptr, csr0_.colIndices.data(),
         rowBlockDim_, colBlockDim_, &bufSize);
     EXPECT_EQ(ret, ACL_SPARSE_STATUS_INVALID_VALUE);
+    ret = aclsparseCcsr2gebsr_bufferSize(
+        handle_->get(), dir_, m_, n_, descrA_->cget(), nullptr, nullptr, nullptr,
+        rowBlockDim_, colBlockDim_, &bufSize);
+    EXPECT_EQ(ret, ACL_SPARSE_STATUS_INVALID_VALUE);
+}
+
+TEST_F(Csr2GebsrExceptionTest, BufferSizeAllowsUnusedDataPointers) {
+    size_t bytes = 0;
+    auto ret = aclsparseCcsr2gebsr_bufferSize(
+        handle_->get(), dir_, m_, n_, descrA_->cget(), nullptr,
+        csr0_.rowOffsets.data(), nullptr, rowBlockDim_, colBlockDim_, &bytes);
+    ASSERT_EQ(ret, ACL_SPARSE_STATUS_SUCCESS);
+    EXPECT_EQ(bytes, 512u);
+    ret = aclsparseCcsr2gebsr_bufferSize(
+        handle_->get(), dir_, 0, n_, descrA_->cget(), nullptr, nullptr, nullptr,
+        rowBlockDim_, colBlockDim_, &bytes);
+    EXPECT_EQ(ret, ACL_SPARSE_STATUS_SUCCESS);
+    EXPECT_EQ(bytes, 512u);
 }
 
 // Exception 10: NULL bsrRowPtrC (tested via Nnz step)
@@ -785,37 +803,51 @@ TEST_F(Csr2GebsrExceptionTest, ColBlockDimExceedsUpperBound) {
     EXPECT_EQ(ret, ACL_SPARSE_STATUS_INVALID_VALUE);
 }
 
-// Exception 23: mb*nb exceeds INT32_MAX (ValidateDimUpperBound)
-// m,n 各自合法(<=INT32_MAX/2) 但 mb*nb 溢出:
-//   m=65536, n=65536, b=1x1 -> mb=65536, nb=65536, mb*nb=4294967296 > INT32_MAX
-// 乘积上限校验防止 kernel 侧 markerBase int32 溢出
-TEST_F(Csr2GebsrExceptionTest, MbTimesNbExceedsUpperBound) {
-    size_t bufSize = 0;
-    auto ret = aclsparseScsr2gebsr_bufferSize(
-        handle_->get(), dir_, 65536, 65536, descrA_->cget(),
-        csr0_.values.data(), csr0_.rowOffsets.data(), csr0_.colIndices.data(),
-        1, 1, &bufSize);
-    EXPECT_EQ(ret, ACL_SPARSE_STATUS_INVALID_VALUE);
+// The merge workspace no longer allocates mb*nb markers.
+TEST_F(Csr2GebsrExceptionTest, LargeSparseDiagonalNeedsConstantWorkspace) {
+    constexpr int size = 65536;
+    std::vector<int32_t> rows(size + 1), columns(size);
+    std::vector<float> values(size, 1.0f);
+    for (int i = 0; i < size; ++i) {
+        rows[i] = i;
+        columns[i] = i;
+    }
+    rows[size] = size;
+    auto result = Csr2GebsrNpu(*handle_, stream_, rows, columns, values,
+        size, size, size, 1, 1, dir_, 0, 0, "FP32");
+    ASSERT_EQ(result.bufferSizeRet, ACL_SPARSE_STATUS_SUCCESS);
+    ASSERT_EQ(result.nnzRet, ACL_SPARSE_STATUS_SUCCESS);
+    ASSERT_EQ(result.convertRet, ACL_SPARSE_STATUS_SUCCESS);
+    EXPECT_EQ(result.bufferSize, 512u);
+    EXPECT_EQ(result.bsrRowPtr, rows);
+    EXPECT_EQ(result.bsrColInd, columns);
+    EXPECT_EQ(result.bsrVal, values);
 }
 
-// Exception 24: NULL nnzTotalDevHostPtr (ValidateNnzParams, Nnz entry)
-// ValidateNnzParams 独立校验分支可测（在 LaunchNnzKernel 之前拦截）。
+// A null total is legal. The caller can obtain nnzb from the output row pointers.
 TEST_F(Csr2GebsrExceptionTest, NullNnzTotalDevHostPtr) {
     auto bs = QueryBufferSize();
     ASSERT_EQ(bs.status, ACL_SPARSE_STATUS_SUCCESS);
     auto dWorkspace = AllocWorkspace(bs.bufSize);
     auto dBsrRowPtr = AllocBsrRowPtr();
+    auto dCsr = CopyCsrToDevice();
 
     auto ret = aclsparseXcsr2gebsrNnz(
         handle_->get(), dir_, m_, n_,
         descrA_->cget(),
-        csr0_.rowOffsets.data(), csr0_.colIndices.data(),
+        reinterpret_cast<int*>(dCsr.dRowPtrA.get()), reinterpret_cast<int*>(dCsr.dColIndA.get()),
         descrC_->cget(),
         reinterpret_cast<int*>(dBsrRowPtr.get()),
         rowBlockDim_, colBlockDim_,
         nullptr,  // nnzTotalDevHostPtr = null
         dWorkspace.get());
-    EXPECT_EQ(ret, ACL_SPARSE_STATUS_INVALID_VALUE);
+    ASSERT_EQ(ret, ACL_SPARSE_STATUS_SUCCESS);
+    ASSERT_EQ(aclrtSynchronizeStream(stream_), ACL_SUCCESS);
+    std::vector<int32_t> rows((m_ + rowBlockDim_ - 1) / rowBlockDim_ + 1);
+    dBsrRowPtr.copyToHost(rows.data(), rows.size() * sizeof(int32_t));
+    auto expected = PrepareConvertTest();
+    ASSERT_TRUE(expected.ready) << expected.error;
+    EXPECT_EQ(rows.back() - rows.front(), expected.nnzb);
 }
 
 // ============================================================================
@@ -868,15 +900,12 @@ TEST_F(Csr2GebsrExceptionTest, PointerModeDeviceNnzb) {
 }
 
 // ============================================================================
-// Nnz-side null csrColIndA with nnz=0 (legal path)
-//
-// The Nnz API has no nnz input parameter and therefore cannot distinguish
-// "nnz=0 + null csrColIndA" (legal, kernel loop body never runs) from
-// "nnz>0 + null csrColIndA" (illegal, kernel dereferences null). With nnz=0
-// (all CSR row offsets equal baseA), passing null csrColIndA is legal and the
-// call must succeed with nnzb=0. The nnz>0 + null csrColIndA case is a known
-// API design limitation that triggers a kernel fault and is intentionally NOT
-// exercised here to avoid crashing the test process.
+// Nnz-side null csrColIndA with nnz=0 (legal path).
+// Nnz does not read CSR row pointers back to the Host, preserving asynchronous
+// execution in DEVICE mode and when the total output is omitted. The caller
+// must provide valid column indices whenever nnz > 0. Passing nullptr with
+// nonzero nnz can cause an asynchronous device exception, so that invalid
+// input is intentionally excluded from this in-process regression.
 // ============================================================================
 TEST_F(Csr2GebsrExceptionTest, NnzNullCsrColIndAEmpty) {
     // Build a 4x4 CSR with nnz=0 (all row offsets equal baseA=0).
@@ -902,6 +931,64 @@ TEST_F(Csr2GebsrExceptionTest, NnzNullCsrColIndAEmpty) {
     EXPECT_EQ(ret, ACL_SPARSE_STATUS_SUCCESS);
     EXPECT_EQ(nnzb, 0)
         << "nnz=0 + null csrColIndA should yield nnzb=0 (Nnz legal path)";
+}
+
+TEST_F(Csr2GebsrExceptionTest, ConvertAllowsNullDataForEmptyNonzeroShape) {
+    for (int base : {0, 1}) {
+        descrA_->setIndexBase(base);
+        descrC_->setIndexBase(base);
+        std::vector<int32_t> inputRows(m_ + 1, base);
+        auto input = DeviceBuffer::copyFrom(inputRows.data(), inputRows.size() * sizeof(int32_t));
+        auto output = AllocBsrRowPtr();
+        auto workspace = AllocWorkspace(QueryBufferSize().bufSize);
+        int total = -1;
+        auto status = aclsparseXcsr2gebsrNnz(handle_->get(), dir_, m_, n_, descrA_->cget(),
+            reinterpret_cast<int*>(input.get()), nullptr, descrC_->cget(),
+            reinterpret_cast<int*>(output.get()), rowBlockDim_, colBlockDim_, &total, workspace.get());
+        ASSERT_EQ(status, ACL_SPARSE_STATUS_SUCCESS);
+        ASSERT_EQ(total, 0);
+        for (const char* dtype : {"FP32", "FP16", "BF16", "INT32"}) {
+            EXPECT_EQ(CallConvert(handle_->get(), dir_, m_, n_, descrA_->cget(), nullptr,
+                reinterpret_cast<int*>(input.get()), nullptr, descrC_->cget(), nullptr,
+                reinterpret_cast<int*>(output.get()), nullptr, rowBlockDim_, colBlockDim_,
+                workspace.get(), dtype), ACL_SPARSE_STATUS_SUCCESS);
+        }
+        EXPECT_EQ(aclsparseCcsr2gebsr(handle_->get(), dir_, m_, n_, descrA_->cget(), nullptr,
+            reinterpret_cast<int*>(input.get()), nullptr, descrC_->cget(), nullptr,
+            reinterpret_cast<int*>(output.get()), nullptr, rowBlockDim_, colBlockDim_, workspace.get()),
+            ACL_SPARSE_STATUS_SUCCESS);
+        std::vector<int32_t> rows((m_ + rowBlockDim_ - 1) / rowBlockDim_ + 1);
+        output.copyToHost(rows.data(), rows.size() * sizeof(int32_t));
+        EXPECT_EQ(rows, std::vector<int32_t>(rows.size(), base));
+    }
+}
+
+TEST_F(Csr2GebsrExceptionTest, EmptyNullColumnsWithDeviceOrOmittedTotal) {
+    ASSERT_EQ(aclsparseSetPointerMode(handle_->get(), ACL_SPARSE_POINTER_MODE_DEVICE),
+        ACL_SPARSE_STATUS_SUCCESS);
+    for (int base : {0, 1}) {
+        descrA_->setIndexBase(base);
+        descrC_->setIndexBase(base);
+        std::vector<int32_t> inputRows(m_ + 1, base);
+        auto input = DeviceBuffer::copyFrom(inputRows.data(), inputRows.size() * sizeof(int32_t));
+        auto workspace = AllocWorkspace(QueryBufferSize().bufSize);
+        for (bool reportTotal : {true, false}) {
+            int total = -1;
+            auto deviceTotal = DeviceBuffer::copyFrom(&total, sizeof(total));
+            auto output = AllocBsrRowPtr();
+            auto status = aclsparseXcsr2gebsrNnz(handle_->get(), dir_, m_, n_, descrA_->cget(),
+                reinterpret_cast<int*>(input.get()), nullptr, descrC_->cget(),
+                reinterpret_cast<int*>(output.get()), rowBlockDim_, colBlockDim_,
+                reportTotal ? reinterpret_cast<int*>(deviceTotal.get()) : nullptr, workspace.get());
+            ASSERT_EQ(status, ACL_SPARSE_STATUS_SUCCESS);
+            ASSERT_EQ(aclrtSynchronizeStream(stream_), ACL_SUCCESS);
+            deviceTotal.copyToHost(&total, sizeof(total));
+            EXPECT_EQ(total, reportTotal ? 0 : -1);
+            std::vector<int32_t> rows((m_ + rowBlockDim_ - 1) / rowBlockDim_ + 1);
+            output.copyToHost(rows.data(), rows.size() * sizeof(int32_t));
+            EXPECT_EQ(rows, std::vector<int32_t>(rows.size(), base));
+        }
+    }
 }
 
 // ============================================================================
