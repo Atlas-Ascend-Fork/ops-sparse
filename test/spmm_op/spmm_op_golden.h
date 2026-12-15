@@ -13,6 +13,8 @@
 #ifndef TEST_SPMM_OP_SPMM_OP_GOLDEN_H_
 #define TEST_SPMM_OP_SPMM_OP_GOLDEN_H_
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <random>
@@ -165,6 +167,35 @@ inline double SpmmGoldenDotProduct(
     return dot;
 }
 
+inline void SpmmGoldenRow(int32_t s, int32_t e, int32_t ib, int64_t k, int64_t n,
+    const SpmmCsr& csrA, const std::vector<double>& B,
+    const double* cInit, double alpha, double beta, double* out)
+{
+    constexpr int64_t tile = 32;
+    for (int64_t first = 0; first < n; first += tile) {
+        const int64_t count = std::min(tile, n - first);
+        std::array<double, tile> dot{};
+        for (int32_t p = s; p < e; ++p) {
+            if (p < 0 || p >= static_cast<int32_t>(csrA.colIndices.size())) {
+                continue;
+            }
+            const int32_t t = csrA.colIndices[static_cast<size_t>(p)] - ib;
+            if (t < 0 || t >= k) {
+                continue;
+            }
+            const double a = csrA.values[static_cast<size_t>(p)];
+            const double* b = B.data() + static_cast<size_t>(t) * n + first;
+            // Each output retains the original CSR accumulation order.
+            for (int64_t j = 0; j < count; ++j) {
+                dot[j] += a * b[j];
+            }
+        }
+        for (int64_t j = 0; j < count; ++j) {
+            out[first + j] = alpha * dot[j] + beta * cInit[first + j];
+        }
+    }
+}
+
 /**
  * SpMMOp golden reference (FP64 triple-loop, per test plan §2.2.3).
  * C[i,j] = beta * C_init[i,j] + alpha * sum_{p=rowOff[i]}^{rowOff[i+1]-1}
@@ -193,6 +224,12 @@ inline std::vector<double> SpmmGolden(
     for (int64_t i = 0; i < m; i++) {
         int32_t s = csrA.rowOffsets[static_cast<size_t>(i)] - ib;
         int32_t e = csrA.rowOffsets[static_cast<size_t>(i + 1)] - ib;
+        if (!bTransposed) {
+            const size_t offset = static_cast<size_t>(i) * n;
+            SpmmGoldenRow(s, e, ib, k, n, csrA, B, C_init.data() + offset,
+                alpha, beta, out.data() + offset);
+            continue;
+        }
         for (int64_t j = 0; j < n; j++) {
             double dot = SpmmGoldenDotProduct(s, e, ib, k, n, j,
                 bTransposed, csrA, B);

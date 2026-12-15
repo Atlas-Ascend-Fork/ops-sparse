@@ -60,6 +60,31 @@ static std::vector<double> QuantizeDoublesViaFp16(const std::vector<double>& v)
     return Fp16ToDoubles(DoublesToFp16(v));
 }
 
+TEST(SpmmOpGoldenTest, MatchesScalarReferenceAtColumnTileBoundaries)
+{
+    constexpr int64_t m = 5;
+    constexpr int64_t k = 7;
+    for (int64_t n : {1, 31, 32, 33, 65}) {
+        for (int32_t base : {0, 1}) {
+            for (bool unsorted : {false, true}) {
+                auto csr = MakeSpmmSparsity(m, k, 0.5, -1.0, 1.0, 17, unsorted, base);
+                std::vector<double> b(k * n);
+                std::vector<double> c(m * n);
+                for (size_t i = 0; i < b.size(); ++i) b[i] = (i % 13 - 6.0) / 7.0;
+                for (size_t i = 0; i < c.size(); ++i) c[i] = (i % 11 - 5.0) / 9.0;
+                auto actual = SpmmGolden(m, n, k, csr, b, c, 0.7, -0.3);
+                for (int64_t offset = 0; offset < m * n; ++offset) {
+                    const int64_t i = offset / n;
+                    double dot = SpmmGoldenDotProduct(csr.rowOffsets[i] - base,
+                        csr.rowOffsets[i + 1] - base, base, k, n, offset % n, false, csr, b);
+                    // Vectorized and scalar loops may contract FP64 multiply-adds differently.
+                    EXPECT_NEAR(actual[offset], 0.7 * dot - 0.3 * c[offset], 1e-12);
+                }
+            }
+        }
+    }
+}
+
 // ============================================================================
 // TEST_P fixture: SpmmOpTest (CSV-driven functional cases)
 // ============================================================================
