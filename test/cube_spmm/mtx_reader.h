@@ -82,7 +82,9 @@ inline bool ReadMtxEntry(std::istream& file, const MtxHeader& header, CooElem& e
     }
     std::istringstream entry(line);
     int32_t row, col;
-    if (!(entry >> row >> col) || row < 1 || row > header.rows || col < 1 || col > header.cols) {
+    // Numeric extraction alone can split "1.5" into column 1 and value .5.
+    if (!(entry >> row) || !std::isspace(entry.peek()) || !(entry >> col) ||
+        (!entry.eof() && !std::isspace(entry.peek())) || row < 1 || row > header.rows || col < 1 || col > header.cols) {
         return false;
     }
     float value = 1.0f;
@@ -92,6 +94,10 @@ inline bool ReadMtxEntry(std::istream& file, const MtxHeader& header, CooElem& e
         if (!(header.field.empty() && entry.eof()) && !(entry >> value)) {
             return false;
         }
+    }
+    entry >> std::ws;
+    if (!entry.eof()) {
+        return false;
     }
     elem = {row - 1, col - 1, aclsparse::Float32ToFloat16Bits(value)};
     return true;

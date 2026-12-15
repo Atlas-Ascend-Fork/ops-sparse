@@ -98,6 +98,18 @@ static void CheckSupportedInputs(const Check& check)
 template <typename Check>
 static void CheckEntryCountsAndInvalidInputs(const Check& check)
 {
+    check("fractional column", "2 2 1\n1 1.5\n", 0, 0, {}, false);
+    check("joined indices", "2 2 1\n1+2 3\n", 0, 0, {}, false);
+    check("numeric prefix only", "2 2 1\n1 2 3x\n", 0, 0, {}, false);
+    check("extra value",
+          "%%MatrixMarket matrix coordinate real general\n"
+          "2 2 1\n1 2 3 4\n",
+          0, 0, {}, false);
+    check("unexpected pattern value",
+          "%%MatrixMarket matrix coordinate pattern general\n"
+          "2 2 1\n1 2 3\n",
+          0, 0, {}, false);
+    check("signed exponent and tabs", "2 2 1\n1\t2\t-2.5e+1 \r\n", 2, 2, {{0, 1, -25}});
     check("invalid headerless value", "2 2 1\n2 1 missing\n", 0, 0, {}, false);
     check("omitted headerless value", "2 2 1\n2 1   \n", 2, 2, {{1, 0, 1}});
     check("entry after zero count",
