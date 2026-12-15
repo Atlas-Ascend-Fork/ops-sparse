@@ -12,8 +12,10 @@
 #ifndef TEST_SPMV_OP_REVIEW_TESTS_H_
 #define TEST_SPMV_OP_REVIEW_TESTS_H_
 #include "spmv_op_contract_session.h"
+#include "spmv_op_acl_fixture.h"
 
 namespace sparse_test {
+class SpMVOpReview : public SpmvOpAclTest {};
 inline void SpmvReviewCheckCreateRejected(HandleManager& handle, SpmvContractSession& s,
     aclsparseSpMVOpAlg_t alg, aclsparseStatus_t expected)
 {
@@ -52,9 +54,9 @@ inline void SpmvReviewVectorStrides(HandleManager& handle, aclrtStream stream, S
     }
     EXPECT_EQ(s.Run(), expected);
 }
-TEST(SpMVOpReview, RejectNonUnitCsrAndVectorStrides)
+TEST_F(SpMVOpReview, RejectNonUnitCsrAndVectorStrides)
 {
-    AclEnvScope env; HandleManager handle; handle.setStream(env.stream());
+    auto& env = Env(); HandleManager handle; handle.setStream(env.stream());
     for (auto type : {ACL_FLOAT, ACL_FLOAT16, ACL_BF16}) {
         for (auto alg : {ACL_SPARSE_SPMVOP_ALG_DEFAULT, ACL_SPARSE_SPMVOP_ALG1, ACL_SPARSE_SPMVOP_ALG2}) {
             SpmvContractParam p; p.type = type; p.alg = alg;
@@ -114,9 +116,9 @@ inline void SpmvReviewDelayedBinding(HandleManager& handle, aclrtStream stream,
     }
     SpmvReviewRebindAndExecute(handle, stream, s, mat.get(), workspace.get(), p.alg, expected);
 }
-TEST(SpMVOpReview, ValidateCsrPointersBeforeFirstDeviceRead)
+TEST_F(SpMVOpReview, ValidateCsrPointersBeforeFirstDeviceRead)
 {
-    AclEnvScope env; HandleManager handle; handle.setStream(env.stream());
+    auto& env = Env(); HandleManager handle; handle.setStream(env.stream());
     for (auto type : {ACL_FLOAT, ACL_FLOAT16, ACL_BF16}) {
         for (auto alg : {ACL_SPARSE_SPMVOP_ALG1, ACL_SPARSE_SPMVOP_ALG2}) {
             SpmvContractParam p; p.type = type; p.alg = alg;
@@ -142,9 +144,9 @@ inline void SpmvReviewWindowCancellation(HandleManager& handle, aclrtStream stre
     }
     for (int repeat = 0; repeat < 3; ++repeat) EXPECT_EQ(split.Run(), actual);
 }
-TEST(SpMVOpReview, PreserveCancellationAcrossXWindows)
+TEST_F(SpMVOpReview, PreserveCancellationAcrossXWindows)
 {
-    AclEnvScope env; HandleManager handle; handle.setStream(env.stream());
+    auto& env = Env(); HandleManager handle; handle.setStream(env.stream());
     for (auto type : {ACL_FLOAT16, ACL_BF16}) {
         for (auto alg : {ACL_SPARSE_SPMVOP_ALG1, ACL_SPARSE_SPMVOP_ALG2}) {
             for (auto rowType : {ACL_SPARSE_INDEX_32I, ACL_SPARSE_INDEX_64I}) {
@@ -155,9 +157,9 @@ TEST(SpMVOpReview, PreserveCancellationAcrossXWindows)
         }
     }
 }
-TEST(SpMVOpReview, CompareTailsHaveExactStorageResults)
+TEST_F(SpMVOpReview, CompareTailsHaveExactStorageResults)
 {
-    AclEnvScope env; HandleManager handle; handle.setStream(env.stream());
+    auto& env = Env(); HandleManager handle; handle.setStream(env.stream());
     for (auto type : {ACL_FLOAT16, ACL_BF16}) {
         for (auto alg : {ACL_SPARSE_SPMVOP_ALG1, ACL_SPARSE_SPMVOP_ALG2}) {
             for (int count : {127, 128, 129, 191, 192, 193, 2047, 2048, 2049, 4095, 4097}) {
@@ -173,9 +175,9 @@ TEST(SpMVOpReview, CompareTailsHaveExactStorageResults)
         }
     }
 }
-TEST(SpMVOpReview, WideNativeCacheBoundaries)
+TEST_F(SpMVOpReview, WideNativeCacheBoundaries)
 {
-    AclEnvScope env; HandleManager handle; handle.setStream(env.stream());
+    auto& env = Env(); HandleManager handle; handle.setStream(env.stream());
     for (auto type : {ACL_FLOAT, ACL_FLOAT16, ACL_BF16}) {
         for (auto alg : {ACL_SPARSE_SPMVOP_ALG1, ACL_SPARSE_SPMVOP_ALG2}) {
             // Adjacent widths straddle the 129 KiB native-X budget; include
@@ -204,9 +206,9 @@ TEST(SpMVOpReview, WideNativeCacheBoundaries)
         }
     }
 }
-TEST(SpMVOpReview, WideFp32ProductGuardEquivalence)
+TEST_F(SpMVOpReview, WideFp32ProductGuardEquivalence)
 {
-    AclEnvScope env; HandleManager handle; handle.setStream(env.stream());
+    auto& env = Env(); HandleManager handle; handle.setStream(env.stream());
     for (auto alg : {ACL_SPARSE_SPMVOP_ALG1, ACL_SPARSE_SPMVOP_ALG2}) {
         CsrMatrix csr; csr.rows = 6; csr.cols = 256; csr.rowOffsets = {0};
         const int powers[] = {59, 60, 61, 120, 127};

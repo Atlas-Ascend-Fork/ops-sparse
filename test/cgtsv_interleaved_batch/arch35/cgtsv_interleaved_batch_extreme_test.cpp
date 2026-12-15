@@ -109,14 +109,31 @@ CgtsvBatch MakeSmallComponentSystem(int batches, int kind)
 
 class CgtsvExtremeTest : public ::testing::Test {
 protected:
+#ifndef GTEST_REMOVE_LEGACY_TEST_CASEAPI_
+    static void TearDownTestCase() { env_.reset(); }
+#else
+    static void TearDownTestSuite() { env_.reset(); }
+#endif
+
     void SetUp() override
     {
-        env_ = std::make_unique<AclEnvScope>();
+        if (!env_) env_ = std::make_unique<AclEnvScope>();
+        ASSERT_NE(env_, nullptr);
         handle_ = std::make_unique<HandleManager>();
         handle_->setStream(env_->stream());
     }
 
-    std::unique_ptr<AclEnvScope> env_;
+    void TearDown() override
+    {
+        if (env_) {
+            const aclError status = aclrtSynchronizeStream(env_->stream());
+            EXPECT_EQ(status, ACL_SUCCESS);
+            handle_.reset();
+            if (status != ACL_SUCCESS) env_.reset();
+        }
+    }
+
+    inline static std::unique_ptr<AclEnvScope> env_;
     std::unique_ptr<HandleManager> handle_;
 };
 

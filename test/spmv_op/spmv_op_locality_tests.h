@@ -14,7 +14,9 @@
 #define TEST_SPMV_OP_LOCALITY_TESTS_H_
 #include <gtest/gtest.h>
 #include "spmv_op_contract_session.h"
+#include "spmv_op_acl_fixture.h"
 namespace sparse_test {
+class SpMVOpReview3 : public SpmvOpAclTest {};
 inline CsrMatrix SpmvReviewLocalityMatrix(int width, bool mixed)
 {
     CsrMatrix csr; csr.rows = 6; csr.cols = width; csr.rowOffsets = {0};
@@ -56,9 +58,9 @@ inline void SpmvReviewLocalityCancellation(HandleManager& handle, aclrtStream st
         EXPECT_EQ(residual, 0x0040);
     }
 }
-TEST(SpMVOpReview3, SingleWindowLocalityAndTails)
+TEST_F(SpMVOpReview3, SingleWindowLocalityAndTails)
 {
-    AclEnvScope env; HandleManager handle; handle.setStream(env.stream());
+    auto& env = Env(); HandleManager handle; handle.setStream(env.stream());
     for (auto type : {ACL_FLOAT, ACL_FLOAT16, ACL_BF16}) {
         for (auto alg : {ACL_SPARSE_SPMVOP_ALG1, ACL_SPARSE_SPMVOP_ALG2}) {
             for (int mode : {0, 1}) {
@@ -105,9 +107,9 @@ inline void SpmvReviewPartitionCase(HandleManager& handle, aclrtStream stream,
     for (int repeat = 0; repeat < 5; ++repeat) EXPECT_EQ(binned.Run(), actual);
     binned.UpdateValues(); binned.CheckReference(binned.Run());
 }
-TEST(SpMVOpReview3, ContiguousRangeOwnershipAndAlias)
+TEST_F(SpMVOpReview3, ContiguousRangeOwnershipAndAlias)
 {
-    AclEnvScope env; HandleManager handle; handle.setStream(env.stream());
+    auto& env = Env(); HandleManager handle; handle.setStream(env.stream());
     for (auto type : {ACL_FLOAT, ACL_FLOAT16, ACL_BF16}) {
         for (int mode : {0, 1}) {
             for (bool alias : {false, true}) {

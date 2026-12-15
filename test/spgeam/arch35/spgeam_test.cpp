@@ -18,7 +18,7 @@
 #include <vector>
 #include "aclsparse_handle_internal.h"
 #include "descriptor_manager.h"
-#include "sparse_test.h"
+#include "acl_test_fixture.h"
 
 namespace {
 using sparse_test::DeviceBuffer;
@@ -248,9 +248,11 @@ MergeCase<int64_t> BuildCooperativeCase(int rows, int width, int64_t offset)
     return mc;
 }
 
-TEST(SpGeam, CooperativeSortedUnion)
+class SpGeam : public sparse_test::AclTestFixture<SpGeam> {};
+
+TEST_F(SpGeam, CooperativeSortedUnion)
 {
-    sparse_test::AclEnvScope env;
+    auto& env = Env();
     sparse_test::HandleManager handle;
     handle.setStream(env.stream());
     constexpr int rows = 10;
@@ -289,9 +291,9 @@ TEST(SpGeam, CooperativeSortedUnion)
     EXPECT_EQ(Download<float>(dvc), mc.expected);
 }
 
-TEST(SpGeam, StructuralAndNumerical)
+TEST_F(SpGeam, StructuralAndNumerical)
 {
-    sparse_test::AclEnvScope env;
+    auto& env = Env();
     sparse_test::HandleManager handle;
     handle.setStream(env.stream());
     for (int base : {0, 1}) {
@@ -308,9 +310,9 @@ TEST(SpGeam, StructuralAndNumerical)
     }
 }
 
-TEST(SpGeam, CountScanBoundaries)
+TEST_F(SpGeam, CountScanBoundaries)
 {
-    sparse_test::AclEnvScope env;
+    auto& env = Env();
     sparse_test::HandleManager handle;
     handle.setStream(env.stream());
     // Include the transition to two groups and the first row count requiring the wide fallback.
@@ -385,9 +387,9 @@ void CheckInvalidDescriptorVariants(aclsparseHandle_t handle, DeviceBuffer &ra, 
         b, c, ACL_FLOAT, alg, plan, &bytes), ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES);
 }
 
-TEST(SpGeam, InvalidMetadataAndPhase)
+TEST_F(SpGeam, InvalidMetadataAndPhase)
 {
-    sparse_test::AclEnvScope env;
+    auto& env = Env();
     sparse_test::HandleManager handle;
     handle.setStream(env.stream());
     auto ra = Upload(std::vector<int32_t>{0, 1}), ca = Upload(std::vector<int32_t>{0});
@@ -427,9 +429,9 @@ TEST(SpGeam, InvalidMetadataAndPhase)
     EXPECT_EQ(nnz(), invalid); // The input descriptor structure generation changed.
 }
 
-TEST(SpGeam, Int64ColumnsBeyondIntMaxAndEmptySide)
+TEST_F(SpGeam, Int64ColumnsBeyondIntMaxAndEmptySide)
 {
-    sparse_test::AclEnvScope env;
+    auto& env = Env();
     sparse_test::HandleManager handle;
     handle.setStream(env.stream());
     constexpr auto idx = ACL_SPARSE_INDEX_64I;
@@ -533,9 +535,9 @@ void CheckZeroAlphaNonFiniteIsolation(aclsparseHandle_t h, aclrtStream stream, b
     EXPECT_EQ(actual, mc.expected);
 }
 
-TEST(SpGeam, ZeroAlphaIsolatesNanAndInf)
+TEST_F(SpGeam, ZeroAlphaIsolatesNanAndInf)
 {
-    sparse_test::AclEnvScope env;
+    auto& env = Env();
     sparse_test::HandleManager handle;
     handle.setStream(env.stream());
     CheckZeroAlphaNonFiniteIsolation(handle.get(), env.stream(), false);
@@ -569,9 +571,9 @@ void CheckZeroByZeroMatrix(aclsparseHandle_t h, aclrtStream stream, bool complex
     EXPECT_EQ(Download<I>(dRc), emptyRow);
 }
 
-TEST(SpGeam, ZeroByZeroEmptyMatrices)
+TEST_F(SpGeam, ZeroByZeroEmptyMatrices)
 {
-    sparse_test::AclEnvScope env;
+    auto& env = Env();
     sparse_test::HandleManager handle;
     handle.setStream(env.stream());
     for (int base : {0, 1}) {
@@ -582,7 +584,7 @@ TEST(SpGeam, ZeroByZeroEmptyMatrices)
     }
 }
 
-TEST(SpGeam, DescriptorLifecycle)
+TEST_F(SpGeam, DescriptorLifecycle)
 {
     EXPECT_EQ(aclsparseSpGEAM_createDescr(nullptr), invalid);
     EXPECT_EQ(aclsparseSpGEAM_destroyDescr(nullptr), invalid);

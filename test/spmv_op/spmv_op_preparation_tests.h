@@ -12,8 +12,10 @@
 #ifndef TEST_SPMV_OP_PREPARATION_TESTS_H_
 #define TEST_SPMV_OP_PREPARATION_TESTS_H_
 #include "spmv_op_contract_session.h"
+#include "spmv_op_acl_fixture.h"
 
 namespace sparse_test {
+class SpMVOpReview4 : public SpmvOpAclTest {};
 inline CsrMatrix SpmvPreparationMatrix()
 {
     CsrMatrix c; c.rows = 3; c.cols = 5; c.nnz = 4;
@@ -58,9 +60,9 @@ inline void SpmvPreparationMixedTypes(HandleManager& handle, aclrtStream stream,
         }
     }
 }
-TEST(SpMVOpReview4, PreparationRejectsMixedStorageBeforePreprocess)
+TEST_F(SpMVOpReview4, PreparationRejectsMixedStorageBeforePreprocess)
 {
-    AclEnvScope env; HandleManager handle; handle.setStream(env.stream());
+    auto& env = Env(); HandleManager handle; handle.setStream(env.stream());
     for (auto type : {ACL_FLOAT, ACL_FLOAT16, ACL_BF16}) {
         for (auto alg : {ACL_SPARSE_SPMVOP_ALG_DEFAULT, ACL_SPARSE_SPMVOP_ALG1, ACL_SPARSE_SPMVOP_ALG2}) {
             SpmvPreparationMixedTypes(handle, env.stream(), type, alg);
@@ -100,9 +102,9 @@ inline void SpmvPreparationOptionalTypes(HandleManager& handle, aclrtStream stre
     SpmvContractSession s(handle, stream, p, SpmvPreparationMatrix());
     for (bool delayed : {false, true}) SpmvPreparationOptionalCase(handle, stream, s, alg, type, delayed);
 }
-TEST(SpMVOpReview4, PreparationPreservesOptionalAndDelayedVectors)
+TEST_F(SpMVOpReview4, PreparationPreservesOptionalAndDelayedVectors)
 {
-    AclEnvScope env; HandleManager handle; handle.setStream(env.stream());
+    auto& env = Env(); HandleManager handle; handle.setStream(env.stream());
     for (auto type : {ACL_FLOAT, ACL_FLOAT16, ACL_BF16}) {
         for (auto alg : {ACL_SPARSE_SPMVOP_ALG_DEFAULT, ACL_SPARSE_SPMVOP_ALG1, ACL_SPARSE_SPMVOP_ALG2}) {
             SpmvPreparationOptionalTypes(handle, env.stream(), type, alg);

@@ -15,6 +15,7 @@
 #include <numeric>
 #include <type_traits>
 #include "../spmv_op_contract_session.h"
+#include "../spmv_op_acl_fixture.h"
 
 // Exercise preprocessing metadata without allocating fictitious >I32 NNZ data.
 extern "C" void spmv_op_preprocess_kernel_do(
@@ -22,6 +23,7 @@ extern "C" void spmv_op_preprocess_kernel_do(
     int32_t, uint32_t, int32_t, void*);
 
 namespace sparse_test {
+class SpMVOpReview5 : public SpmvOpAclTest {};
 inline std::vector<int32_t> SpmvPreprocessExpectedBins(
     const std::vector<int64_t>& rows, const std::vector<int32_t>& order, uint32_t blocks)
 {
@@ -93,9 +95,9 @@ void SpmvCheckPreprocessMetadata(aclrtStream stream, const std::vector<int64_t>&
     EXPECT_EQ(unchanged, packed);
 }
 
-TEST(SpMVOpReview5, Arch35CachedRowLengthMetadata)
+TEST_F(SpMVOpReview5, Arch35CachedRowLengthMetadata)
 {
-    AclEnvScope env;
+    auto& env = Env();
     for (int base : {0, 1}) {
         for (uint32_t blocks : {1u, 2u, 17u, 64u}) {
             for (auto rows : {std::vector<int64_t>{0}, std::vector<int64_t>{0, 3, 3, 10, 10, 17, 20, 20},
@@ -111,9 +113,9 @@ TEST(SpMVOpReview5, Arch35CachedRowLengthMetadata)
     }
 }
 
-TEST(SpMVOpReview5, Arch35WideI64RowLengthFallback)
+TEST_F(SpMVOpReview5, Arch35WideI64RowLengthFallback)
 {
-    AclEnvScope env;
+    auto& env = Env();
     for (int base : {0, 1}) {
         for (uint32_t blocks : {1u, 2u, 17u, 64u}) {
             std::vector<int64_t> rows{base, int64_t{INT32_MAX} + base + 1,
