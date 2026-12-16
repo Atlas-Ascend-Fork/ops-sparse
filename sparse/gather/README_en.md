@@ -58,11 +58,12 @@ aclsparseStatus_t aclsparseGather(
 - Cardinality constraints between `vecX.size` and `vecY.size`:
   - arch35 (Ascend 950PR&950DT products): `vecX.size` must equal `vecY.size`, and `0 <= nnz <= size`
   - arch22 (Atlas A2 products and Atlas A3 products): no cardinality constraint is imposed, and validity depends entirely on each index landing point (`nnz` can be greater than `vecY.size`)
-- The API upper limits of `size` and `nnz` are `INT64_MAX`; in practice, they are also constrained by the allocable device memory, the element byte count, and no overflow of the address range
+- The public descriptor API upper limits of `size` and `nnz` are `INT64_MAX`; each arch22 Gather call requires `nnz ≤ UINT32_MAX`. In practice, they are also constrained by the allocable device memory, the element byte count, and no overflow of the address range
 - `nnz=0` returns success and does not launch a kernel; for `size=0`, only `nnz=0` is allowed. **Verification order: handle → early return when `nnz==0` → descriptor/data pointers**. Therefore, an empty handle returns `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR` even when `nnz=0`, and valid `indices`/`values` are not required when `nnz` is zero
 - Non-empty input, index, and output pointers must be located on the current NPU device and remain valid before the asynchronous execution completes
 - vecY.values and vecX.indices are read-only; vecX.values must not overlap any input buffer
 - No workspace is needed, and no preprocessing phase is needed
+- Under arch35, platform capability queries such as the AIV core count return `ACL_SPARSE_STATUS_INTERNAL_ERROR` on failure, and a failed kernel launch returns `ACL_SPARSE_STATUS_EXECUTION_FAILED`. Under arch22, a failed Vector core count query, an invalid core count, missing default workspace, or a failed ACL runtime call such as the index-validation D2H copy returns `ACL_SPARSE_STATUS_INTERNAL_ERROR`. Failed core count queries are not cached and are retried on the next call
 - Out-of-order indexes are supported (indices does not need to be sorted)
 - Duplicate elements in `vecX.indices` are supported (under arch22, `nnz` can be greater than `vecY.size`. For example, `vecY.size=1, nnz=2, indices=[0,0]` (base 0) outputs the same element twice, consistent with the semantics of `torch.index_select`)
 

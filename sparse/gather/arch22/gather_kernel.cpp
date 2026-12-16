@@ -56,8 +56,8 @@ public:
         idxBase_    = tiling.idxBase;
 
         idxGm.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t *>(idxGmAddr), tiling.nnz);
-        yGm.SetGlobalBuffer(reinterpret_cast<__gm__ uint8_t *>(yGmAddr), tiling.yElems * tiling.elemBytes);
-        xGm.SetGlobalBuffer(reinterpret_cast<__gm__ uint8_t *>(xGmAddr), tiling.nnz * tiling.elemBytes);
+        yGm.SetGlobalBuffer(reinterpret_cast<__gm__ uint8_t *>(yGmAddr));
+        xGm.SetGlobalBuffer(reinterpret_cast<__gm__ uint8_t *>(xGmAddr));
 
         if (coreNnz_ == 0 || yElems_ == 0) {
             return;
@@ -101,7 +101,7 @@ public:
         if (coreNnz_ == 0 || yElems_ == 0) {
             return;
         }
-        uint32_t tileNum = (coreNnz_ + tileNn_ - 1) / tileNn_;
+        uint32_t tileNum = (coreNnz_ - 1) / tileNn_ + 1;
         for (uint32_t tile = 0; tile < tileNum; tile++) {
             Compute(tile);
         }

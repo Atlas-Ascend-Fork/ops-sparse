@@ -58,12 +58,12 @@ aclsparseStatus_t aclsparseGather(
 - `vecX.size` 与 `vecY.size` 的基数约束：
   - arch35（Ascend 950PR&950DT系列产品）：`vecX.size` 必须等于 `vecY.size`，且 `0 <= nnz <= size`
   - arch22（Atlas A2系列产品、Atlas A3系列产品）：不做基数约束，合法性完全取决于逐索引落点（`nnz` 可大于 `vecY.size`）
-- `size` 和 `nnz` 的接口上限为 `INT64_MAX`；实际还受 Device 可分配内存、元素字节数以及地址范围不溢出的约束
+- 公共描述符接口中 `size` 和 `nnz` 的上限为 `INT64_MAX`；arch22 Gather 单次调用要求 `nnz ≤ UINT32_MAX`。实际还受 Device 可分配内存、元素字节数以及地址范围不溢出的约束
 - `nnz=0` 成功返回且不启动 Kernel；`size=0` 仅允许 `nnz=0`。**校验顺序：handle → `nnz==0` 早退 → 描述符/数据指针**，因此空 handle 即便 `nnz=0` 也返回 `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR`，而零 `nnz` 时不要求 `indices`/`values` 有效
 - 非空输入、索引和输出指针必须位于当前 NPU Device，且在异步执行完成前保持有效
 - vecY.values、vecX.indices 只读；vecX.values 不得与任一输入缓冲区重叠
 - 不需要 workspace，不需要预处理阶段
-- `arch35` 下 AIV 核数等平台能力查询失败返回 `ACL_SPARSE_STATUS_INTERNAL_ERROR`，kernel 下发失败返回 `ACL_SPARSE_STATUS_EXECUTION_FAILED`；`arch22` 下默认 workspace 缺失、索引校验 D2H 拷贝等 ACL 运行时调用失败返回 `ACL_SPARSE_STATUS_INTERNAL_ERROR`（Vector 核数查询失败仅记录 WARN 并按 1 核回退，不返回 `EXECUTION_FAILED`）
+- `arch35` 下 AIV 核数等平台能力查询失败返回 `ACL_SPARSE_STATUS_INTERNAL_ERROR`，kernel 下发失败返回 `ACL_SPARSE_STATUS_EXECUTION_FAILED`；`arch22` 下 Vector 核数查询失败或返回无效核数、默认 workspace 缺失、索引校验 D2H 拷贝等 ACL 运行时调用失败均返回 `ACL_SPARSE_STATUS_INTERNAL_ERROR`。失败的核数查询不缓存，后续调用会重新查询
 - 支持索引乱序（indices 不需要排序）
 - 支持 `vecX.indices` 中存在重复元素（arch22 下 `nnz` 可大于 `vecY.size`，例如 `vecY.size=1, nnz=2, indices=[0,0]`（base0）会输出同一元素两次，与 `torch.index_select` 语义一致）
 

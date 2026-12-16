@@ -34,6 +34,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -83,10 +84,14 @@ static uint32_t GetCachedCoreCount(int32_t deviceId)
             return it->second;
         }
     }
-    int64_t coreCount = 1;
+    int64_t coreCount = 0;
     if (aclrtGetDeviceInfo(deviceId, ACL_DEV_ATTR_VECTOR_CORE_NUM, &coreCount) != ACL_SUCCESS) {
-        OP_LOGW("aclsparseGather", "aclrtGetDeviceInfo failed, fallback coreCount=1");
-        coreCount = 1;
+        OP_LOGE("aclsparseGather", "aclrtGetDeviceInfo failed");
+        return 0;
+    }
+    if (coreCount <= 0 || coreCount > std::numeric_limits<uint32_t>::max()) {
+        OP_LOGE("aclsparseGather", "invalid vector core count: %ld", coreCount);
+        return 0;
     }
     std::lock_guard<std::mutex> lk(g_coreCountMtx);
     g_coreCountCache[deviceId] = static_cast<uint32_t>(coreCount);
@@ -181,12 +186,18 @@ static aclsparseStatus_t ComputeGatherTiling(GatherTilingData &tiling, int64_t n
                                 aclDataType valueType, aclsparseIndexBase_t idxBase)
 {
     uint32_t elemBytes = ValueElemBytes(valueType);
+    if (elemBytes == 0) {
+        return ACL_SPARSE_STATUS_NOT_SUPPORTED;
+    }
 
     // Tiling: 按 Vector Core 数均分 nnz（与 arch22 scatter 一致）
     int32_t deviceId = 0;
     CHECK_ACL(aclrtGetDevice(&deviceId));
 
     uint32_t availableCores = GetCachedCoreCount(deviceId);
+    if (availableCores == 0) {
+        return ACL_SPARSE_STATUS_INTERNAL_ERROR;
+    }
 
     uint32_t blockNum = (static_cast<uint32_t>(nnz) < availableCores)
                             ? static_cast<uint32_t>(nnz)
@@ -201,10 +212,16 @@ static aclsparseStatus_t ComputeGatherTiling(GatherTilingData &tiling, int64_t n
     uint32_t remainder = static_cast<uint32_t>(nnz) % blockNum;
     uint32_t maxPerCore = baseCount + (remainder > 0 ? 1 : 0);
 
-    // tile 大小：<= maxPerCore 的最大 2 的幂（min 8）
+    // 先取 <= maxPerCore 的最大 2 的幂（min 8）。
     uint32_t tileNn = GATHER_TILE_NN_MAX;  // 4096
     while (tileNn > maxPerCore && tileNn > 8) {
         tileNn >>= 1;
+    }
+    // Round up only when all of Y fits even with the largest tile queues.
+    const uint32_t minYCapacity = (GATHER_UB_BUDGET_BYTES -
+        GATHER_TILE_NN_MAX * (2 * sizeof(int32_t) + elemBytes)) / elemBytes;
+    if (maxPerCore > tileNn && tileNn < GATHER_TILE_NN_MAX && static_cast<uint64_t>(y_len) <= minYCapacity) {
+        tileNn <<= 1;
     }
 
     tiling.nnz            = static_cast<uint32_t>(nnz);
@@ -235,6 +252,16 @@ static aclsparseStatus_t LaunchGatherKernelRaw(
     const void *idx_ptr, void *out_ptr, int64_t nnz,
     aclDataType valueType, aclsparseIndexBase_t idxBase)
 {
+    if (nnz <= 0 || nnz > std::numeric_limits<uint32_t>::max() || y_len < 0) {
+        OP_LOGE("aclsparseGather", "unsupported lengths: nnz=%ld, y_len=%ld", nnz, y_len);
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    GatherTilingData tiling{};
+    aclsparseStatus_t tilingRet = ComputeGatherTiling(tiling, nnz, y_len, valueType, idxBase);
+    if (tilingRet != ACL_SPARSE_STATUS_SUCCESS) {
+        return tilingRet;
+    }
+
     // 工作区管理（aclsparse 算子族范式）：Gather 所需 workspace = 0 B（任务验收 §3.4 实测额外 GM = 0 B），
     // 不额外分配 GM，也**不修改** handle 的持久 workspace 状态（避免清掉调用方配置的用户 workspace）；
     // PrepareGatherWorkspace 仅对 effective workspace 做只读存在性校验。
@@ -248,12 +275,6 @@ static aclsparseStatus_t LaunchGatherKernelRaw(
     aclsparseStatus_t idxRet = ValidateGatherIndices(idx_ptr, nnz, y_len, idxBase);
     if (idxRet != ACL_SPARSE_STATUS_SUCCESS) {
         return idxRet;
-    }
-
-    GatherTilingData tiling{};
-    aclsparseStatus_t tilingRet = ComputeGatherTiling(tiling, nnz, y_len, valueType, idxBase);
-    if (tilingRet != ACL_SPARSE_STATUS_SUCCESS) {
-        return tilingRet;
     }
 
     const void *dY = y_ptr;                           // Y 只读
@@ -283,12 +304,13 @@ static aclsparseStatus_t ValidateGatherParams(
         OP_LOGE("aclsparseGather", "handle is nullptr");
         return ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR;
     }
-    if (vecY == nullptr) {
-        OP_LOGE("aclsparseGather", "vecY is nullptr");
+    if (vecY == nullptr || vecX == nullptr) {
+        OP_LOGE("aclsparseGather", "%s is nullptr", vecY == nullptr ? "vecY" : "vecX");
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
-    if (vecX == nullptr) {
-        OP_LOGE("aclsparseGather", "vecX is nullptr");
+    if (vecX->nnz > std::numeric_limits<uint32_t>::max() ||
+        vecY->nums > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+        OP_LOGE("aclsparseGather", "vector lengths exceed the supported range");
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
     if (vecX->nnz > 0 && vecY->stride != 1) {

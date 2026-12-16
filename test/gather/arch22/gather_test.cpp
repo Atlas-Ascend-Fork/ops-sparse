@@ -399,6 +399,27 @@ TEST_F(GatherHandleOrderTest, RawZeroNnzNeedsNoDataPointers)
     EXPECT_EQ(aclsparseGatherRaw(nullptr, nullptr, 0, ACL_FLOAT, nullptr, nullptr, 0,
                                  ACL_SPARSE_INDEX_BASE_ZERO),
               ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR);
+    EXPECT_EQ(aclsparseGatherRaw(handle.get(), nullptr, -1, ACL_FLOAT, nullptr, nullptr, 0,
+                                 ACL_SPARSE_INDEX_BASE_ZERO),
+              ACL_SPARSE_STATUS_SUCCESS);
+}
+
+TEST_F(GatherHandleOrderTest, RejectsUnrepresentableNonemptyLengths)
+{
+    HandleManager handle;
+    handle.setStream(env_->stream());
+    float value = 1.0f;
+    int32_t index = 0;
+    auto data = DeviceBuffer::copyFrom(&value, sizeof(value));
+    auto indices = DeviceBuffer::copyFrom(&index, sizeof(index));
+    for (int64_t nnz : {-int64_t{1}, static_cast<int64_t>(UINT32_MAX) + 1}) {
+        EXPECT_EQ(aclsparseGatherRaw(handle.get(), data.raw(), 1, ACL_FLOAT, indices.raw(), data.raw(),
+                                     nnz, ACL_SPARSE_INDEX_BASE_ZERO),
+                  ACL_SPARSE_STATUS_INVALID_VALUE);
+    }
+    EXPECT_EQ(aclsparseGatherRaw(handle.get(), data.raw(), -1, ACL_FLOAT, indices.raw(), data.raw(),
+                                 1, ACL_SPARSE_INDEX_BASE_ZERO),
+              ACL_SPARSE_STATUS_INVALID_VALUE);
 }
 
 TEST_F(GatherHandleOrderTest, ZeroYZeroNnzDescriptorEarlyReturn)
