@@ -33,36 +33,45 @@ endif()
 set(TORCH_NPU_INCLUDE_DIR "${TORCH_NPU_PATH}/include")
 set(TORCH_NPU_LIBRARY_DIR "${TORCH_NPU_PATH}/lib")
 
-add_library(ops_sparse_torch SHARED spmv_npu.cpp)
-set_source_files_properties(spmv_npu.cpp PROPERTIES LANGUAGE CXX)
+set(torch_adapters)
+if(BUILD_TORCH_ADAPTER)
+    add_library(ops_sparse_torch SHARED spmv_npu.cpp)
+    list(APPEND torch_adapters ops_sparse_torch)
+endif()
 
-target_include_directories(ops_sparse_torch PRIVATE
-    ${TORCH_INCLUDE_DIRS}
-    ${TORCH_NPU_INCLUDE_DIR}
-    ${PROJECT_SOURCE_DIR}/include
-    ${PROJECT_SOURCE_DIR}/sparse/common
-    ${ASCEND_CANN_PACKAGE_PATH}/include
-    ${ASCEND_CANN_PACKAGE_PATH}/include/op_common
-)
+if(BUILD_TORCH_SCATTER_REDUCE)
+    if(NOT SOC_VERSION_LOWER MATCHES "^ascend950")
+        message(FATAL_ERROR "BUILD_TORCH_SCATTER_REDUCE requires an Ascend 950 target")
+    endif()
+    add_library(ops_sparse_scatter_torch SHARED scatter_reduce_npu.cpp)
+    target_compile_features(ops_sparse_scatter_torch PRIVATE cxx_std_20)
+    list(APPEND torch_adapters ops_sparse_scatter_torch)
 
-target_link_directories(ops_sparse_torch PRIVATE
-    ${TORCH_NPU_LIBRARY_DIR}
-    ${ASCEND_CANN_PACKAGE_PATH}/lib64
-)
+    option(SCATTER_REDUCE_ATEN_REGISTRATION "Register standalone Ascend 950 ATen scatter reduction kernels" OFF)
+    if(SCATTER_REDUCE_ATEN_REGISTRATION)
+        target_compile_definitions(ops_sparse_scatter_torch PRIVATE OPS_SPARSE_SCATTER_REDUCE_ATEN_REGISTRATION)
+    endif()
+endif()
 
-target_link_libraries(ops_sparse_torch PRIVATE
-    ${TORCH_LIBRARIES}
-    torch_npu
-    ops_sparse
-    Python3::Python
-)
-
-target_compile_features(ops_sparse_torch PRIVATE cxx_std_17)
-target_compile_options(ops_sparse_torch PRIVATE ${TORCH_CXX_FLAGS})
-set_target_properties(ops_sparse_torch PROPERTIES
-    OUTPUT_NAME ops_sparse_torch
-    BUILD_RPATH "${TORCH_NPU_LIBRARY_DIR};${ASCEND_CANN_PACKAGE_PATH}/lib64"
-    INSTALL_RPATH "${TORCH_NPU_LIBRARY_DIR};${ASCEND_CANN_PACKAGE_PATH}/lib64"
-)
-
-install(TARGETS ops_sparse_torch LIBRARY DESTINATION lib64)
+foreach(adapter IN LISTS torch_adapters)
+    target_include_directories(${adapter} PRIVATE
+        ${TORCH_INCLUDE_DIRS}
+        ${TORCH_NPU_INCLUDE_DIR}
+        ${PROJECT_SOURCE_DIR}/include
+        ${PROJECT_SOURCE_DIR}/sparse/common
+        ${ASCEND_CANN_PACKAGE_PATH}/include
+        ${ASCEND_CANN_PACKAGE_PATH}/include/op_common
+    )
+    target_link_directories(${adapter} PRIVATE
+        ${TORCH_NPU_LIBRARY_DIR}
+        ${ASCEND_CANN_PACKAGE_PATH}/lib64
+    )
+    target_link_libraries(${adapter} PRIVATE ${TORCH_LIBRARIES} torch_npu ops_sparse Python3::Python)
+    target_compile_features(${adapter} PRIVATE cxx_std_17)
+    target_compile_options(${adapter} PRIVATE ${TORCH_CXX_FLAGS})
+    set_target_properties(${adapter} PROPERTIES
+        BUILD_RPATH "${TORCH_NPU_LIBRARY_DIR};${ASCEND_CANN_PACKAGE_PATH}/lib64"
+        INSTALL_RPATH "${TORCH_NPU_LIBRARY_DIR};${ASCEND_CANN_PACKAGE_PATH}/lib64"
+    )
+    install(TARGETS ${adapter} LIBRARY DESTINATION lib64)
+endforeach()

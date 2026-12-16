@@ -201,6 +201,10 @@ if(SOC_VERSION_LOWER MATCHES "^ascend950" AND
     target_compile_definitions(${OPS_SPARSE} PRIVATE OPS_SPARSE_CGTSV_INTERLEAVED_BATCH_ARCH35)
 endif()
 
+if("arch35" IN_LIST SOC_ARCH_DIRS)
+    target_compile_definitions(${OPS_SPARSE} PRIVATE OPS_SPARSE_SCATTER_REDUCE_ARCH35)
+endif()
+
 if(SOC_VERSION_LOWER MATCHES "^ascend950")
     # DAV-3510 Cube kernels use the CANN Tensor API in addition to the base
     # Ascend C headers. Keep these private to the core implementation.
@@ -295,7 +299,8 @@ endif()
 # Optional PyTorch/torch_npu bridge.  Keep this opt-in because the core
 # aclSPARSE library must remain buildable in environments without PyTorch.
 option(BUILD_TORCH_ADAPTER "Build the PyTorch/torch_npu SpMV bridge" OFF)
-if(BUILD_TORCH_ADAPTER)
+option(BUILD_TORCH_SCATTER_REDUCE "Build the PyTorch/torch_npu scatter reduction bridge" OFF)
+if(BUILD_TORCH_ADAPTER OR BUILD_TORCH_SCATTER_REDUCE)
     add_subdirectory(torch_npu)
 endif()
 

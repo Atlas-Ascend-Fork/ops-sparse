@@ -3680,6 +3680,67 @@ aclsparseStatus_t aclSparseScatterReduce_prod_backward(aclsparseHandle_t handle,
                                                        aclsparseTensorDescr_t gradSelf, aclsparseTensorDescr_t gradSrc,
                                                        void* workspace, size_t workspaceSize);
 
+/**
+ * Strided device tensor used by the sparse scatter reduction entry points.
+ * data points to the first logical element. Shape and element strides are
+ * host arrays of rank entries. storage_bytes is the accessible byte count
+ * starting at data. The arrays may be released after submission.
+ * Tensor storage must remain live until the handle stream finishes.
+ * Builds without the Ascend 950 backend return ACL_SPARSE_STATUS_NOT_SUPPORTED.
+ */
+typedef struct aclsparseScatterReduceTensor {
+    void* data;
+    const int64_t* shape;
+    const int64_t* strides;
+    int64_t rank;
+    aclDataType dtype;
+    int32_t device;
+    size_t storage_bytes;
+} aclsparseScatterReduceTensor;
+
+/** Query workspace for the current handle's scatter reduction policy. */
+aclsparseStatus_t aclSparseScatterReduceGetWorkspaceSize(
+    aclsparseHandle_t handle, const aclsparseScatterReduceTensor* self, int64_t dim,
+    const aclsparseScatterReduceTensor* index, const aclsparseScatterReduceTensor* src,
+    bool include_self, bool mean, const aclsparseScatterReduceTensor* output, size_t* workspace_bytes);
+
+/** Set the fixed-order policy for subsequent scatter reductions on this handle. */
+aclsparseStatus_t aclSparseScatterReduceSetDeterministic(aclsparseHandle_t handle, bool deterministic);
+
+/**
+ * Submit an elementwise scatter sum to the handle stream. index uses signed
+ * 64-bit indices. The output must match self in shape, dtype and device; it
+ * may be the same view as self or a disjoint view. It must be disjoint from
+ * src and index and must have no internal overlap. If the size query returns
+ * a nonzero workspace size, the handle workspace is used on the same stream.
+ */
+aclsparseStatus_t aclSparseScatterReduce_sum(
+    aclsparseHandle_t handle, const aclsparseScatterReduceTensor* self, int64_t dim,
+    const aclsparseScatterReduceTensor* index, const aclsparseScatterReduceTensor* src,
+    bool include_self, const aclsparseScatterReduceTensor* output);
+
+/** Submit a scatter mean with the same tensor and stream contract as sum. */
+aclsparseStatus_t aclSparseScatterReduce_mean(
+    aclsparseHandle_t handle, const aclsparseScatterReduceTensor* self, int64_t dim,
+    const aclsparseScatterReduceTensor* index, const aclsparseScatterReduceTensor* src,
+    bool include_self, const aclsparseScatterReduceTensor* output);
+
+/** Gather by element using the same views and stream as scatter reduction. */
+aclsparseStatus_t aclSparseScatterGather(
+    aclsparseHandle_t handle, const aclsparseScatterReduceTensor* self, int64_t dim,
+    const aclsparseScatterReduceTensor* index, const aclsparseScatterReduceTensor* output);
+
+/** Zero the selected elements. FP16 and BF16 require four workspace bytes per output element. */
+aclsparseStatus_t aclSparseScatterZero(
+    aclsparseHandle_t handle, const aclsparseScatterReduceTensor* self, int64_t dim,
+    const aclsparseScatterReduceTensor* index, const aclsparseScatterReduceTensor* output);
+
+/** @brief Computes the first derivatives for a floating-point, rank-two scatter reduction. */
+aclsparseStatus_t aclSparseScatterReduceBackward(
+    aclsparseHandle_t handle, const aclsparseScatterReduceTensor* grad_output, int64_t dim,
+    const aclsparseScatterReduceTensor* index, bool mean, bool include_self,
+    const aclsparseScatterReduceTensor* grad_self, const aclsparseScatterReduceTensor* grad_src);
+
 #ifdef __cplusplus
 }
 #endif

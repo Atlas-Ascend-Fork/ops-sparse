@@ -96,6 +96,8 @@ struct aclsparseContext {
     bool spvvDefaultStream = true;
     bool spvvDestroying = false;
     bool destroyStreamSynchronized = false; // Retain completed waits across failed destroy retries.
+
+    bool scatter_reduce_deterministic = false;
 };
 
 /**
