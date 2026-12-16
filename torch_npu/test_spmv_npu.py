@@ -68,6 +68,66 @@ class SpmvNpuTest(unittest.TestCase):
         self.assertEqual(result.dtype, torch.float16)
         self.assertTrue(torch.allclose(result.cpu().float(), torch.tensor([11.0, 8.0])))
 
+    @unittest.skipIf(torch.npu.device_count() < 2, "requires two NPUs")
+    def test_hook_uses_tensor_device_stream_and_restores_device(self) -> None:
+        caller_device = torch.npu.current_device()
+        target = torch.device(f"npu:{(caller_device + 1) % torch.npu.device_count()}")
+        with torch.npu.device(target):
+            stream = torch.npu.Stream(device=target)
+            with torch.npu.stream(stream):
+                row_ptr = torch.tensor([0, 2, 3], dtype=torch.int32, device=target)
+                col_ind = torch.tensor([0, 2, 1], dtype=torch.int32, device=target)
+                values = torch.tensor([2.0, 3.0, 4.0], device=target)
+                x = torch.tensor([1.0, 2.0, 3.0], device=target)
+                y = torch.tensor([5.0, 6.0], device=target)
+                # Keep the target's non-default stream current while the caller
+                # runs on another device, as the direct bridge must support.
+                with torch.npu.device(caller_device):
+                    returned = torch.ops.ops_sparse_test.spmv_npu(
+                        row_ptr, col_ind, values, x, y, 2.0, 3.0, "N", 0
+                    )
+                    self.assertEqual(torch.npu.current_device(), caller_device)
+                    self.assertEqual(returned.data_ptr(), y.data_ptr())
+                    self.assertEqual(torch.npu.current_stream(target), stream)
+                stream.synchronize()
+                self.assertTrue(torch.allclose(y.cpu(), torch.tensor([37.0, 34.0])))
+        torch.npu.synchronize(target)
+        torch.npu.synchronize(caller_device)
+        self.assertEqual(torch.npu.current_device(), caller_device)
+
+    @unittest.skipIf(torch.npu.device_count() < 2, "requires two NPUs")
+    def test_hook_restores_device_on_error_and_rejects_mixed_devices(self) -> None:
+        caller_device = torch.npu.current_device()
+        target = torch.device(f"npu:{(caller_device + 1) % torch.npu.device_count()}")
+        cpu_tensors = [
+            torch.tensor([0, 2, 3], dtype=torch.int32),
+            torch.tensor([0, 2, 1], dtype=torch.int32),
+            torch.tensor([2.0, 3.0, 4.0]),
+            torch.tensor([1.0, 2.0, 3.0]),
+            torch.tensor([5.0, 6.0]),
+        ]
+        tensors = [tensor.to(target) for tensor in cpu_tensors]
+        caller_tensors = [tensor.to(f"npu:{caller_device}") for tensor in cpu_tensors]
+        torch.npu.synchronize(target)
+        torch.npu.synchronize(caller_device)
+        # Dtype validation throws after the bridge has selected its device.
+        invalid = tensors.copy()
+        invalid[-1] = cpu_tensors[-1].to(device=target, dtype=torch.int32)
+        with self.assertRaisesRegex(RuntimeError, "unsupported A5 SpMV dtype combination"):
+            torch.ops.ops_sparse_test.spmv_npu(*invalid, 1.0, 0.0, "N", 0)
+        self.assertEqual(torch.npu.current_device(), caller_device)
+        torch.npu.synchronize(target)
+        torch.npu.synchronize(caller_device)
+        for index in range(len(tensors)):
+            with self.subTest(mixed_tensor=index):
+                mixed = tensors.copy()
+                mixed[index] = caller_tensors[index]
+                with self.assertRaisesRegex(RuntimeError, "must be on the same NPU device"):
+                    torch.ops.ops_sparse_test.spmv_npu(*mixed, 1.0, 0.0, "N", 0)
+                self.assertEqual(torch.npu.current_device(), caller_device)
+                torch.npu.synchronize(target)
+                torch.npu.synchronize(caller_device)
+
     def test_complex_conjugate_transpose_hook(self) -> None:
         row_ptr = torch.tensor([0, 2, 3], dtype=torch.int32, device=self.device)
         col_ind = torch.tensor([0, 1, 1], dtype=torch.int32, device=self.device)

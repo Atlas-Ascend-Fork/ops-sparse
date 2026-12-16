@@ -16,6 +16,7 @@
  */
 
 #include <torch/extension.h>
+#include <c10/core/DeviceGuard.h>
 
 #include <cstdint>
 #include <limits>
@@ -361,12 +362,13 @@ at::Tensor RunSpmv(const at::Tensor &rowPtr, const at::Tensor &colInd,
     const auto op = ParseOperation(trans);
     const auto indexBase = ParseBase(base);
     ValidateCsr(rowPtr, colInd, values, x, y, op, indexBase);
+    const c10::DeviceGuard deviceGuard(values.device());
     TORCH_CHECK(values.scalar_type() == x.scalar_type(),
                 "values and x must have the same dtype");
     const SpmvTypes types = ResolveSpmvTypes(values, y);
     ScalarPair scalars = MakeScalars(alpha, beta, types.compute);
     BindScalarPointers(&scalars);
-    auto stream = c10_npu::getCurrentNPUStream();
+    auto stream = c10_npu::getCurrentNPUStream(values.device().index());
     // Direct ACL kernel launches bypass torch_npu's queued dispatcher. Drain
     // pending tensor copies on the current stream first so input/reset writes
     // cannot execute after SpMV and overwrite its output.
