@@ -14,6 +14,7 @@
 #include <cstring>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <vector>
 #include <chrono>
 #include <algorithm>
@@ -434,7 +435,7 @@ static bool CheckErrorPaths(aclsparseHandle_t handle)
 }
 
 
-// ---------------- 性能基准（AXPYI_BENCH=1 触发） ----------------
+// ---------------- 性能基准（--bench 或 -b 触发） ----------------
 // 仅作快速自评估：含 host 侧校验与 launch 开销，非 msprof 官方口径。
 struct BenchPt {
     int64_t yLen;
@@ -443,15 +444,27 @@ struct BenchPt {
     const char *tag;
 };
 
-// 单个基准点。自 RunBench 抽出（codecheck「超大函数」：原 nbnc 57 > 50），
-// 时序口径（预热 5 次、预同步、host/total 两段计时）逐行保留。
-static void RunBenchPoint(aclsparseHandle_t handle, aclrtStream stream, const BenchPt &pt)
+using BenchBuffer = std::unique_ptr<void, decltype(&aclrtFree)>;
+
+template <typename T>
+static bool CopyBenchInput(BenchBuffer &dst, const std::vector<T> &src)
 {
+    const size_t bytes = src.size() * sizeof(T);
+    void *ptr = nullptr;
+    CHECK_ACL(aclrtMalloc(&ptr, bytes, ACL_MEM_MALLOC_HUGE_FIRST));
+    dst.reset(ptr);
+    CHECK_ACL(aclrtMemcpy(dst.get(), bytes, src.data(), bytes, ACL_MEMCPY_HOST_TO_DEVICE));
+    return true;
+}
+
+// 预热 5 次，分别记录 host 提交耗时和同步后的总耗时。
+static bool RunBenchPoint(aclsparseHandle_t handle, aclrtStream stream, const BenchPt &pt)
+{
+    if (pt.nnz <= 0 || pt.yLen <= 0) {
+        fprintf(stderr, "Invalid benchmark dimensions for %s\n", pt.tag);
+        return false;
+    }
     printf(">> %s BEGIN\n", pt.tag); fflush(stdout);
-    void *dY = nullptr; void *dV = nullptr; void *dI = nullptr;
-    aclrtMalloc(&dY, static_cast<size_t>(pt.yLen) * 4, ACL_MEM_MALLOC_HUGE_FIRST);
-    aclrtMalloc(&dV, static_cast<size_t>(pt.nnz) * 4, ACL_MEM_MALLOC_HUGE_FIRST);
-    aclrtMalloc(&dI, static_cast<size_t>(pt.nnz) * 4, ACL_MEM_MALLOC_HUGE_FIRST);
     std::vector<float> hV(static_cast<size_t>(pt.nnz), 0.5f);
     std::vector<float> hY(static_cast<size_t>(pt.yLen), 1.0f);
     std::vector<int32_t> hI(static_cast<size_t>(pt.nnz));
@@ -460,37 +473,45 @@ static void RunBenchPoint(aclsparseHandle_t handle, aclrtStream stream, const Be
     for (int64_t i = 0; i < pt.nnz; ++i) {
         hI[static_cast<size_t>(i)] = static_cast<int32_t>((i * step) % pt.yLen);
     }
-    aclrtMemcpy(dY, static_cast<size_t>(pt.yLen) * 4, hY.data(),
-        static_cast<size_t>(pt.yLen) * 4, ACL_MEMCPY_HOST_TO_DEVICE);
-    aclrtMemcpy(dV, static_cast<size_t>(pt.nnz) * 4, hV.data(),
-        static_cast<size_t>(pt.nnz) * 4, ACL_MEMCPY_HOST_TO_DEVICE);
-    aclrtMemcpy(dI, static_cast<size_t>(pt.nnz) * 4, hI.data(),
-        static_cast<size_t>(pt.nnz) * 4, ACL_MEMCPY_HOST_TO_DEVICE);
-    float alpha = 1.0f;
-    for (int w = 0; w < 5; ++w) {
-        aclsparseAxpyi(handle, pt.nnz, &alpha, dV, dI, dY, pt.yLen,
-            ACL_SPARSE_INDEX_BASE_ZERO, ACL_FLOAT);
+    BenchBuffer dY(nullptr, aclrtFree);
+    BenchBuffer dV(nullptr, aclrtFree);
+    BenchBuffer dI(nullptr, aclrtFree);
+    if (!CopyBenchInput(dY, hY) || !CopyBenchInput(dV, hV) || !CopyBenchInput(dI, hI)) {
+        return false;
+    }
+    const AxpyiCase c{pt.tag, ACL_FLOAT, pt.nnz, pt.yLen, ACL_SPARSE_INDEX_BASE_ZERO, 1.0f};
+    auto launch = [&](int count) {
+        for (int i = 0; i < count; ++i) {
+            if (!LaunchAxpyiCase(handle, c, pt.nnz, &c.alpha, dV.get(), dI.get(), dY.get())) {
+                // 等待本轮此前已提交的任务，再释放设备缓冲区。
+                CHECK_ACL(aclrtSynchronizeStream(stream));
+                return false;
+            }
+        }
+        return true;
+    };
+    if (!launch(5)) {
+        return false;
     }
     printf(">> %s pre-sync\n", pt.tag); fflush(stdout);
-    aclrtSynchronizeStream(stream);
+    CHECK_ACL(aclrtSynchronizeStream(stream));
     const int iters = (pt.yLen >= 5000000) ? 2 : 5;
     auto t0 = std::chrono::high_resolution_clock::now();
-    for (int k = 0; k < iters; ++k) {
-        aclsparseAxpyi(handle, pt.nnz, &alpha, dV, dI, dY, pt.yLen,
-            ACL_SPARSE_INDEX_BASE_ZERO, ACL_FLOAT);
+    if (!launch(iters)) {
+        return false;
     }
     auto t1 = std::chrono::high_resolution_clock::now();
     printf(">> %s pre-sync\n", pt.tag); fflush(stdout);
-    aclrtSynchronizeStream(stream);
+    CHECK_ACL(aclrtSynchronizeStream(stream));
     auto t2 = std::chrono::high_resolution_clock::now();
     double hostUs = std::chrono::duration<double, std::micro>(t1 - t0).count() / iters;
     double totalUs = std::chrono::duration<double, std::micro>(t2 - t0).count() / iters;
     printf("%-16s host=%8.2f total=%8.2f budget=%6.1f ratio=%6.2fx\n",
         pt.tag, hostUs, totalUs, pt.budget, totalUs / pt.budget);
-    aclrtFree(dY); aclrtFree(dV); aclrtFree(dI);
+    return true;
 }
 
-static void RunBench(aclsparseHandle_t handle, aclrtStream stream)
+static bool RunBench(aclsparseHandle_t handle, aclrtStream stream)
 {
     const BenchPt pts[] = {
         {100000,    1000, 23.3, "P1_100K_1K"},
@@ -504,20 +525,31 @@ static void RunBench(aclsparseHandle_t handle, aclrtStream stream)
     };
     printf("\n%-16s %10s %10s %8s\n", "point", "host", "total", "budget");
     for (const auto &pt : pts) {
-        RunBenchPoint(handle, stream, pt);
+        if (!RunBenchPoint(handle, stream, pt)) {
+            fprintf(stderr, "Benchmark failed at %s\n", pt.tag);
+            return false;
+        }
     }
+    return true;
+}
+
+static void DestroyRuntime(aclrtStream stream, aclsparseHandle_t handle, int devId)
+{
+    aclsparseDestroy(handle);
+    aclrtDestroyStream(stream);
+    aclrtResetDevice(devId);
+    aclFinalize();
 }
 
 // 初始化 ACL 运行时：设置设备、创建流与稀疏句柄。
-// 自 main 抽出（codecheck「超大函数」：原 main nbnc 73 > 50），错误处理逐条保留。
-static bool InitRuntime(aclrtStream *stream, aclsparseHandle_t *handle)
+static bool InitRuntime(aclrtStream *stream, aclsparseHandle_t *handle, int &devId)
 {
     aclError ar = aclInit(nullptr);
     if (ar != ACL_SUCCESS) {
         fprintf(stderr, "aclInit failed: %d\n", ar);
         return false;
     }
-    int devId = -1;
+    devId = -1;
     for (int d = 0; d < 16; ++d) {
         if (aclrtSetDevice(d) == ACL_SUCCESS) {
             devId = d;
@@ -532,27 +564,23 @@ static bool InitRuntime(aclrtStream *stream, aclsparseHandle_t *handle)
     }
     if (aclrtCreateStream(stream) != ACL_SUCCESS) {
         fprintf(stderr, "aclrtCreateStream failed\n");
-        aclrtResetDevice(0);
+        aclrtResetDevice(devId);
         aclFinalize();
         return false;
     }
     if (aclsparseCreate(handle) != ACL_SPARSE_STATUS_SUCCESS) {
         fprintf(stderr, "aclsparseCreate failed\n");
         aclrtDestroyStream(*stream);
-        aclrtResetDevice(0);
+        aclrtResetDevice(devId);
         aclFinalize();
         return false;
     }
-    aclsparseSetStream(*handle, *stream);
+    if (aclsparseSetStream(*handle, *stream) != ACL_SPARSE_STATUS_SUCCESS) {
+        fprintf(stderr, "aclsparseSetStream failed\n");
+        DestroyRuntime(*stream, *handle, devId);
+        return false;
+    }
     return true;
-}
-
-static void DestroyRuntime(aclrtStream stream, aclsparseHandle_t handle)
-{
-    aclsparseDestroy(handle);
-    aclrtDestroyStream(stream);
-    aclrtResetDevice(0);
-    aclFinalize();
 }
 
 // 基准开关：命令行 `--bench` 或 `-b`。
@@ -575,7 +603,8 @@ int main(int argc, char **argv)
 {
     aclrtStream stream = nullptr;
     aclsparseHandle_t handle = nullptr;
-    if (!InitRuntime(&stream, &handle)) {
+    int devId = -1;
+    if (!InitRuntime(&stream, &handle, devId)) {
         return 1;
     }
 
@@ -625,12 +654,10 @@ int main(int argc, char **argv)
     printf("%s: TC09_error_paths\n", eok ? "PASS" : "FAIL");
     pass += eok ? 1 : 0;
 
-    if (WantBench(argc, argv)) {
-        RunBench(handle, stream);
-    }
+    const bool benchOk = !WantBench(argc, argv) || RunBench(handle, stream);
 
-    DestroyRuntime(stream, handle);
+    DestroyRuntime(stream, handle, devId);
 
     printf("\n==== axpyi: %d/%d passed ====\n", pass, total);
-    return (pass == total) ? 0 : 1;
+    return (pass == total && benchOk) ? 0 : 1;
 }
