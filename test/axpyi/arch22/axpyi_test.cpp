@@ -654,10 +654,15 @@ int main(int argc, char **argv)
     printf("%s: TC09_error_paths\n", eok ? "PASS" : "FAIL");
     pass += eok ? 1 : 0;
 
-    const bool benchOk = !WantBench(argc, argv) || RunBench(handle, stream);
+    const bool runBench = WantBench(argc, argv);
+    const bool benchOk = !runBench || RunBench(handle, stream);
 
     DestroyRuntime(stream, handle, devId);
 
-    printf("\n==== axpyi: %d/%d passed ====\n", pass, total);
+    if (runBench) {
+        printf("\n==== axpyi: %d/%d passed, bench: %s ====\n", pass, total, benchOk ? "PASS" : "FAIL");
+    } else {
+        printf("\n==== axpyi: %d/%d passed ====\n", pass, total);
+    }
     return (pass == total && benchOk) ? 0 : 1;
 }
