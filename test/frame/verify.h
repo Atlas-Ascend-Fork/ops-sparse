@@ -128,13 +128,6 @@ public:
     MereMareStrategy(double threshold, double multiplier)
         : threshold_(threshold), multiplier_(multiplier), outlierLimit_(multiplier * threshold) {}
 protected:
-    bool shouldSkip(float outVal, float goldVal) override {
-        if (VerifyStrategy::shouldSkip(outVal, goldVal)) return true;
-        bool outAbnormal = std::isnan(outVal) || std::isinf(outVal);
-        bool goldAbnormal = std::isnan(goldVal) || std::isinf(goldVal);
-        if (outAbnormal && goldAbnormal) return true;
-        return false;
-    }
     void processElement(float outVal, float goldVal) override {
         bool outAbnormal = std::isnan(outVal) || std::isinf(outVal);
         bool goldAbnormal = std::isnan(goldVal) || std::isinf(goldVal);
