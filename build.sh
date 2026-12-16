@@ -111,8 +111,16 @@ for arg in "$@"; do
 done
 
 if [ "${OPS_EXPLICIT}" == "TRUE" ]; then
+    # Ignore surrounding whitespace, including line endings from files.
+    BUILD_OPS="${BUILD_OPS#"${BUILD_OPS%%[![:space:]]*}"}"
+    BUILD_OPS="${BUILD_OPS%"${BUILD_OPS##*[![:space:]]}"}"
     if [ -z "${BUILD_OPS}" ]; then
         print_error "--ops requires at least one non-empty operator name"
+        exit 1
+    fi
+    # read consumes a single line. Do not silently discard later operators.
+    if [[ "${BUILD_OPS}" == *$'\n'* || "${BUILD_OPS}" == *$'\r'* ]]; then
+        print_error "--ops expects a single comma-separated line"
         exit 1
     fi
     _raw_ops=()
