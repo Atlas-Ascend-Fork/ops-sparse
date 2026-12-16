@@ -44,6 +44,7 @@ aclsparseStatus_t aclsparseSpvv(aclsparseHandle_t handle, aclsparseOperation_t o
 #### Constraints
 
 - arch22 supports FP32 and FP16 with strictly increasing, zero-based 32-bit indices.
+- arch22 requires matching logical vector lengths, `nnz ≤ UINT32_MAX`, and `nnz ≤ size`.
 - arch35 supports FP32, FP16, BF16 and complex64 with zero-based or one-based, 32-bit or 64-bit indices. Indices may be unordered. The vectors must have the same length and the dense vector stride must be 1. Resource limits or stream capture can select a different reduction path, and bitwise equality across paths is unspecified.
 - The caller must supply unique indices within the dense vector bounds.
 - Non-empty vectors must have values/indices pointers bound; `x`/`y`/`result` cannot be nullptr (an empty `handle` returns `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR`, other null pointers or invalid descriptors return `ACL_SPARSE_STATUS_INVALID_VALUE`, and platform or internal validation exceptions return `ACL_SPARSE_STATUS_INTERNAL_ERROR`)

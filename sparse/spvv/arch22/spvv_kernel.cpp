@@ -193,7 +193,10 @@ private:
             if (segYEndWide > yEnd) { segYEndWide = yEnd; }
             int32_t segYEnd = static_cast<int32_t>(segYEndWide);
 
-            uint32_t count = FindSegmentCount(idxUb, nnzPos, tn, segYEnd);
+            // Sparse segments need no exact upper bound before scalar gathering.
+            uint32_t count = (tn - nnzPos >= ALIGN_ELEM &&
+                idxUb.GetValue(nnzPos + ALIGN_ELEM - 1) > segYEnd) ? 0 :
+                FindSegmentCount(idxUb, nnzPos, tn, segYEnd);
             bool isLast = (nnzPos + count >= tn);
 
             // Sparse segment: scalar-gather ALIGN_ELEM to keep nnzPos aligned.
@@ -261,7 +264,7 @@ private:
     __aicore__ inline void ComputeTiles()
     {
         partialSum_ = 0.0f;
-        for (uint32_t ts = 0; ts < nnzCount_; ts += SPVV_TILE_LENGTH) {
+        for (uint64_t ts = 0; ts < nnzCount_; ts += SPVV_TILE_LENGTH) {
             uint32_t tn = (ts + SPVV_TILE_LENGTH > nnzCount_) ? (nnzCount_ - ts) : SPVV_TILE_LENGTH;
 
             LocalTensor<int32_t> idxUb = qIdx_.AllocTensor<int32_t>();
@@ -271,7 +274,7 @@ private:
 
             int32_t yStart = 0, yEnd = 0;
             LocalTensor<float> xvalFp32;
-            LoadTile(ts, tn, idxUb, xvalUb, xvalFp32, yStart, yEnd);
+            LoadTile(static_cast<uint32_t>(ts), tn, idxUb, xvalUb, xvalFp32, yStart, yEnd);
 
             if (static_cast<int64_t>(yEnd) - yStart + 1 <= YSLICE_MAX) {
                 FastGather(tn, yStart, yEnd, idxUb, ySliceUb, yGathered);

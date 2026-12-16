@@ -91,7 +91,7 @@ The SPVV operator computes the dot product of the sparse vector x and the dense 
 - **idxType**: only `ACL_SPARSE_INDEX_32I` is supported
 - **idxBase**: only `ACL_SPARSE_INDEX_BASE_ZERO` is supported
 - **indices**: must be strictly ascending and unique, with values in `[0, yLen-1]` (**not validated**; out-of-bounds causes an out-of-bounds read of y and an undefined result/crash, guaranteed by the caller)
-- **nnz ≤ yLen**: guaranteed by the caller (not validated)
+- **Lengths**: the host validates `x.size == yLen`, `nnz ≤ yLen`, and `nnz ≤ UINT32_MAX`
 - **computeType**: fixed to `ACL_FLOAT`
 - No device buffer requirement
 
@@ -195,7 +195,7 @@ aclsparseStatus_t aclsparseSpvv(
 | `ACL_SPARSE_STATUS_INVALID_VALUE`     | x/y/result is null, or the x/y valueTypes are inconsistent    |
 | `ACL_SPARSE_STATUS_NOT_SUPPORTED`     | op/computeType/idxType/idxBase/valueType is not supported |
 
-> **Note**: The ascending uniqueness and value range `[0, yLen-1]` of the indices and nnz ≤ yLen are all **not validated** and are guaranteed by the caller; out-of-bounds causes an out-of-bounds read of y, an undefined result, or a crash.
+> **Note**: The ascending uniqueness and value range `[0, yLen-1]` of the indices are **not validated** and are guaranteed by the caller; out-of-bounds causes an out-of-bounds read of y, an undefined result, or a crash.
 
 ### aclsparseCreateSpVec / aclsparseCreateConstSpVec / aclsparseDestroySpVec
 

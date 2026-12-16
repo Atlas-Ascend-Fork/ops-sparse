@@ -497,6 +497,37 @@ static bool test_spvv_case(aclDataType dtype, uint32_t nnz, uint32_t yLen, const
 // Reject delayed-binding descriptors before any device access.
 // ---------------------------------------------------------------------------
 
+static bool CheckSpvvLengthErrors(SpvvDeviceResources &resources)
+{
+    const int32_t index = 0;
+    CHECK_ACL(aclrtMemcpy(resources.dIndices, sizeof(index), &index, sizeof(index), ACL_MEMCPY_HOST_TO_DEVICE));
+    const float values[] = {1.0f, 1.0f, 1.0f};
+    CHECK_ACL(aclrtMalloc(&resources.dYValues, sizeof(values), ACL_MEM_MALLOC_HUGE_FIRST));
+    CHECK_ACL(aclrtMemcpy(resources.dYValues, sizeof(values), values, sizeof(values), ACL_MEMCPY_HOST_TO_DEVICE));
+    CHECK_ACL(aclrtMemcpy(resources.dXValues, sizeof(float), values, sizeof(float), ACL_MEMCPY_HOST_TO_DEVICE));
+    aclrtStream stream = nullptr;
+    CHECK_ACL_SPARSE(aclsparseGetStream(resources.handle, &stream));
+    for (uint64_t nnz : {uint64_t{1}, static_cast<uint64_t>(UINT32_MAX) + 1}) {
+        const uint64_t size = nnz == 1 ? 4 : nnz;
+        const uint64_t yLen = nnz == 1 ? 3 : nnz;
+        CHECK_ACL_SPARSE(aclsparseCreateSpVec(&resources.spVecX, size, nnz,
+            resources.dIndices, resources.dXValues, ACL_SPARSE_INDEX_32I,
+            ACL_SPARSE_INDEX_BASE_ZERO, ACL_FLOAT));
+        CHECK_ACL_SPARSE(aclsparseCreateDnVec(&resources.dnVecY, yLen, resources.dYValues, ACL_FLOAT));
+        if (aclsparseSpvv(resources.handle, ACL_SPARSE_OP_NON_TRANSPOSE,
+            resources.spVecX, resources.dnVecY, resources.dResult, ACL_FLOAT) !=
+            ACL_SPARSE_STATUS_INVALID_VALUE) {
+            CHECK_ACL(aclrtSynchronizeStream(stream));
+            return false;
+        }
+        CHECK_ACL_SPARSE(aclsparseDestroySpVec(resources.spVecX));
+        resources.spVecX = nullptr;
+        CHECK_ACL_SPARSE(aclsparseDestroyDnVec(resources.dnVecY));
+        resources.dnVecY = nullptr;
+    }
+    return true;
+}
+
 static bool test_spvv_unbound_dense_storage()
 {
     CHECK_ACL(aclInit(nullptr));
@@ -511,9 +542,16 @@ static bool test_spvv_unbound_dense_storage()
             resources.dIndices, resources.dXValues, ACL_SPARSE_INDEX_32I,
             ACL_SPARSE_INDEX_BASE_ZERO, ACL_FLOAT));
         CHECK_ACL_SPARSE(aclsparseCreateDnVec(&resources.dnVecY, 4, nullptr, ACL_FLOAT));
-        return aclsparseSpvv(resources.handle, ACL_SPARSE_OP_NON_TRANSPOSE,
-            resources.spVecX, resources.dnVecY, resources.dResult, ACL_FLOAT) ==
-            ACL_SPARSE_STATUS_INVALID_VALUE;
+        if (aclsparseSpvv(resources.handle, ACL_SPARSE_OP_NON_TRANSPOSE,
+            resources.spVecX, resources.dnVecY, resources.dResult, ACL_FLOAT) !=
+            ACL_SPARSE_STATUS_INVALID_VALUE) {
+            return false;
+        }
+        CHECK_ACL_SPARSE(aclsparseDestroySpVec(resources.spVecX));
+        resources.spVecX = nullptr;
+        CHECK_ACL_SPARSE(aclsparseDestroyDnVec(resources.dnVecY));
+        resources.dnVecY = nullptr;
+        return CheckSpvvLengthErrors(resources);
     }();
     CHECK_ACL(aclrtResetDevice(0));
     CHECK_ACL(aclFinalize());

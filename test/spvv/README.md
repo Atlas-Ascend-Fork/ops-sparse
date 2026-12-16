@@ -91,7 +91,7 @@ SPVV 算子计算稀疏向量 x 与稠密向量 y 的点积，结果为单个 FP
 - **idxType**：仅支持 `ACL_SPARSE_INDEX_32I`
 - **idxBase**：仅支持 `ACL_SPARSE_INDEX_BASE_ZERO`
 - **indices**：必须严格升序且唯一，取值 `[0, yLen-1]`（**不校验**，越界会导致 y 越界读、结果未定义/崩溃，由 caller 保证）
-- **nnz ≤ yLen**：由 caller 保证（不校验）
+- **长度**：Host 校验 `x.size == yLen`、`nnz ≤ yLen` 和 `nnz ≤ UINT32_MAX`
 - **computeType**：固定 `ACL_FLOAT`
 - 无 device buffer 需求
 
@@ -195,7 +195,7 @@ aclsparseStatus_t aclsparseSpvv(
 | `ACL_SPARSE_STATUS_INVALID_VALUE`     | x/y/result 为空，或 x/y valueType 不一致    |
 | `ACL_SPARSE_STATUS_NOT_SUPPORTED`     | op/computeType/idxType/idxBase/valueType 不支持 |
 
-> **注意**：indices 的升序唯一性与值域 `[0, yLen-1]`、nnz ≤ yLen 均**不校验**，由 caller 保证；越界会导致 y 越界读、结果未定义或崩溃。
+> **注意**：indices 的升序唯一性与值域 `[0, yLen-1]` **不校验**，由 caller 保证；越界会导致 y 越界读、结果未定义或崩溃。
 
 ### aclsparseCreateSpVec / aclsparseCreateConstSpVec / aclsparseDestroySpVec
 

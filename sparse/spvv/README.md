@@ -44,6 +44,7 @@ aclsparseStatus_t aclsparseSpvv(aclsparseHandle_t handle, aclsparseOperation_t o
 #### 约束说明
 
 - arch22 支持 FP32、FP16 和 0 基 32 位索引。索引须严格升序。
+- arch22 要求两向量逻辑长度一致，且 `nnz ≤ UINT32_MAX`、`nnz ≤ size`。
 - arch35 支持 FP32、FP16、BF16、complex64 和 0 基或 1 基的 32 位、64 位索引，允许无序索引。两向量长度须一致，稠密向量 stride 须为 1。资源受限或流捕获等场景的归约路径可能不同，不保证逐位一致。
 - 调用方须保证稀疏索引唯一且位于稠密向量有效范围内。
 - 非空向量须绑定 values/indices 指针；`x`/`y`/`result` 不可为 nullptr（空 `handle` 返回 `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR`，其余空指针或非法描述符返回 `ACL_SPARSE_STATUS_INVALID_VALUE`，平台或内部校验异常返回 `ACL_SPARSE_STATUS_INTERNAL_ERROR`）

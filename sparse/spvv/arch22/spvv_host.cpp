@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <stdlib.h>
 #include <new>
+#include <limits>
 #include <string.h>
 #include <vector>
 #include "unistd.h"
@@ -25,8 +26,8 @@
 #include "tiling/platform/platform_ascendc.h"
 
 // ---------------------------------------------------------------------------
-// Validate aclsparseSpvv parameters. Indices ordering/uniqueness/range and
-// nnz <= yLen are NOT checked (would require a D2H copy); caller must guarantee.
+// Validate aclsparseSpvv parameters. Indices ordering/uniqueness and
+// range are NOT checked (would require a D2H copy); caller must guarantee.
 // Returns ACL_SPARSE_STATUS_SUCCESS on success, else an error status.
 // ---------------------------------------------------------------------------
 static aclsparseStatus_t ValidateSpvvParams(aclsparseHandle_t handle, aclsparseOperation_t op,
@@ -39,6 +40,11 @@ static aclsparseStatus_t ValidateSpvvParams(aclsparseHandle_t handle, aclsparseO
     }
     if (!AreSpvvDescriptorsValid(xInner, yInner) || result == nullptr) {
         fprintf(stderr, "aclsparseSpvv: x/y/result must be non-null\n");
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    if (xInner->size != yInner->nums || xInner->nnz > std::numeric_limits<uint32_t>::max() ||
+        xInner->nnz > xInner->size) {
+        OP_LOGE("aclsparseSpvv", "vector sizes must match; nnz must fit uint32_t and not exceed vector size");
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
     if ((yInner->nums > 0 && yInner->values == nullptr) ||
@@ -95,7 +101,8 @@ static aclsparseStatus_t ValidateSpvvParams(aclsparseHandle_t handle, aclsparseO
 //   - result:          DEVICE pointer to one float (FP32, regardless of valueType)
 //
 // Runtime validation covers null pointers, op/computeType/idxType/idxBase/valueType
-// compatibility. Indices ordering/uniqueness/range and nnz <= yLen are assumed.
+// compatibility, matching vector sizes, nnz <= yLen and 32-bit nnz.
+// Indices ordering/uniqueness/range are assumed.
 //
 // The kernel uses AtomicAdd for cross-core reduction directly to the output.
 // No device buffer is needed — tiling data is passed as a kernel parameter.
@@ -142,11 +149,11 @@ aclsparseStatus_t aclsparseSpvv(aclsparseHandle_t handle, aclsparseOperation_t o
         return ACL_SPARSE_STATUS_INTERNAL_ERROR;
     }
     // Keep at least SPVV_MIN_NNZ_PER_CORE per core; blockNum is the active core count.
-    uint32_t nnzPerCore = (nnz + coreNum - 1) / coreNum;
+    uint32_t nnzPerCore = CeilDiv<uint32_t>(nnz, coreNum);
     if (nnzPerCore < SPVV_MIN_NNZ_PER_CORE) {
         nnzPerCore = SPVV_MIN_NNZ_PER_CORE;
     }
-    uint32_t blockNum = (nnz + nnzPerCore - 1) / nnzPerCore;
+    uint32_t blockNum = CeilDiv<uint32_t>(nnz, nnzPerCore);
 
     SpvvTilingData tiling{nnz, yLen, nnzPerCore};
 
