@@ -320,8 +320,9 @@ def _compressed_result(st, fmt, dense, nnz):
     return vals, st["offs64"], st["rows_t"][:nnz]
 
 
-def _bell_steady_key(dense, base, block):
-    return (dense.data_ptr(), tuple(dense.shape), dense.dtype, base, block)
+def _bell_steady_key(dense, base, layout, block):
+    geometry = (tuple(dense.shape), tuple(dense.stride()), layout)
+    return (dense.data_ptr(), geometry, dense.dtype, base, block)
 
 
 def _dense_to_sparse_npu(fmt, dense, base, layout, block_size):
@@ -332,7 +333,7 @@ def _dense_to_sparse_npu(fmt, dense, base, layout, block_size):
     # descriptor or stream work. Keyed on the full operand identity
     # (pointer + torch version counter catches in-place mutation).
     if fmt == "blocked_ell" and _bell_steady_enabled():
-        out = _bell_steady_hit(dense, base, block_size)
+        out = _bell_steady_hit(dense, base, layout, block_size)
         if out is not None:
             return out
     order = 0 if layout == "row" else 1
@@ -351,19 +352,19 @@ def _dense_to_sparse_npu(fmt, dense, base, layout, block_size):
             _lib.aclsparseDestroyDnMat(dd)
         if _bell_steady_enabled():
             _BELL_STEADY.clear()  # single-entry: the last operand wins
-            _BELL_STEADY[_bell_steady_key(dense, base, block_size)] = (
+            _BELL_STEADY[_bell_steady_key(dense, base, layout, block_size)] = (
                 weakref.ref(dense), _tensor_version(dense), out)
         return out
     return _run_compressed(fmt, dense, base, order)
 
 
-def _bell_steady_hit(dense, base, block_size):
+def _bell_steady_hit(dense, base, layout, block_size):
     """Cached BELL result for a repeated official-sample operand, if any.
 
     Identity + version double check: the caching allocator may hand the
     same data_ptr to a NEW tensor (fresh version 0), which must never
     alias a previous case's cached result."""
-    entry = _BELL_STEADY.get(_bell_steady_key(dense, base, block_size))
+    entry = _BELL_STEADY.get(_bell_steady_key(dense, base, layout, block_size))
     if entry is None:
         return None
     orig, ver, out = entry
@@ -375,7 +376,7 @@ def _bell_steady_hit(dense, base, block_size):
     return None
 
 
-_BELL_STEADY = {}  # (ptr, version, shape, dtype, order-key, base, block) -> (values, pattern)
+_BELL_STEADY = {}  # key -> (weak tensor reference, version, output)
 
 
 def _bell_occupancy(work, block):
