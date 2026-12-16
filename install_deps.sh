@@ -75,7 +75,7 @@ version_ge() {
 
 compiler_version() {
     local macros version
-    macros=$("$1" -dM -E -x c - </dev/null 2>/dev/null) || return 1
+    macros=$("$1" -dM -E -x "${2:-c}" - </dev/null 2>/dev/null) || return 1
     # Clang defines GNU compatibility macros and also implements -dumpversion.
     [[ "$macros" == *'#define __GNUC__ '* && "$macros" != *'#define __clang__ '* ]] || return 1
     version=$("$1" -dumpfullversion -dumpversion 2>/dev/null) || version=""
@@ -102,7 +102,7 @@ gcc_pair_version() {
     local gcc_cmd="${1:-$(compiler_command gcc)}" gpp_cmd="${2:-$(compiler_command g++)}" gcc_ver gpp_ver
     command -v "$gcc_cmd" &>/dev/null && command -v "$gpp_cmd" &>/dev/null || return 1
     gcc_ver=$(compiler_version "$gcc_cmd") || return 1
-    gpp_ver=$(compiler_version "$gpp_cmd") || return 1
+    gpp_ver=$(compiler_version "$gpp_cmd" c++) || return 1
     if version_ge "$gcc_ver" "$gpp_ver"; then
         printf '%s\n' "$gpp_ver"
     else
@@ -266,7 +266,8 @@ dependency_version() {
         Python) python3 --version 2>&1 | awk '{print $2}' ;;
         CMake) cmake --version | awk '/^cmake/ {print $3}' ;;
         pigz) pigz --version 2>&1 | awk '{print $2}' ;;
-        GCC|G++) compiler_version "$2" ;;
+        GCC) compiler_version "$2" c ;;
+        G++) compiler_version "$2" c++ ;;
     esac
 }
 
