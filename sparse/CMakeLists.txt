@@ -29,6 +29,8 @@ file(GLOB_RECURSE all_srcs RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" CONFIGURE_DEPE
 # 过滤构建树残留：算子目录内独立构建的 build/ 产物不得进入源清单
 #（残留源会污染仓顶构建的 GLOB 收集；根构建目录在本目录之外不受影响）
 list(FILTER all_srcs EXCLUDE REGEX "(^|/)build/")
+# Exclude JIT wrappers before both generic and architecture-specific collection.
+list(FILTER all_srcs EXCLUDE REGEX "(^|/)torch_extension/")
 set(BASE_SRC_FILES ${all_srcs})
 message(STATUS "[sparse] Total source files before filtering: ${BASE_SRC_FILES}")
 
@@ -52,17 +54,6 @@ foreach(arch_dir ${ARCH_SPECIFIC_DIRS})
       list(REMOVE_ITEM BASE_SRC_FILES ${arch_src})
     endforeach()
   endif()
-endforeach()
-
-# torch_extension/csrc 由 PyTorch JIT 单独编译，不能进入 libops_sparse。
-set(torch_extension_srcs "")
-foreach(src ${BASE_SRC_FILES})
-  if(src MATCHES "(^|/)torch_extension/")
-    list(APPEND torch_extension_srcs ${src})
-  endif()
-endforeach()
-foreach(torch_extension_src ${torch_extension_srcs})
-  list(REMOVE_ITEM BASE_SRC_FILES ${torch_extension_src})
 endforeach()
 
 # -------------------------------------------------------------------------------------------------
