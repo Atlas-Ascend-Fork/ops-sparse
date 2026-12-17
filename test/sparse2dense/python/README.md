@@ -16,13 +16,15 @@ source /usr/local/Ascend/cann/set_env.sh
 # 或：source /usr/local/Ascend/ascend-toolkit/latest/set_env.sh
 ```
 
-可选环境变量：
+以下环境设置用于下方示例：
 
-| 变量 | 含义 | 默认 |
+| 变量 | 含义 | 未设置时的行为 |
 | --- | --- | --- |
-| `SOC` | `build.sh --soc` | `ascend950` |
-| `OPS_SPARSE_LIB_DIR` | `libops_sparse.so` 所在目录 | 脚本自动探测 `build_out/lib64` |
-| `TORCH_EXTENSIONS_DIR` | JIT 扩展缓存目录 | `$PWD/.torch_extensions` |
+| `SOC` | `build.sh --soc` 的目标芯片 | 示例命令选择 `ascend950` |
+| `OPS_SPARSE_LIB_DIR` | 优先查找 `libops_sparse.so` 的目录 | 在 CANN 安装目录下查找 |
+| `TORCH_EXTENSIONS_DIR` | JIT 扩展缓存目录 | 使用 PyTorch 默认目录 |
+
+[JIT 构建器](../../../torch_extension/cann_ops_sparse/op_builder/builder.py) 先检查 `OPS_SPARSE_LIB_DIR`。未设置或该目录不含目标库时，依次检查 CANN 根目录下的 `lib64` 和 `<arch>-linux/lib64`。如需验证本地构建，请保留下方对 `build_out/lib64` 的显式设置；构建器不会自动搜索这个目录。
 
 ## 运行
 

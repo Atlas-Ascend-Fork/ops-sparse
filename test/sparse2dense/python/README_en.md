@@ -16,13 +16,15 @@ source /usr/local/Ascend/cann/set_env.sh
 # Or: source /usr/local/Ascend/ascend-toolkit/latest/set_env.sh
 ```
 
-Optional environment variables:
+Environment settings for the example below:
 
-| Variable | Meaning | Default |
+| Variable | Meaning | When unset |
 | --- | --- | --- |
-| `SOC` | `build.sh --soc` | `ascend950` |
-| `OPS_SPARSE_LIB_DIR` | Directory containing `libops_sparse.so` | The script automatically detects `build_out/lib64` |
-| `TORCH_EXTENSIONS_DIR` | JIT extension cache directory | `$PWD/.torch_extensions` |
+| `SOC` | Target for `build.sh --soc` | The example selects `ascend950` |
+| `OPS_SPARSE_LIB_DIR` | First directory searched for `libops_sparse.so` | Search the CANN installation |
+| `TORCH_EXTENSIONS_DIR` | JIT extension cache directory | Use the PyTorch default |
+
+The [JIT builder](../../../torch_extension/cann_ops_sparse/op_builder/builder.py) checks `OPS_SPARSE_LIB_DIR` first. If it is unset or lacks the library, the builder checks `lib64` and then `<arch>-linux/lib64` under the CANN root. To test the local build, keep the explicit `build_out/lib64` setting below. The builder does not search that directory automatically.
 
 ## Run
 
