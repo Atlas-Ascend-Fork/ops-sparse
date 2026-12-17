@@ -180,6 +180,9 @@ Each test case outputs the kernel time (min / median / mean, us), FLOPs and achi
 ```bash
 source /usr/local/Ascend/cann/set_env.sh
 
+# Build the native library before linking the standalone benchmark.
+bash build.sh --soc=ascend950
+
 g++ -std=c++17 -O2 \
     -I test/frame \
     -I test/spmm_op \

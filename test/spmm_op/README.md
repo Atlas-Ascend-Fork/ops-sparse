@@ -180,6 +180,9 @@ bash build.sh --ops=spmm_op --soc=ascend950 --run
 ```bash
 source /usr/local/Ascend/cann/set_env.sh
 
+# 先构建原生库，再链接独立性能测试程序。
+bash build.sh --soc=ascend950
+
 g++ -std=c++17 -O2 \
     -I test/frame \
     -I test/spmm_op \
