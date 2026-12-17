@@ -13,10 +13,43 @@
 #include "kernel_operator.h"
 #include "simt_api/asc_simt.h"
 #include "spgeam_kernel.h"
+#include "spgeam_complex.h"
 
 namespace {
 constexpr uint32_t LANES_PER_SIMT_BLOCK = 128;
 constexpr uint32_t LANES_PER_SIMT_WARP = 32;
+constexpr uint32_t LANES_PER_GROUPED_BLOCK = 512;
+constexpr float REAL_OPERAND_SCALE = 0x1p-66f;
+constexpr int REAL_PRODUCT_RESTORE_EXPONENT = 132; // Undo the two factors of 2^-66.
+constexpr uint32_t SCALED_OVERFLOW_BOUNDARY_BITS = 0x3d800000U;
+
+__simt_callee__ __aicore__ inline float SumRealProducts(float alpha, float x, float beta, float y)
+{
+    const float sum = alpha * x + beta * y;
+    if (isfinite(sum) || !isfinite(alpha) || !isfinite(x) || !isfinite(beta) || !isfinite(y)) {
+        return sum;
+    }
+    // Scaling each operand keeps both products below 2^124. Use TwoSum
+    // for their rounded parts and recover both multiplication errors before
+    // restoring the exponent: rounding the high sum alone can cross FLT_MAX.
+    const float a = alpha * REAL_OPERAND_SCALE;
+    const float u = x * REAL_OPERAND_SCALE;
+    const float b = beta * REAL_OPERAND_SCALE;
+    const float v = y * REAL_OPERAND_SCALE;
+    const float left = a * u;
+    const float right = b * v;
+    const float high = left + right;
+    const float rightPart = high - left;
+    const float sumError = (left - (high - rightPart)) + (right - rightPart);
+    const float productError = fmaf(a, u, -left) + fmaf(b, v, -right);
+    const float scaled = high + (sumError + productError);
+    // A scaled magnitude of 2^-4 restores to 2^128, the FP32 overflow boundary.
+    // Resolve this rounding boundary exactly before restoring the exponent.
+    if ((SpGeamFloatBits(scaled) & SPGEAM_FP32_MAGNITUDE_MASK) == SCALED_OVERFLOW_BOUNDARY_BITS) {
+        return SpGeamRecoverComponent(sum, alpha, x, beta, y, 0, 0, 0, 0);
+    }
+    return ldexpf(scaled, REAL_PRODUCT_RESTORE_EXPONENT);
+}
 
 template<bool Complex>
 __simt_callee__ __aicore__ __attribute__((always_inline)) inline void Scale(
@@ -297,15 +330,21 @@ __simt_callee__ __aicore__ __attribute__((always_inline)) inline void MergeWrite
         const bool takeB = b < eb && (a == ea || bc <= ac);
         float re = 0;
         float im = 0;
-        if (takeA) {
+        const bool pairedReal = !Complex && takeA && takeB;
+        if (pairedReal) {
+            re = SumRealProducts(ar, va[a], br, vb[b]);
+        } else if (takeA) {
             Scale<Complex>(va, a, ar, ai, re, im);
         }
-        if (takeB) {
+        if (takeB && !pairedReal) {
             float bRe = 0;
             float bIm = 0;
             Scale<Complex>(vb, b, br, bi, bRe, bIm);
             re = takeA ? re + bRe : bRe;
             im = takeA ? im + bIm : bIm;
+        }
+        if (Complex) {
+            SpGeamRecoverComplex(va, a, takeA, vb, b, takeB, ar, ai, br, bi, re, im);
         }
         cc[output] = takeA ? ac : bc;
         if (Complex) {
@@ -479,29 +518,62 @@ __simt_callee__ __aicore__ __attribute__((always_inline)) inline uint64_t Match(
     return i != end && cols[i] == key ? i : end;
 }
 
-template<typename Index, bool Complex>
-__simt_callee__ __aicore__ __attribute__((always_inline)) inline void StoreUnion(
+template<typename Index>
+__simt_callee__ __aicore__ __attribute__((always_inline)) inline void StoreUnionReal(
     const SpGeamArgs &p, uint64_t at, Index column, uint64_t a, bool hasA, uint64_t b, bool hasB)
 {
     float re = 0;
-    float im = 0;
-    if (hasA) {
-        Scale<Complex>(reinterpret_cast<const __gm__ float *>(p.valA), a, p.alphaReal, p.alphaImag, re, im);
-    }
-    if (hasB) {
-        float reB = 0;
-        float imB = 0;
-        Scale<Complex>(reinterpret_cast<const __gm__ float *>(p.valB), b, p.betaReal, p.betaImag, reB, imB);
-        re = hasA ? re + reB : reB;
-        im = hasA ? im + imB : imB;
+    const auto *va = reinterpret_cast<const __gm__ float *>(p.valA);
+    const auto *vb = reinterpret_cast<const __gm__ float *>(p.valB);
+    if (hasA && hasB) {
+        re = SumRealProducts(p.alphaReal, va[a], p.betaReal, vb[b]);
+    } else if (hasA) {
+        re = p.alphaReal * va[a];
+    } else if (hasB) {
+        re = p.betaReal * vb[b];
     }
     reinterpret_cast<__gm__ Index *>(p.colC)[at] = column;
-    auto *values = reinterpret_cast<__gm__ float *>(p.valC);
-    if (Complex) {
-        values[2 * at] = re;
-        values[2 * at + 1] = im;
+    reinterpret_cast<__gm__ float *>(p.valC)[at] = re;
+}
+
+template<typename Args>
+__simt_callee__ __aicore__ __attribute__((always_inline)) inline SpGeamComplexValue ComputeUnionComplex(
+    const Args &p, uint64_t a, bool hasA, uint64_t b, bool hasB)
+{
+    const auto *va = reinterpret_cast<const __gm__ float *>(p.valA);
+    const auto *vb = reinterpret_cast<const __gm__ float *>(p.valB);
+    SpGeamComplexValue left{};
+    SpGeamComplexValue right{};
+    SpGeamComplexValue result{};
+    if (hasA) {
+        left = {va[2 * a], va[2 * a + 1]};
+        result = {p.alphaReal * left.real - p.alphaImag * left.imag,
+            p.alphaImag * left.real + p.alphaReal * left.imag};
+    }
+    if (hasB) {
+        right = {vb[2 * b], vb[2 * b + 1]};
+        const float real = p.betaReal * right.real - p.betaImag * right.imag;
+        const float imag = p.betaImag * right.real + p.betaReal * right.imag;
+        result.real = hasA ? result.real + real : real;
+        result.imag = hasA ? result.imag + imag : imag;
+    }
+    SpGeamRecoverComplexValues(left, hasA, right, hasB,
+        p.alphaReal, p.alphaImag, p.betaReal, p.betaImag, result.real, result.imag);
+    return result;
+}
+
+template<typename Index, bool Complex, typename Args>
+__simt_callee__ __aicore__ __attribute__((always_inline)) inline void StoreUnion(
+    const Args &p, uint64_t at, Index column, uint64_t a, bool hasA, uint64_t b, bool hasB)
+{
+    if constexpr (Complex) {
+        const auto value = ComputeUnionComplex(p, a, hasA, b, hasB);
+        reinterpret_cast<__gm__ Index *>(p.colC)[at] = column;
+        auto *values = reinterpret_cast<__gm__ float *>(p.valC);
+        values[2 * at] = value.real;
+        values[2 * at + 1] = value.imag;
     } else {
-        values[at] = re;
+        StoreUnionReal<Index>(p, at, column, a, hasA, b, hasB);
     }
 }
 
@@ -806,19 +878,149 @@ __simt_callee__ __aicore__ __attribute__((always_inline)) inline void ResolveNea
     unionB = onlyB + static_cast<uint32_t>(aFirst);
 }
 
+template<typename Index>
+__simt_callee__ __aicore__ __attribute__((always_inline)) inline bool ResolveShortNearEqualUnionRanks(
+    Index ac, Index bc, uint32_t width, uint32_t &unionA, uint32_t &unionB)
+{
+    const uint32_t warpLane = threadIdx.x & (LANES_PER_SIMT_WARP - 1);
+    const uint32_t subgroupBase = warpLane & ~(width - 1);
+    const uint32_t mask = (1U << width) - 1U;
+    // All lanes in the warp reach both votes. Restrict each to this row.
+    const uint32_t different = (asc_ballot(ac != bc) >> subgroupBase) & mask;
+    const uint32_t less = (asc_ballot(ac < bc) >> subgroupBase) & mask;
+    if (different == 0) {
+        return false;
+    }
+    const uint32_t first = __builtin_ctz(different);
+    const uint32_t afterLast = LANES_PER_SIMT_WARP - __builtin_clz(different);
+    unionA = less != 0 ? first : afterLast;
+    unionB = less != 0 ? afterLast : first;
+    return true;
+}
+
 template<typename Index, bool Complex>
-__simt_vf__ __aicore__ __launch_bounds__(512) inline void ComputeNearEqual(SpGeamArgs p, uint32_t group)
+__simt_callee__ __aicore__ __attribute__((always_inline)) inline void StoreNearEqualRank(
+    const SpGeamArgs &p, const __gm__ Index *ca, const __gm__ Index *cb,
+    uint32_t out, uint32_t i, uint32_t j, uint32_t n, uint32_t unionA, uint32_t unionB)
+{
+    const uint32_t ai = i - static_cast<uint32_t>(j > unionB);
+    const uint32_t bi = i - static_cast<uint32_t>(j > unionA);
+    StoreUnion<Index, Complex>(p, out, j == unionB ? cb[bi] : ca[ai], ai, j != unionB, bi, j != unionA);
+    if (j == n - 1) {
+        const Index alast = ca[i];
+        const Index blast = cb[i];
+        StoreUnion<Index, Complex>(p, out + 1, alast > blast ? alast : blast, i, unionB != n, i, unionA != n);
+    }
+}
+
+constexpr uint32_t NEAR_EQUAL_INPUT_WIDTH = 8;
+constexpr uint32_t NEAR_EQUAL_OUTPUT_WIDTH = NEAR_EQUAL_INPUT_WIDTH + 1;
+constexpr uint32_t NEAR_EQUAL_ROWS_PER_WARP = LANES_PER_SIMT_WARP / NEAR_EQUAL_INPUT_WIDTH;
+// In a 512-lane VF, 14 warps process 56 full rows. Two more warps
+// handle those rows' final output slots without mixing the two paths.
+constexpr uint32_t NEAR_EQUAL_COMMON_WARPS = 14;
+constexpr uint32_t NEAR_EQUAL_ROWS_PER_BLOCK = NEAR_EQUAL_COMMON_WARPS * NEAR_EQUAL_ROWS_PER_WARP;
+
+template<typename Index>
+__simt_callee__ __aicore__ __attribute__((always_inline)) inline void ComputeNearEqualCommonSlots(
+    const SpGeamArgs &p, uint32_t group, uint32_t warp, uint32_t lane)
+{
+    constexpr uint32_t width = NEAR_EQUAL_INPUT_WIDTH;
+    const uint32_t rowInWarp = lane / width;
+    const uint32_t slot = lane % width;
+    const auto *ca = reinterpret_cast<const __gm__ Index *>(p.colA);
+    const auto *cb = reinterpret_cast<const __gm__ Index *>(p.colB);
+    const uint32_t firstRow = group * NEAR_EQUAL_ROWS_PER_BLOCK + warp * NEAR_EQUAL_ROWS_PER_WARP;
+    const uint32_t step = p.groups * NEAR_EQUAL_ROWS_PER_BLOCK;
+    for (uint32_t begin = firstRow; begin < p.rows; begin += step) {
+        const uint32_t row = begin + rowInWarp;
+        const uint32_t i = row * width + slot;
+        Index ac = 0;
+        Index bc = 0;
+        if (row < p.rows) {
+            ac = ca[i];
+            bc = cb[i];
+        }
+        uint32_t unionA = 0;
+        uint32_t unionB = 0;
+        const bool haveRanks = ResolveShortNearEqualUnionRanks(ac, bc, width, unionA, unionB);
+        if (row >= p.rows || !haveRanks) {
+            continue;
+        }
+        const uint32_t a = i - static_cast<uint32_t>(slot > unionB);
+        const uint32_t b = i - static_cast<uint32_t>(slot > unionA);
+        const bool hasA = slot != unionB;
+        const bool hasB = slot != unionA;
+        const Index column = hasA ? ca[a] : cb[b];
+        StoreUnion<Index, true>(p, row * NEAR_EQUAL_OUTPUT_WIDTH + slot, column, a, hasA, b, hasB);
+    }
+}
+
+template<typename Index>
+__simt_callee__ __aicore__ __attribute__((always_inline)) inline void ComputeNearEqualFinalSlots(
+    const SpGeamArgs &p, uint32_t group, uint32_t warp, uint32_t lane)
+{
+    const uint32_t localRow = (warp - NEAR_EQUAL_COMMON_WARPS) * LANES_PER_SIMT_WARP + lane;
+    if (localRow >= NEAR_EQUAL_ROWS_PER_BLOCK) {
+        return;
+    }
+    const auto *ca = reinterpret_cast<const __gm__ Index *>(p.colA);
+    const auto *cb = reinterpret_cast<const __gm__ Index *>(p.colB);
+    const uint32_t firstRow = group * NEAR_EQUAL_ROWS_PER_BLOCK + localRow;
+    const uint32_t step = p.groups * NEAR_EQUAL_ROWS_PER_BLOCK;
+    for (uint32_t row = firstRow; row < p.rows; row += step) {
+        const uint32_t last = row * NEAR_EQUAL_INPUT_WIDTH + NEAR_EQUAL_INPUT_WIDTH - 1U;
+        const Index a = ca[last];
+        const Index b = cb[last];
+        const uint32_t output = row * NEAR_EQUAL_OUTPUT_WIDTH + NEAR_EQUAL_OUTPUT_WIDTH - 1U;
+        StoreUnion<Index, true>(p, output, a > b ? a : b, last, a >= b, last, b >= a);
+    }
+}
+
+template<typename Index>
+__simt_callee__ __aicore__ __attribute__((always_inline)) inline void ComputeNearEqualComplexSlots(
+    const SpGeamArgs &p, uint32_t group)
+{
+    const uint32_t warp = threadIdx.x / LANES_PER_SIMT_WARP;
+    const uint32_t lane = threadIdx.x % LANES_PER_SIMT_WARP;
+    if (warp < NEAR_EQUAL_COMMON_WARPS) {
+        ComputeNearEqualCommonSlots<Index>(p, group, warp, lane);
+    } else {
+        ComputeNearEqualFinalSlots<Index>(p, group, warp, lane);
+    }
+}
+
+template<typename Index, bool Complex>
+__simt_vf__ __aicore__ __launch_bounds__(LANES_PER_GROUPED_BLOCK) inline void ComputeNearEqual(
+    SpGeamArgs p, uint32_t group)
 {
     const uint32_t n = p.widthA;
+    // General complex scales can require recovery for either exclusive entry.
+    if (Complex && n == NEAR_EQUAL_INPUT_WIDTH && (p.alphaImag != 0.0f || p.betaImag != 0.0f)) {
+        ComputeNearEqualComplexSlots<Index>(p, group);
+        return;
+    }
     const uint32_t size = static_cast<uint32_t>(p.rows) * n;
     const auto *ca = reinterpret_cast<const __gm__ Index *>(p.colA);
     const auto *cb = reinterpret_cast<const __gm__ Index *>(p.colB);
-    for (uint32_t i = group * 512U + threadIdx.x; i < size; i += p.groups * 512U) {
+    for (uint32_t i = group * LANES_PER_GROUPED_BLOCK + threadIdx.x; i < size;
+        i += p.groups * LANES_PER_GROUPED_BLOCK) {
         const uint32_t j = i & (n - 1);
         const uint32_t first = i - j;
         const uint32_t out = i + (i >> p.inputShift);
         const auto *a = ca + first;
         const auto *b = cb + first;
+        if constexpr (Complex) {
+            const uint32_t warpFirst = i & ~(LANES_PER_SIMT_WARP - 1);
+            if (n <= LANES_PER_SIMT_WARP / 2 && size - warpFirst >= LANES_PER_SIMT_WARP) {
+                uint32_t unionA = 0;
+                uint32_t unionB = 0;
+                if (ResolveShortNearEqualUnionRanks(ca[i], cb[i], n, unionA, unionB)) {
+                    StoreNearEqualRank<Index, Complex>(p, ca, cb, out, i, j, n, unionA, unionB);
+                    continue;
+                }
+            }
+        }
         const Index al = a[0];
         const Index bl = b[0];
         const Index ah = a[n - 1];
@@ -838,12 +1040,7 @@ __simt_vf__ __aicore__ __launch_bounds__(512) inline void ComputeNearEqual(SpGea
         uint32_t unionA = 0;
         uint32_t unionB = 0;
         ResolveNearEqualUnionRanks(a, b, ca[i], cb[i], n, unionA, unionB);
-        const uint32_t ai = i - static_cast<uint32_t>(j > unionB);
-        const uint32_t bi = i - static_cast<uint32_t>(j > unionA);
-        StoreUnion<Index, Complex>(p, out, j == unionB ? cb[bi] : ca[ai], ai, j != unionB, bi, j != unionA);
-        if (j == n - 1) {
-            StoreUnion<Index, Complex>(p, out + 1, ah > bh ? ah : bh, i, unionB != n, i, unionA != n);
-        }
+        StoreNearEqualRank<Index, Complex>(p, ca, cb, out, i, j, n, unionA, unionB);
     }
 }
 
@@ -867,14 +1064,15 @@ __simt_callee__ __aicore__ __attribute__((always_inline)) inline uint32_t Disjoi
 }
 
 template<typename Index, bool Complex>
-__simt_vf__ __aicore__ __launch_bounds__(512) inline void ComputeDisjoint(SpGeamArgs p, uint32_t group)
+__simt_vf__ __aicore__ __launch_bounds__(LANES_PER_GROUPED_BLOCK) inline void ComputeDisjoint(
+    SpGeamArgs p, uint32_t group)
 {
     const auto *ca = reinterpret_cast<const __gm__ Index *>(p.colA);
     const auto *cb = reinterpret_cast<const __gm__ Index *>(p.colB);
     const uint32_t width = p.widthA;
     const uint32_t lanes = p.lanesPerRow;
     const uint32_t lane = threadIdx.x & (lanes - 1);
-    const uint32_t tile = 512U >> p.laneShift;
+    const uint32_t tile = LANES_PER_GROUPED_BLOCK >> p.laneShift;
     for (uint32_t row = group * tile + (threadIdx.x >> p.laneShift); row < p.rows; row += p.groups * tile) {
         const uint32_t first = row * width;
         for (uint32_t j = lane; j < width; j += lanes) {
@@ -1028,11 +1226,12 @@ __simt_callee__ __aicore__ __attribute__((always_inline)) inline void ComputeGro
 }
 
 template<typename Index, bool Complex>
-__simt_vf__ __aicore__ __launch_bounds__(512) inline void ComputeGrouped(SpGeamArgs p, uint32_t group)
+__simt_vf__ __aicore__ __launch_bounds__(LANES_PER_GROUPED_BLOCK) inline void ComputeGrouped(
+    SpGeamArgs p, uint32_t group)
 {
     const auto *rc = reinterpret_cast<const __gm__ Index *>(p.rowC);
     const uint32_t lane = threadIdx.x & (p.lanesPerRow - 1);
-    const uint32_t rowTile = 512U >> p.laneShift;
+    const uint32_t rowTile = LANES_PER_GROUPED_BLOCK >> p.laneShift;
     for (uint32_t r = group * rowTile + (threadIdx.x >> p.laneShift); r < p.rows; r += p.groups * rowTile) {
         const uint32_t out = p.uniformWidth != 0 ? r * p.uniformWidth : static_cast<uint32_t>(rc[r] - p.base);
         const uint32_t nc = p.uniformWidth != 0 ? p.uniformWidth : static_cast<uint32_t>(rc[r + 1] - p.base) - out;
@@ -1143,31 +1342,103 @@ __aicore__ __attribute__((always_inline)) inline void DispatchCountPhase(
     }
 }
 
+constexpr uint32_t SUBSTITUTION_INPUT_WIDTH = 3U;
+constexpr uint32_t SUBSTITUTION_OUTPUT_WIDTH = SUBSTITUTION_INPUT_WIDTH + 1U;
+
+// Local to the VF. Only the individual addresses and scalars cross the launch boundary.
+struct SpGeamComplexUnionArgs {
+    uint64_t valA;
+    uint64_t valB;
+    uint64_t colC;
+    uint64_t valC;
+    float alphaReal;
+    float alphaImag;
+    float betaReal;
+    float betaImag;
+};
+
+template<typename Index>
+__simt_vf__ __aicore__ __launch_bounds__(LANES_PER_GROUPED_BLOCK) inline void ComputeUniformComplex(
+    uint64_t colA, uint64_t valA, uint64_t valB, uint64_t colC, uint64_t valC,
+    float alphaReal, float alphaImag, float betaReal, float betaImag,
+    uint32_t outputSize, uint32_t groups, uint32_t group)
+{
+    const SpGeamComplexUnionArgs p{valA, valB, colC, valC, alphaReal, alphaImag, betaReal, betaImag};
+    const auto *columns = reinterpret_cast<const __gm__ Index *>(colA);
+    const uint32_t step = groups * LANES_PER_GROUPED_BLOCK;
+    for (uint32_t out = group * LANES_PER_GROUPED_BLOCK + threadIdx.x; out < outputSize; out += step) {
+        StoreUnion<Index, true>(p, out, columns[out], out, true, out, true);
+    }
+}
+
+template<typename Index>
+__simt_vf__ __aicore__ __launch_bounds__(LANES_PER_GROUPED_BLOCK) inline void ComputeUniformSubstitutionComplex(
+    uint64_t colA, uint64_t colB, uint64_t valA, uint64_t valB, uint64_t colC, uint64_t valC,
+    float alphaReal, float alphaImag, float betaReal, float betaImag,
+    uint32_t outputSize, uint32_t groups, uint32_t group)
+{
+    const SpGeamComplexUnionArgs p{valA, valB, colC, valC, alphaReal, alphaImag, betaReal, betaImag};
+    const auto *ca = reinterpret_cast<const __gm__ Index *>(colA);
+    const auto *cb = reinterpret_cast<const __gm__ Index *>(colB);
+    const uint32_t step = groups * LANES_PER_GROUPED_BLOCK;
+    for (uint32_t out = group * LANES_PER_GROUPED_BLOCK + threadIdx.x; out < outputSize; out += step) {
+        const uint32_t first = (out / SUBSTITUTION_OUTPUT_WIDTH) * SUBSTITUTION_INPUT_WIDTH;
+        const uint32_t rank = out % SUBSTITUTION_OUTPUT_WIDTH;
+        uint32_t onlyA = 0;
+        uint32_t onlyB = 0;
+        ExclusiveRanks(ca + first, cb + first, SUBSTITUTION_INPUT_WIDTH, onlyA, onlyB);
+        const bool aFirst = ca[first + onlyA] < cb[first + onlyB];
+        const uint32_t unionA = onlyA + static_cast<uint32_t>(!aFirst);
+        const uint32_t unionB = onlyB + static_cast<uint32_t>(aFirst);
+        const uint32_t a = first + rank - static_cast<uint32_t>(rank > unionB);
+        const uint32_t b = first + rank - static_cast<uint32_t>(rank > unionA);
+        const bool hasA = rank != unionB;
+        const bool hasB = rank != unionA;
+        StoreUnion<Index, true>(p, out, hasA ? ca[a] : cb[b], a, hasA, b, hasB);
+    }
+}
+
 template<typename Index>
 __aicore__ __attribute__((always_inline)) inline void DispatchGroupedCompute(SpGeamArgs p, uint32_t group)
 {
     if (p.inputShift != 0) {
         if (p.complex) {
-            asc_vf_call<ComputeNearEqual<Index, true>>(dim3{512U}, p, group);
+            asc_vf_call<ComputeNearEqual<Index, true>>(dim3{LANES_PER_GROUPED_BLOCK}, p, group);
         } else {
-            asc_vf_call<ComputeNearEqual<Index, false>>(dim3{512U}, p, group);
+            asc_vf_call<ComputeNearEqual<Index, false>>(dim3{LANES_PER_GROUPED_BLOCK}, p, group);
         }
         return;
+    }
+    if (p.complex && p.activeA && p.activeB && p.regularInputs && p.uniformWidth != 0 && p.widthA == p.widthB) {
+        if (p.widthA == p.uniformWidth) {
+            asc_vf_call<ComputeUniformComplex<Index>>(dim3{LANES_PER_GROUPED_BLOCK},
+                p.colA, p.valA, p.valB, p.colC, p.valC,
+                p.alphaReal, p.alphaImag, p.betaReal, p.betaImag, p.outputSize, p.groups, group);
+            return;
+        }
+        // A four-entry union of two three-entry rows certifies a single
+        // replacement. Bound per-output rank searches to these short rows.
+        if (p.widthA == SUBSTITUTION_INPUT_WIDTH && p.uniformWidth == SUBSTITUTION_OUTPUT_WIDTH) {
+            asc_vf_call<ComputeUniformSubstitutionComplex<Index>>(dim3{LANES_PER_GROUPED_BLOCK},
+                p.colA, p.colB, p.valA, p.valB, p.colC, p.valC,
+                p.alphaReal, p.alphaImag, p.betaReal, p.betaImag, p.outputSize, p.groups, group);
+            return;
+        }
     }
     const bool disjointFast = p.regularInputs && p.widthA > 0 && p.widthA <= 8 &&
         p.widthA == p.widthB && p.uniformWidth == 2U * p.widthA;
     if (disjointFast) {
         if (p.complex) {
-            asc_vf_call<ComputeDisjoint<Index, true>>(dim3{512U}, p, group);
+            asc_vf_call<ComputeDisjoint<Index, true>>(dim3{LANES_PER_GROUPED_BLOCK}, p, group);
         } else {
-            asc_vf_call<ComputeDisjoint<Index, false>>(dim3{512U}, p, group);
+            asc_vf_call<ComputeDisjoint<Index, false>>(dim3{LANES_PER_GROUPED_BLOCK}, p, group);
         }
         return;
     }
     if (p.complex) {
-        asc_vf_call<ComputeGrouped<Index, true>>(dim3{512U}, p, group);
+        asc_vf_call<ComputeGrouped<Index, true>>(dim3{LANES_PER_GROUPED_BLOCK}, p, group);
     } else {
-        asc_vf_call<ComputeGrouped<Index, false>>(dim3{512U}, p, group);
+        asc_vf_call<ComputeGrouped<Index, false>>(dim3{LANES_PER_GROUPED_BLOCK}, p, group);
     }
 }
 

@@ -501,6 +501,66 @@ void RunSpGeamNnzStage(aclsparseHandle_t h, const void *alpha, aclsparseSpMatDes
     ASSERT_EQ(aclsparseSpMatGetSize(c, nullptr, nullptr, &nnz), OK);
 }
 
+void CheckRealProductSum(aclrtStream stream, float alpha, float beta, const MergeCase<int32_t> &mc)
+{
+    if (::testing::Test::HasFatalFailure()) {
+        return;
+    }
+    sparse_test::HandleManager handle;
+    handle.setStream(stream);
+    const auto count = static_cast<int64_t>(mc.expected.size());
+    auto ra = Upload(mc.ra);
+    auto ca = Upload(mc.ca);
+    auto va = Upload(mc.va);
+    auto rb = Upload(mc.rb);
+    auto cb = Upload(mc.cb);
+    auto vb = Upload(mc.vb);
+    auto rc = DeviceBuffer::alloc(2 * sizeof(int32_t));
+    auto a = SpMatManager::createCsr(1, count, count, ra.get(), ca.get(), va.get());
+    auto b = SpMatManager::createCsr(1, count, count, rb.get(), cb.get(), vb.get());
+    auto c = SpMatManager::createCsr(1, count, 0, rc.get(), nullptr, nullptr);
+    Plan plan;
+    DeviceBuffer scratch;
+    void *ws = nullptr;
+    int64_t nnz = 0;
+    RunSpGeamNnzStage(handle.get(), &alpha, a.get(), &beta, b.get(), c.get(),
+        ACL_FLOAT, plan, scratch, ws, nnz);
+    if (::testing::Test::HasFatalFailure()) {
+        return;
+    }
+    ASSERT_EQ(nnz, count);
+    RunMergeRepeats(handle.get(), stream, &alpha, &beta, a.get(), b.get(), c.get(),
+        ACL_FLOAT, ACL_SPARSE_SPGEAM_ALG_DEFAULT, plan.p, rc, ws, mc);
+}
+
+TEST_F(SpGeam, OppositeOverflowingProductsHaveFiniteSum)
+{
+    const float large = 0x1p127f;
+    const float next = 0x1.000002p127f;
+    CheckRealProductSum(Env().stream(), 2.0f, -2.0f, {{0, 3}, {0, 3}, {0, 3}, {0, 1, 2}, {0, 1, 2}, {0, 1, 2},
+        {large, next, large}, {large, large, next}, {0.0f, 0x1p105f, -0x1p105f}});
+}
+
+TEST_F(SpGeam, CancellationAtFloatLimit)
+{
+    const float alpha = -0x1.9c971p+64f;
+    const float beta = 0x1.90c158p+65f;
+    const float x = 0x1.65c0dep+64f;
+    const float y = 0x1.09ecbep+64f;
+    const float limit = std::numeric_limits<float>::max();
+    const float expected = static_cast<float>(static_cast<double>(alpha) * x + static_cast<double>(beta) * y);
+    ASSERT_EQ(expected, limit);
+    CheckRealProductSum(Env().stream(), alpha, beta, {{0, 1}, {0, 1}, {0, 1}, {0}, {0}, {0}, {x}, {y}, {limit}});
+    CheckRealProductSum(Env().stream(), -alpha, -beta, {{0, 1}, {0, 1}, {0, 1}, {0}, {0}, {0}, {x}, {y}, {-limit}});
+    const float nearLimit = 0x1.fffffep127f;
+    const float factor = 0x1.000002p51f;
+    const float value = 0x1.fffffcp51f;
+    CheckRealProductSum(Env().stream(), nearLimit, factor,
+        {{0, 1}, {0, 1}, {0, 1}, {0}, {0}, {0}, {1.0f}, {value}, {limit}});
+    CheckRealProductSum(Env().stream(), factor, nearLimit,
+        {{0, 1}, {0, 1}, {0, 1}, {0}, {0}, {0}, {value}, {1.0f}, {limit}});
+}
+
 void CheckZeroAlphaNonFiniteIsolation(aclsparseHandle_t h, aclrtStream stream, bool complex)
 {
     const auto valueType = complex ? ACL_COMPLEX64 : ACL_FLOAT;
@@ -601,4 +661,5 @@ TEST_F(SpGeam, DescriptorLifecycle)
         ASSERT_EQ(aclsparseSpGEAM_destroyDescr(desc), OK);
     }
 }
+#include "spgeam_complex_overflow_tests.h"
 } // namespace
