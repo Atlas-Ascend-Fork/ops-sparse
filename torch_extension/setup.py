@@ -73,7 +73,11 @@ def _operator_extensions():
     sparse_root = OPS_SPARSE_ROOT / "sparse"
     for op_dir in sorted(sparse_root.iterdir()):
         extension_dir = op_dir / "torch_extension"
-        if extension_dir.is_dir() and (not selected_ops or op_dir.name in selected_ops):
+        # A removed operator may leave an ignored __pycache__ directory.
+        # Match the package entry point used by ops/__init__.py at import time.
+        if not (extension_dir / "__init__.py").is_file():
+            continue
+        if not selected_ops or op_dir.name in selected_ops:
             extensions.append(("sparse", op_dir.name, extension_dir))
     found_ops = {op_name for _, op_name, _ in extensions}
     unknown_ops = selected_ops - found_ops
