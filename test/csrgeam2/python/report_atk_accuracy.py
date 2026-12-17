@@ -12,7 +12,9 @@
 import argparse
 import hashlib
 import json
+import pickle
 import re
+import zipfile
 from importlib.metadata import version
 from pathlib import Path
 
@@ -25,7 +27,10 @@ from common.accuracy import compare
 
 def load_export(directory, backend, profile, index):
     path = directory / backend / f"{profile}_{index:06d}.pt"
-    result = torch.load(path, map_location="cpu", weights_only=True)
+    try:
+        result = torch.load(path, map_location="cpu", weights_only=True)
+    except (EOFError, pickle.UnpicklingError, zipfile.BadZipFile, RuntimeError) as exc:
+        raise ValueError(f"{backend}/{path.name}: cannot read export ({type(exc).__name__})") from exc
     if result["profile"] != profile or result["case_index"] != index or len(result["output"]) != 4:
         raise ValueError(f"{path.name}: unexpected export metadata")
     return result
