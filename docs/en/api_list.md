@@ -229,6 +229,15 @@ For the platform-level operator coverage table, see [README · Operator Support]
 | [aclsparseSnnz](../../sparse/nnz/README_en.md#aclsparsesnnz) | Counts the number of non-zero elements per row/column and in total for the dense matrix (FP32) |
 | [aclsparseGatherRaw](../../sparse/gather/README_en.md) | Gather raw form: collects elements by index and index base (no descriptor) |
 | [aclsparseScatter](../../sparse/scatter/README_en.md#aclsparsescatter) | Scatters the vector into the dense vector by sparse indices |
+| [aclSparseCreateTensorDescr](../../sparse/scatter_reduce_amax_amin/README_en.md) | Creates a generic N-D strided tensor descriptor |
+| [aclSparseCreateConstTensorDescr](../../sparse/scatter_reduce_amax_amin/README_en.md) | Creates a read-only generic N-D strided tensor descriptor |
+| [aclSparseDestroyTensorDescr](../../sparse/scatter_reduce_amax_amin/README_en.md) | Destroys a generic N-D strided tensor descriptor |
+| [aclSparseScatterReduce_amax](../../sparse/scatter_reduce_amax_amin/README_en.md) | Performs maximum scatter reduction along a specified axis (`amax`) |
+| [aclSparseScatterReduce_amin](../../sparse/scatter_reduce_amax_amin/README_en.md) | Performs minimum scatter reduction along a specified axis (`amin`) |
+| [aclSparseScatterReduce_getWorkspaceSize](../../sparse/scatter_reduce_amax_amin/README_en.md) | Queries the workspace size in bytes required for ScatterReduce forward |
+| [aclSparseScatterReduceBackward_getWorkspaceSize](../../sparse/scatter_reduce_amax_amin/README_en.md) | Queries the workspace size in bytes required for ScatterReduce backward |
+| [aclSparseScatterReduceBackward_amax](../../sparse/scatter_reduce_amax_amin/README_en.md) | Computes first-order backward gradients for `amax` scatter reduction |
+| [aclSparseScatterReduceBackward_amin](../../sparse/scatter_reduce_amax_amin/README_en.md) | Computes first-order backward gradients for `amin` scatter reduction |
 | [aclsparseSpvv](../../sparse/spvv/README_en.md#aclsparsespvv) | Sparse vector dot product (SpVV) |
 
 ## Interface details

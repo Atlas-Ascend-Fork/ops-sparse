@@ -58,6 +58,7 @@ git clone -b ${tag_version} https://gitcode.com/cann/ops-sparse.git
 | [Gather](sparse/gather/README.md) | `aclsparseGather` | √ | √ |
 | [Scatter](sparse/scatter/README.md) | `aclsparseScatter` | √ | √ |
 | [ScatterReduce_prod](sparse/scatter_reduce_prod/README.md) | `aclSparseScatterReduce_prod` | × | √ |
+| [ScatterReduce_amax_amin](sparse/scatter_reduce_amax_amin/README.md) | `aclSparseScatterReduce_amax` / `aclSparseScatterReduce_amin` | × | √ |
 | [DenseToSparse](sparse/densetosparse/README.md) | `aclsparseDenseToSparseConvert` | √ | √ |
 | [SparseToDense](sparse/sparse2dense/README.md) | `aclsparseSparseToDense` | √ | √ |
 | [gtsv2](sparse/gtsv2/README.md) | `aclsparseSgtsv2` | √ | √ |

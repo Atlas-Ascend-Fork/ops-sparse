@@ -229,6 +229,15 @@
 | [aclsparseSnnz](../../sparse/nnz/README.md#aclsparsesnnz) | 统计稠密矩阵每行/列及总非零元素个数（FP32） |
 | [aclsparseGatherRaw](../../sparse/gather/README.md) | Gather 原始形式：按索引与基址收集元素（无描述符） |
 | [aclsparseScatter](../../sparse/scatter/README.md#aclsparsescatter) | 按稀疏索引将向量散射写入稠密向量 |
+| [aclSparseCreateTensorDescr](../../sparse/scatter_reduce_amax_amin/README.md) | 创建通用 N 维 Strided Tensor 描述符 |
+| [aclSparseCreateConstTensorDescr](../../sparse/scatter_reduce_amax_amin/README.md) | 创建只读通用 N 维 Strided Tensor 描述符 |
+| [aclSparseDestroyTensorDescr](../../sparse/scatter_reduce_amax_amin/README.md) | 销毁通用 N 维 Strided Tensor 描述符 |
+| [aclSparseScatterReduce_amax](../../sparse/scatter_reduce_amax_amin/README.md) | 按索引沿指定轴执行最大值散布归约（amax） |
+| [aclSparseScatterReduce_amin](../../sparse/scatter_reduce_amax_amin/README.md) | 按索引沿指定轴执行最小值散布归约（amin） |
+| [aclSparseScatterReduce_getWorkspaceSize](../../sparse/scatter_reduce_amax_amin/README.md) | 查询 ScatterReduce 前向所需工作区字节数 |
+| [aclSparseScatterReduceBackward_getWorkspaceSize](../../sparse/scatter_reduce_amax_amin/README.md) | 查询 ScatterReduce 一阶反向所需工作区字节数 |
+| [aclSparseScatterReduceBackward_amax](../../sparse/scatter_reduce_amax_amin/README.md) | ScatterReduce 最大值散布归约一阶反向 |
+| [aclSparseScatterReduceBackward_amin](../../sparse/scatter_reduce_amax_amin/README.md) | ScatterReduce 最小值散布归约一阶反向 |
 | [aclsparseSpvv](../../sparse/spvv/README.md#aclsparsespvv) | 稀疏向量点积（SpVV） |
 
 ## 接口详情

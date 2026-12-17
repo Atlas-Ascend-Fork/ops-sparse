@@ -551,11 +551,93 @@ at::Tensor CallBaseScatterAutograd(c10::DispatchKeySet keys, const at::Tensor& s
     return std::move(stack.back()).toTensor();
 }
 
-at::Tensor TorchReduceAutograd(c10::DispatchKeySet keys, const at::Tensor& self, int64_t dim,
-    const at::Tensor& index, const at::Tensor& src, std::string_view mode, bool includeSelf)
+std::optional<at::Tensor> SumMeanReduceAutograd(const at::Tensor& self, int64_t dim, const at::Tensor& index,
+    const at::Tensor& src, std::string_view mode, bool includeSelf)
 {
     if (CanUseScatterBackward(self, dim, index, src, mode)) {
         return ScatterReduceAutograd::apply(self, index, src, dim, mode == "mean", includeSelf, false);
+    }
+    return std::nullopt;
+}
+
+bool SumMeanReduceInplaceAutograd(at::Tensor& self, int64_t dim, const at::Tensor& index,
+    const at::Tensor& src, std::string_view mode, bool includeSelf)
+{
+    if (!CanUseScatterBackward(self, dim, index, src, mode)) {
+        return false;
+    }
+    torch::autograd::check_inplace(self, true);
+    ScatterReduceAutograd::apply(self, index, src, dim, mode == "mean", includeSelf, true);
+    return true;
+}
+
+bool IsAmaxOrAminMode(std::string_view mode)
+{
+    return mode == "amax" || mode == "amin";
+}
+
+bool TryDispatchAmaxAminTwo(const at::Tensor& self, int64_t dim, const at::Tensor& index,
+    const at::Tensor& src, std::string_view mode, bool includeSelf, at::Tensor& result)
+{
+    auto& dispatcher = c10::Dispatcher::singleton();
+    const auto op = dispatcher.findSchema({"ops_sparse::scatter_reduce_amax_amin_two", ""});
+    if (!op.has_value()) {
+        return false;
+    }
+    c10::Stack stack{self, dim, index, src, std::string(mode), includeSelf};
+    dispatcher.callBoxed(*op, &stack);
+    result = std::move(stack.back()).toTensor();
+    return true;
+}
+
+bool TryDispatchAmaxAminInplace(at::Tensor& self, int64_t dim, const at::Tensor& index,
+    const at::Tensor& src, std::string_view mode, bool includeSelf)
+{
+    auto& dispatcher = c10::Dispatcher::singleton();
+    const auto op = dispatcher.findSchema({"ops_sparse::scatter_reduce_amax_amin_inplace_two", ""});
+    if (!op.has_value()) {
+        return false;
+    }
+    c10::Stack stack{self, dim, index, src, std::string(mode), includeSelf};
+    dispatcher.callBoxed(*op, &stack);
+    return true;
+}
+
+bool TryDispatchAmaxAminOut(const at::Tensor& self, int64_t dim, const at::Tensor& index,
+    const at::Tensor& src, std::string_view mode, bool includeSelf, at::Tensor& out)
+{
+    auto& dispatcher = c10::Dispatcher::singleton();
+    const auto op = dispatcher.findSchema({"ops_sparse::scatter_reduce_amax_amin_two_out", ""});
+    if (!op.has_value()) {
+        return false;
+    }
+    c10::Stack stack{self, dim, index, src, std::string(mode), includeSelf, out};
+    dispatcher.callBoxed(*op, &stack);
+    return true;
+}
+
+at::Tensor& CallBaseScatterOutAutograd(c10::DispatchKeySet keys, const at::Tensor& self, int64_t dim,
+    const at::Tensor& index, const at::Tensor& src, std::string_view mode, bool includeSelf, at::Tensor& out)
+{
+    auto& dispatcher = c10::Dispatcher::singleton();
+    static const auto outKernel = dispatcher.findSchemaOrThrow("aten::scatter_reduce", "two_out")
+        .getComputedKernelForDispatchKey(c10::DispatchKey::AutogradCPU);
+    c10::Stack stack{self, dim, index, src, std::string(mode), includeSelf, out};
+    outKernel.callBoxed(outKernel.opHandle(), keys, &stack);
+    return out;
+}
+
+at::Tensor TorchReduceAutograd(c10::DispatchKeySet keys, const at::Tensor& self, int64_t dim,
+    const at::Tensor& index, const at::Tensor& src, std::string_view mode, bool includeSelf)
+{
+    if (IsAmaxOrAminMode(mode)) {
+        at::Tensor out;
+        if (TryDispatchAmaxAminTwo(self, dim, index, src, mode, includeSelf, out)) {
+            return out;
+        }
+    }
+    if (auto res = SumMeanReduceAutograd(self, dim, index, src, mode, includeSelf); res.has_value()) {
+        return *res;
     }
     return CallBaseScatterAutograd(keys, self, dim, index, src, mode, includeSelf, false);
 }
@@ -563,13 +645,27 @@ at::Tensor TorchReduceAutograd(c10::DispatchKeySet keys, const at::Tensor& self,
 at::Tensor& TorchReduceInplaceAutograd(c10::DispatchKeySet keys, at::Tensor& self, int64_t dim,
     const at::Tensor& index, const at::Tensor& src, std::string_view mode, bool includeSelf)
 {
-    if (CanUseScatterBackward(self, dim, index, src, mode)) {
-        torch::autograd::check_inplace(self, true);
-        ScatterReduceAutograd::apply(self, index, src, dim, mode == "mean", includeSelf, true);
-    } else {
+    if (IsAmaxOrAminMode(mode) && TryDispatchAmaxAminInplace(self, dim, index, src, mode, includeSelf)) {
+        return self;
+    }
+    if (!SumMeanReduceInplaceAutograd(self, dim, index, src, mode, includeSelf)) {
         CallBaseScatterAutograd(keys, self, dim, index, src, mode, includeSelf, true);
     }
     return self;
+}
+
+at::Tensor& TorchReduceOutAutograd(c10::DispatchKeySet keys, const at::Tensor& self, int64_t dim,
+    const at::Tensor& index, const at::Tensor& src, std::string_view mode, bool includeSelf, at::Tensor& out)
+{
+    if (IsAmaxOrAminMode(mode) && TryDispatchAmaxAminOut(self, dim, index, src, mode, includeSelf, out)) {
+        return out;
+    }
+    return CallBaseScatterOutAutograd(keys, self, dim, index, src, mode, includeSelf, out);
+}
+
+bool ScatterReduceRouterInstalledFlag()
+{
+    return true;
 }
 
 #ifdef OPS_SPARSE_SCATTER_REDUCE_ATEN_REGISTRATION
@@ -628,6 +724,9 @@ at::Tensor& TorchReduceOut(const at::Tensor& self, int64_t dim, const at::Tensor
     if (reduce == "sum" || reduce == "mean") {
         return SparseReduceOut(self, dim, index, src, reduce == "mean", includeSelf, out);
     }
+    if (IsAmaxOrAminMode(reduce) && TryDispatchAmaxAminOut(self, dim, index, src, reduce, includeSelf, out)) {
+        return out;
+    }
     auto cpuOut = at::empty({0}, out.options().device(at::kCPU));
     at::scatter_reduce_out(cpuOut, self.cpu(), dim, index.cpu(), src.cpu(), reduce, includeSelf);
     at::native::resize_output(out, cpuOut.sizes());
@@ -638,6 +737,12 @@ at::Tensor& TorchReduceOut(const at::Tensor& self, int64_t dim, const at::Tensor
 at::Tensor TorchReduce(const at::Tensor& self, int64_t dim, const at::Tensor& index,
                        const at::Tensor& src, std::string_view reduce, bool includeSelf)
 {
+    if (IsAmaxOrAminMode(reduce)) {
+        at::Tensor res;
+        if (TryDispatchAmaxAminTwo(self, dim, index, src, reduce, includeSelf, res)) {
+            return res;
+        }
+    }
     auto out = at::empty_like(self, self.options(), at::MemoryFormat::Contiguous);
     TorchReduceOut(self, dim, index, src, reduce, includeSelf, out);
     return out;
@@ -646,6 +751,9 @@ at::Tensor TorchReduce(const at::Tensor& self, int64_t dim, const at::Tensor& in
 at::Tensor& TorchReduceInplace(at::Tensor& self, int64_t dim, const at::Tensor& index,
                                const at::Tensor& src, std::string_view reduce, bool includeSelf)
 {
+    if (IsAmaxOrAminMode(reduce) && TryDispatchAmaxAminInplace(self, dim, index, src, reduce, includeSelf)) {
+        return self;
+    }
     return TorchReduceOut(self, dim, index, src, reduce, includeSelf, self);
 }
 #endif
@@ -658,6 +766,16 @@ TORCH_LIBRARY_FRAGMENT(ops_sparse, m)
           "bool mean, bool include_self, Tensor(a!) out) -> Tensor(a!)");
     m.def("scatter_grad_gather_out(Tensor self, int dim, Tensor index, Tensor(a!) out) -> Tensor(a!)");
     m.def("scatter_grad_zero_out(Tensor self, int dim, Tensor index, Tensor(a!) out) -> Tensor(a!)");
+    m.def("scatter_reduce_sum_mean_two(Tensor self, int dim, Tensor index, Tensor src, "
+          "str reduce, bool include_self) -> Tensor?");
+    m.def("scatter_reduce_sum_mean_inplace_two(Tensor(a!) self, int dim, Tensor index, Tensor src, "
+          "str reduce, bool include_self) -> bool");
+}
+
+TORCH_LIBRARY_IMPL(ops_sparse, CompositeImplicitAutograd, m)
+{
+    m.impl("scatter_reduce_sum_mean_two", TORCH_FN(SumMeanReduceAutograd));
+    m.impl("scatter_reduce_sum_mean_inplace_two", TORCH_FN(SumMeanReduceInplaceAutograd));
 }
 
 TORCH_LIBRARY_IMPL(ops_sparse, PrivateUse1, m)
@@ -669,8 +787,17 @@ TORCH_LIBRARY_IMPL(ops_sparse, PrivateUse1, m)
 
 TORCH_LIBRARY_IMPL(aten, AutogradPrivateUse1, m)
 {
-    m.impl("scatter_reduce.two", TORCH_FN(TorchReduceAutograd));
-    m.impl("scatter_reduce_.two", TORCH_FN(TorchReduceInplaceAutograd));
+    auto& dispatcher = c10::Dispatcher::singleton();
+    if (!dispatcher.findSchema({"ops_sparse::scatter_reduce_autograd_router_installed", ""}).has_value()) {
+        static torch::Library markerDef(torch::Library::FRAGMENT, "ops_sparse", std::nullopt, __FILE__, __LINE__);
+        markerDef.def("scatter_reduce_autograd_router_installed() -> bool");
+        static torch::Library markerImpl(torch::Library::IMPL, "ops_sparse",
+                                         c10::DispatchKey::CompositeImplicitAutograd, __FILE__, __LINE__);
+        markerImpl.impl("scatter_reduce_autograd_router_installed", TORCH_FN(ScatterReduceRouterInstalledFlag));
+        m.impl("scatter_reduce.two", TORCH_FN(TorchReduceAutograd));
+        m.impl("scatter_reduce_.two", TORCH_FN(TorchReduceInplaceAutograd));
+        m.impl("scatter_reduce.two_out", TORCH_FN(TorchReduceOutAutograd));
+    }
 }
 
 #ifdef OPS_SPARSE_SCATTER_REDUCE_ATEN_REGISTRATION

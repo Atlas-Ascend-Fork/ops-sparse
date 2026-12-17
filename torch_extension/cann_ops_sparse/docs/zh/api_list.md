@@ -19,6 +19,7 @@
 | `Tensor.to_sparse` / `Tensor.to_sparse_csr` / `Tensor.to_sparse_csc` / `Tensor.to_sparse_bsr` | `aten::_to_sparse` / `aten::_to_sparse.sparse_dim` / `aten::_to_sparse_csr` / `aten::_to_sparse_csc` / `aten::_to_sparse_bsr` | `PrivateUse1` | densetosparse | - |
 | `torch.mv` | `aten::mv` | `SparseCsrPrivateUse1` | spmv | [spmv.md](spmv.md) |
 | `torch.add` / `Tensor.add_` | `aten::add.Tensor` / `aten::add.out` / `aten::add_.Tensor` | `SparseCsrPrivateUse1` | spgeam | [spgeam.md](spgeam.md) |
+| `torch.scatter_reduce` / `Tensor.scatter_reduce_` | `aten::scatter_reduce.two` / `aten::scatter_reduce.two_out` / `aten::scatter_reduce_.two` | `PrivateUse1` / `AutogradPrivateUse1` | scatter_reduce | [scatter_reduce.md](scatter_reduce.md) |
 
 当前仓库同时提供 SpMM 与 SpGEMM 执行能力，由公共路由按输入布局选择。
 SpGEMM 的 out overload 尚未实现，调用会明确报错。
