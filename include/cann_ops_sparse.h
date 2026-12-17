@@ -2020,30 +2020,6 @@ aclsparseStatus_t aclsparseCcsrgeam2(
 aclsparseStatus_t aclsparseSpvv(aclsparseHandle_t handle, aclsparseOperation_t op, aclsparseConstSpVecDescr_t x,
                                 aclsparseConstDnVecDescr_t y, void* result, aclDataType computeType);
 
-                                /**
- * @brief 稀疏向量缩放累加到稠密向量（对标 cuSPARSE cusparseAxpyi）。
- *
- * 计算 y[xInd[i] - idxBase] += alpha * xVal[i]，i ∈ [0, nnz)，原地更新 y。
- *
- * @param handle    IN,     aclsparse 句柄，须已通过 aclsparseSetStream 绑定 stream。
- * @param nnz       IN,     稀疏非零元个数，须 >= 0；为 0 时合法空调用，不发射 kernel。
- * @param alpha     IN, HOST, 标量缩放系数指针，不可为 nullptr；为 0 时短路返回，y 逐位不变。
- * @param xVal      IN, DEVICE, 非零值数组，长度 nnz，dtype 同 valueType。
- * @param xInd      IN, DEVICE, 下标数组，长度 nnz，**仅支持 int32**。
- * @param y         IN/OUT, DEVICE, 稠密向量，长度 yLen，原地更新。
- * @param yLen      IN,     稠密向量长度，须 >= 0；用于 kernel 侧越界防护。
- * @param idxBase   IN,     下标基值，仅支持 ACL_SPARSE_INDEX_BASE_ZERO / _ONE。
- * @param valueType IN,     ACL_FLOAT / ACL_FLOAT16 / ACL_BF16；bf16 走标量转换 + SlowPath。
- *
- * @return ACL_SPARSE_STATUS_SUCCESS / HANDLE_IS_NULLPTR / INVALID_VALUE / NOT_SUPPORTED
- *
- * @note 索引有序性、互不重复、值域不在 host 侧校验；重复下标属未定义行为。
- */
-aclsparseStatus_t aclsparseAxpyi(aclsparseHandle_t handle, int64_t nnz,
-    const void* alpha, const void* xVal, const void* xInd, void* y, int64_t yLen,
-    aclsparseIndexBase_t idxBase, aclDataType valueType);
-
-
 // ============================================================================
 // Legacy API: aclsparseSgtsvInterleavedBatch
 // ============================================================================
