@@ -25,7 +25,14 @@ Developer contribution scenarios mainly include:
 
 The operator development contribution process is as follows:
 
-![Operator development contribution process](./docs/zh/figures/算子开发贡献流程.png "Operator development contribution flowchart")
+```mermaid
+flowchart LR
+    A["1. Create Requirement Issue"] --> B["2. SIG Requirement Review"]
+    B --> C["3. Submit Code & Doc PR"]
+    C --> D["4. CI Build & Static Check"]
+    D --> E["5. Committer Review"]
+    E --> F["6. Merge"]
+```
 
 If you have a brand-new sparse operator that you want to design and implement based on the NPU, feel free to raise your ideas and design proposals in an Issue. The complete contribution process is as follows:
 
