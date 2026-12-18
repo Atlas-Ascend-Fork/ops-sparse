@@ -197,14 +197,21 @@ def test_deterministic_and_autograd_contracts():
         torch.use_deterministic_algorithms(prev)
 
     s_leaf = torch.ones((8, 4), device="npu:0", requires_grad=True)
-    v_leaf = torch.ones((16, 4), device="npu:0", requires_grad=True)
+    v_leaf = torch.full((16, 4), 2.0, device="npu:0", requires_grad=True)
     idx = torch.randint(0, 8, (16, 4), device="npu:0", dtype=torch.int64)
+    original_leaf = s_leaf.detach().clone()
+    leaf_version = getattr(s_leaf, "_version")
     rejected_leaf = False
     try:
         s_leaf.scatter_reduce_(0, idx, v_leaf, reduce="prod", include_self=True)
-    except RuntimeError:
+    except RuntimeError as error:
+        if "a leaf Variable" not in str(error):
+            raise
         rejected_leaf = True
     check(rejected_leaf, "inplace on leaf requiring grad raises RuntimeError")
+
+    check(getattr(s_leaf, "_version") == leaf_version, "rejected leaf write preserves version")
+    torch.testing.assert_close(s_leaf.detach().cpu(), original_leaf.cpu())
 
     non_leaf = s_leaf * 2.0
     v_before = getattr(non_leaf, "_version")
@@ -220,6 +227,57 @@ def test_deterministic_and_autograd_contracts():
     except RuntimeError:
         rejected_out = True
     check(rejected_out, "out argument with requires_grad input under grad mode raises RuntimeError")
+
+
+def test_inplace_src_only_grad():
+    """A non-differentiable destination can receive a differentiable source."""
+    index = torch.tensor([0, 1], device="npu:0")
+    for include_self, expected in ((True, [2.0, 3.0]), (False, [1.0, 1.0])):
+        dst = torch.tensor([2.0, 3.0], device="npu:0")
+        src = torch.tensor([3.0, 5.0], device="npu:0", requires_grad=True)
+        version = getattr(dst, "_version")
+        result = dst.scatter_reduce_(0, index, src, "prod", include_self=include_self)
+        check(result is dst, "src-only inplace preserves the destination")
+        check(getattr(dst, "_version") == version + 1, "src-only inplace increments version once")
+        result.sum().backward()
+        torch.testing.assert_close(src.grad.cpu(), torch.tensor(expected))
+
+
+def test_inplace_version_tracking():
+    """Reject illegal views before writes and invalidate saved tensors on success."""
+    index = torch.tensor([0, 1], device="npu:0")
+    src = torch.tensor([3.0, 5.0], device="npu:0")
+    original = torch.tensor([2.0, 3.0, 5.0])
+    for mode in ("leaf_view", "no_grad", "plain"):
+        base = original.npu().requires_grad_(mode != "plain")
+        weight = torch.ones_like(base, requires_grad=True)
+        loss = (base * weight).sum()
+        version = getattr(base, "_version")
+        try:
+            with torch.set_grad_enabled(mode != "no_grad"):
+                base[:2].scatter_reduce_(0, index, src, "prod")
+        except RuntimeError as error:
+            if mode != "leaf_view" or "view of a leaf" not in str(error):
+                raise
+        else:
+            check(mode != "leaf_view", "reject inplace on a view of a leaf requiring grad")
+
+        if mode == "leaf_view":
+            check(getattr(base, "_version") == version, "rejected write leaves version unchanged")
+            torch.testing.assert_close(base.detach().cpu(), original)
+            loss.backward()
+            torch.testing.assert_close(weight.grad.cpu(), original)
+            continue
+
+        check(getattr(base, "_version") == version + 1, f"{mode} write increments version once")
+        torch.testing.assert_close(base.detach().cpu(), torch.tensor([6.0, 15.0, 5.0]))
+        try:
+            loss.backward()
+        except RuntimeError as error:
+            if "modified by an inplace operation" not in str(error):
+                raise
+        else:
+            raise AssertionError(f"{mode} write did not invalidate the saved tensor")
 
 
 def _verify_exception_recovery():
@@ -290,6 +348,8 @@ def main():
     test_zero_factor_and_partial_grad()
     nf_report = test_nonfinite_backward_classification()
     test_deterministic_and_autograd_contracts()
+    test_inplace_src_only_grad()
+    test_inplace_version_tracking()
     test_streams_and_exceptions()
     if len(sys.argv) > 1:
         with open(sys.argv[1], "w", encoding="utf-8") as f:

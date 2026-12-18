@@ -21,6 +21,7 @@
 #include <ATen/MemoryOverlap.h>
 #include <ATen/native/Resize.h>
 #include <torch/autograd.h>
+#include <torch/csrc/autograd/VariableTypeUtils.h>
 #include <torch/extension.h>
 #include <torch/library.h>
 
@@ -394,8 +395,6 @@ struct ScatterReduceProdInplaceFn
         int64_t dim,
         bool includeSelf)
     {
-        TORCH_CHECK(!(self.is_leaf() && self.requires_grad()),
-                    "a leaf Variable that requires grad is being used in an in-place operation.");
         ctx->saved_data["dim"] = dim;
         ctx->saved_data["include_self"] = includeSelf;
         if (includeSelf) {
@@ -468,12 +467,18 @@ at::Tensor &ScatterReduceInplaceTwoAutograd(
         return op.redispatch(ks.remove(c10::DispatchKey::AutogradPrivateUse1).add(c10::DispatchKey::AutogradOther),
                              self, dim, index, src, reduce, include_self);
     }
-    if (ShouldUseAutogradProd(self, dim, index, src, reduce, "scatter_reduce_()")) {
+    const bool requiresGrad = ShouldUseAutogradProd(self, dim, index, src, reduce, "scatter_reduce_()");
+    if (requiresGrad) {
+        // check_inplace needs the operation's grad requirement, including a differentiable src.
+        torch::autograd::check_inplace(self, requiresGrad);
         (void)ScatterReduceProdInplaceFn::apply(self, src, index, dim, include_self);
         return self;
     }
     at::AutoDispatchBelowADInplaceOrView guard;
-    return ScatterReduceInplaceTwoPrivateUse1(self, dim, index, src, reduce, include_self);
+    ScatterReduceInplaceTwoPrivateUse1(self, dim, index, src, reduce, include_self);
+    // This path bypasses ADInplaceOrView and has no mark_dirty to update saved tensors.
+    torch::autograd::increment_version(self);
+    return self;
 }
 
 // ============================================================================
