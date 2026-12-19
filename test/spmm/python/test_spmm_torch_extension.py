@@ -493,6 +493,41 @@ def test_noncontiguous_dense_operands(dtype):
     assert_close(actual, cpu_golden(dtype, (2, 2), 1.0, 1.0), dtype)
 
 
+@pytest.mark.parametrize("op", (torch.mm, torch.sparse.mm))
+def test_spmm_autograd_reads_negative_dense_view(op):
+    crow = torch.tensor([0, 1], dtype=torch.int32, device=DEVICE)
+    col = torch.tensor([0], dtype=torch.int32, device=DEVICE)
+    values = torch.tensor([2.0], device=DEVICE)
+    sparse = torch.sparse_csr_tensor(crow, col, values, size=(1, 1), device=DEVICE)
+    dense = torch.tensor([[3j]], device=DEVICE).conj().imag.detach().requires_grad_()
+    assert dense.is_neg() and dense.is_contiguous()
+
+    result = op(sparse, dense)
+    grad, = torch.autograd.grad(result.square().sum(), dense)
+    torch.testing.assert_close(result.cpu(), torch.tensor([[-6.0]]))
+    torch.testing.assert_close(grad.cpu(), torch.tensor([[-24.0]]))
+
+
+@pytest.mark.parametrize("conjugate", (False, True))
+def test_spmm_negative_complex_view_with_sparse_right(conjugate):
+    from torch import _neg_view
+
+    matrix = torch.tensor([[2 + 2j, 0, 1 + 1j], [0, -3 - 3j, 0]], dtype=torch.complex64)
+    sparse = matrix.to_sparse_csr().to(DEVICE)
+    source = torch.arange(1, 9, dtype=torch.float32).reshape(4, 2) + 2j
+    dense = _neg_view(source.to(DEVICE))
+    if conjugate:
+        dense = dense.conj()
+    dense = dense.detach().requires_grad_()
+    assert dense.is_neg() and dense.is_conj() == conjugate
+    expected = -source.conj() if conjugate else -source
+    result = torch.mm(dense, sparse)
+    torch.testing.assert_close(result.cpu(), expected @ matrix)
+    grad_out = torch.arange(1, 13, dtype=torch.float32).reshape(4, 3) + 1j
+    grad, = torch.autograd.grad(result, dense, grad_out.to(DEVICE))
+    torch.testing.assert_close(grad.cpu(), grad_out @ matrix.mH)
+
+
 def test_addmm_out_resolves_contiguous_mat2_lazy_conjugate():
     """addmm.out must read the logical values of a contiguous B.conj() view."""
     crow = torch.tensor([0, 1, 2], dtype=torch.int32, device=DEVICE)

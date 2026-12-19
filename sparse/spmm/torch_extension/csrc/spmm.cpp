@@ -151,11 +151,12 @@ DenseLayout ResolveDenseLayout(const at::Tensor &input)
 {
     TORCH_CHECK(input.dim() == 2, "aclsparseSpMM NPU adapter: dense operand must be 2-D, got dim=",
         input.dim());
-    // 先解析懒共轭位，再判断布局：紧凑 B.conj() 的 stride 与原 tensor 相同，会命中
-    // 下面的快路径；若直接保留 input，DnMatGuard 用 storage.data_ptr() 读到的是未
-    // 共轭的底层数据。aten::addmm.out 的 Conjugate 分发键是 fallthrough，不能依赖
-    // 通用 fallback 提前物化。不带 conj 位时 resolve_conj() 是 no-op、仍为零拷贝。
-    const at::Tensor tensor = input.resolve_conj();
+    // 连续视图也可能带有共轭位或负号位，contiguous() 不一定会物化逻辑值。
+    // 在布局判断前解析两种标记，确保 DnMatGuard 读取正确的数据。
+    // 右侧稀疏时稠密乘数已转置。通过逻辑实部和虚部重组带负号的复数视图。
+    const at::Tensor tensor = input.is_complex() && input.is_neg()
+        ? at::complex(at::real(input).resolve_neg(), at::imag(input).resolve_neg())
+        : input.resolve_conj().resolve_neg();
     const int64_t cols = tensor.size(1);
     const int64_t rowStride = tensor.stride(0);
     const int64_t colStride = tensor.stride(1);
