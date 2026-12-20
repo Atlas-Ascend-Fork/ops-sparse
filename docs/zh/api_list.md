@@ -62,7 +62,7 @@
 | [aclsparseSpMatGetIndexBase](#aclsparsespmatgetindexbase) | 获取稀疏矩阵描述符的索引基值 |
 | [aclsparseSpMatGetValues](#aclsparsespmatgetvalues) | 获取稀疏矩阵描述符的 values 指针 |
 | [aclsparseSpMatSetValues](#aclsparsespmatsetvalues) | 设置稀疏矩阵描述符的 values 指针 |
-| [aclsparseSpMatGetSize](#aclsparsespmatgetsize) | 获取稀疏矩阵的行数、列数和非零元素个数 |
+| [aclsparseSpMatGetSize](#aclsparsespmatgetsize) | 获取稀疏矩阵的逻辑行列数及非零计数 |
 | [aclsparseSpMatGetStridedBatch](#aclsparsespmatgetstridedbatch) | 获取稀疏矩阵描述符的batch数 |
 | [aclsparseCreateDnMat](#aclsparsecreatednmat) | 创建稠密矩阵 |
 | [aclsparseDestroyDnMat](#aclsparsedestroydnmat) | 销毁稠密矩阵描述符 |
@@ -1577,14 +1577,14 @@ aclsparseStatus_t aclsparseSpMatGetSize(
 );
 ```
 
-**功能**：获取稀疏矩阵的行数、列数和非零元素个数。接受 const 描述符，非 const 描述符同样支持。输出参数允许为 `nullptr`，此时仅返回请求的字段。
+**功能**：获取稀疏矩阵的逻辑行列数及非零计数。BSR 的行列数为展开后的标量维度。接受 const 描述符，非 const 描述符同样支持。输出参数允许为 `nullptr`，此时仅返回请求的字段。
 
 **参数说明**：
 
 - `spMatDescr`（IN）：HOST，稀疏矩阵描述符。
 - `rows`（OUT）：HOST，稀疏矩阵的行数。
 - `cols`（OUT）：HOST，稀疏矩阵的列数。
-- `nnz`（OUT）：HOST，稀疏矩阵的非零元素个数。
+- `nnz`（OUT）：HOST，非零计数。对于 BSR，该值表示非零块数。
 
 **返回值**：
 

@@ -62,7 +62,7 @@ For the platform-level operator coverage table, see [README · Operator Support]
 | [aclsparseSpMatGetIndexBase](#aclsparsespmatgetindexbase) | Gets the index base of the sparse matrix descriptor |
 | [aclsparseSpMatGetValues](#aclsparsespmatgetvalues) | Gets the values pointer of the sparse matrix descriptor |
 | [aclsparseSpMatSetValues](#aclsparsespmatsetvalues) | Sets the values pointer of the sparse matrix descriptor |
-| [aclsparseSpMatGetSize](#aclsparsespmatgetsize) | Gets the number of rows, the number of columns, and the number of non-zero elements of the sparse matrix |
+| [aclsparseSpMatGetSize](#aclsparsespmatgetsize) | Gets the logical dimensions and nonzero count of the sparse matrix |
 | [aclsparseSpMatGetStridedBatch](#aclsparsespmatgetstridedbatch) | Gets the batch count of the sparse matrix descriptor |
 | [aclsparseCreateDnMat](#aclsparsecreatednmat) | Creates a dense matrix |
 | [aclsparseDestroyDnMat](#aclsparsedestroydnmat) | Destroys the dense matrix descriptor |
@@ -1576,14 +1576,14 @@ aclsparseStatus_t aclsparseSpMatGetSize(
 );
 ```
 
-**Function**: Obtains the number of rows, the number of columns, and the number of non-zero elements of a sparse matrix. The API accepts a const descriptor, and a non-const descriptor is also supported. Output parameters can be `nullptr`, in which case only the requested fields are returned.
+**Function**: Obtains the logical dimensions and nonzero count of a sparse matrix. For BSR, the dimensions are measured in scalar elements. The API accepts a const descriptor, and a non-const descriptor is also supported. Output parameters can be `nullptr`, in which case only the requested fields are returned.
 
 **Parameter Description**:
 
 - `spMatDescr` (IN): HOST, the sparse matrix descriptor.
 - `rows` (OUT): HOST, the number of rows in the sparse matrix.
 - `cols` (OUT): HOST, the number of columns in the sparse matrix.
-- `nnz` (OUT): HOST, the number of non-zero elements in the sparse matrix.
+- `nnz` (OUT): HOST, the nonzero count. For BSR, this counts nonzero blocks.
 
 **Return Values**:
 
