@@ -2541,8 +2541,8 @@ typedef enum aclsparseCsr2CscAlg_t {
  * @brief Query workspace size for aclsparseCsr2cscEx2.
  *
  * @param handle       IN, HOST, aclsparse handle.
- * @param m            IN, HOST, number of rows (CSR) / columns (CSC).
- * @param n            IN, HOST, number of columns (CSR) / rows (CSC).
+ * @param m            IN, HOST, number of rows in the logical matrix.
+ * @param n            IN, HOST, number of columns in the logical matrix.
  * @param nnz          IN, HOST, number of nonzero elements.
  * @param csrVal       IN, DEVICE, CSR nonzero values (length nnz).
  * @param csrRowPtr    IN, DEVICE, CSR row pointers (length m+1).
@@ -2572,8 +2572,8 @@ aclsparseStatus_t aclsparseCsr2cscEx2_bufferSize(aclsparseHandle_t handle, int m
  * When copyValues is NUMERIC, all three output arrays are populated.
  *
  * @param handle       IN, HOST, aclsparse handle.
- * @param m            IN, HOST, number of rows (CSR) / columns (CSC).
- * @param n            IN, HOST, number of columns (CSR) / rows (CSC).
+ * @param m            IN, HOST, number of rows in the logical matrix.
+ * @param n            IN, HOST, number of columns in the logical matrix.
  * @param nnz          IN, HOST, number of nonzero elements.
  * @param csrVal       IN, DEVICE, CSR nonzero values (length nnz).
  * @param csrRowPtr    IN, DEVICE, CSR row pointers (length m+1).
