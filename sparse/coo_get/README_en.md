@@ -136,8 +136,8 @@ aclsparseStatus_t aclsparseCooGet(aclsparseSpMatDescr_t spMatDescr, int64_t *row
 
 #### Constraints
 
-- spMatDescr (input descriptor) cannot be nullptr; otherwise `ACL_SPARSE_STATUS_INVALID_VALUE` is returned
-- A descriptor that is not in COO format returns `ACL_SPARSE_STATUS_MATRIX_TYPE_NOT_SUPPORTED`
+- spMatDescr (input descriptor) cannot be nullptr and must be a sparse matrix descriptor created by this library; nullptr or a wrong-type handle (e.g., a dense matrix descriptor) returns `ACL_SPARSE_STATUS_INVALID_VALUE`
+- A sparse matrix descriptor that is not in COO format returns `ACL_SPARSE_STATUS_MATRIX_TYPE_NOT_SUPPORTED`
 - Any OUT pointer can be nullptr, in which case only the requested fields are returned (the corresponding fields are not written back), consistent with the wording of `aclsparseSpMatGetSize` / `aclsparseSpVecGet`
 - aclsparseCooGet is a pure host operation that launches no NPU kernel and involves no stream synchronization
 
@@ -176,7 +176,7 @@ aclsparseStatus_t aclsparseConstCooGet(aclsparseConstSpMatDescr_t spMatDescr, in
 
 #### Constraints
 
-- Constraints are the same as those of aclsparseCooGet (spMatDescr is not nullptr, and a non-COO format returns `ACL_SPARSE_STATUS_MATRIX_TYPE_NOT_SUPPORTED`)
+- Constraints are the same as those of aclsparseCooGet (spMatDescr is not nullptr and is of sparse matrix type, and a non-COO sparse matrix format returns `ACL_SPARSE_STATUS_MATRIX_TYPE_NOT_SUPPORTED`)
 - Any OUT pointer can be nullptr, in which case only the requested fields are returned
 - aclsparseConstCooGet is a pure host operation that launches no NPU kernel and involves no stream synchronization
 

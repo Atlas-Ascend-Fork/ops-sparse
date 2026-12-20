@@ -27,9 +27,8 @@
  *   - baseType <- idxBase, valueType <- valueType, format <- ACL_SPARSE_FORMAT_COO
  */
 
-#include "log/log.h"
 #include "cann_ops_sparse.h"
-#include "aclsparse_descr_internal.h"
+#include "aclsparse_descr_guard.h"
 
 template <typename PtrOut>
 static inline aclsparseStatus_t CooGetImpl(const char *fn, const aclsparseSpMatDescr *d,
@@ -37,13 +36,17 @@ static inline aclsparseStatus_t CooGetImpl(const char *fn, const aclsparseSpMatD
     PtrOut cooRowInd, PtrOut cooColInd, PtrOut cooValues,
     aclsparseIndexType_t *cooIdxType, aclsparseIndexBase_t *idxBase, aclDataType *valueType)
 {
-    if (d == nullptr) {
-        OP_LOGE(fn, "spMatDescr is nullptr");
-        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    // Unified handle/format guard shared with the csr_get/csc_get/blockedell_get
+    // family: a wrong-type handle (signature mismatch) must be rejected as
+    // INVALID_VALUE instead of reading SpMat field offsets (format sits far
+    // beyond the smallest descriptor objects) from outside the caller's object.
+    const aclsparseStatus_t handleSt = CheckSpMatHandle(fn, d);
+    if (handleSt != ACL_SPARSE_STATUS_SUCCESS) {
+        return handleSt;
     }
-    if (d->format != ACL_SPARSE_FORMAT_COO) {
-        OP_LOGE(fn, "descriptor format %d is not COO", static_cast<int>(d->format));
-        return ACL_SPARSE_STATUS_MATRIX_TYPE_NOT_SUPPORTED;
+    const aclsparseStatus_t formatSt = CheckSpMatFormat(fn, d, ACL_SPARSE_FORMAT_COO);
+    if (formatSt != ACL_SPARSE_STATUS_SUCCESS) {
+        return formatSt;
     }
     if (rows != nullptr) {
         *rows = static_cast<int64_t>(d->rows);

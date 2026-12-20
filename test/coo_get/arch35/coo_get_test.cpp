@@ -18,7 +18,7 @@
  *
  *   - TEST_P (CooGetTest)        : 10 个 CSV 驱动的成功路径用例（FP16/FP32,
  *                                  idx0/idx1, 方阵/非方阵/不对齐/大 shape）
- *   - TEST_F (CooGetExceptionTest): null descr / 非 COO 格式 / 64I 索引等异常路径
+ *   - TEST_F (CooGetExceptionTest): null descr / 错型句柄 / 非 COO 格式 / 64I 索引等异常路径
  */
 
 #include "test_common.h"
@@ -228,4 +228,23 @@ TEST_F(CooGetExceptionTest, CreateCooInvalidValueType) {
                                          ACL_SPARSE_INDEX_BASE_ZERO, 999),
               ACL_SPARSE_STATUS_INVALID_VALUE);
     EXPECT_EQ(descr, nullptr) << "failed Create should not touch OUT";
+}
+
+// E9: 错型句柄（稠密矩阵描述符存储当作稀疏矩阵描述符传入）
+// -> ACL_SPARSE_STATUS_INVALID_VALUE（签名守卫，与 csr_get/csc_get 访问器家族一致）
+TEST_F(CooGetExceptionTest, CooGetOnWrongTypeDescr) {
+    std::vector<float> dense{1.0f, 2.0f, 3.0f, 4.0f};
+    aclsparseDnMatDescr_t dnMat = nullptr;
+    ASSERT_EQ(aclsparseCreateDnMat(&dnMat, 2, 2, 2, dense.data(), ACL_FLOAT,
+                                 ACL_SPARSE_ORDER_ROW),
+              ACL_SPARSE_STATUS_SUCCESS);
+    int64_t r = 0, c = 0, n = 0;
+    void *rowInd = nullptr, *colInd = nullptr, *vals = nullptr;
+    aclsparseIndexType_t idxType = ACL_SPARSE_INDEX_64I;
+    aclsparseIndexBase_t idxBase = ACL_SPARSE_INDEX_BASE_ONE;
+    aclDataType valueType = ACL_FLOAT;
+    EXPECT_EQ(aclsparseCooGet(reinterpret_cast<aclsparseSpMatDescr_t>(dnMat), &r, &c, &n,
+                              &rowInd, &colInd, &vals, &idxType, &idxBase, &valueType),
+              ACL_SPARSE_STATUS_INVALID_VALUE);
+    EXPECT_EQ(aclsparseDestroyDnMat(dnMat), ACL_SPARSE_STATUS_SUCCESS);
 }

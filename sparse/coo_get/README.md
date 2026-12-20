@@ -136,8 +136,8 @@ aclsparseStatus_t aclsparseCooGet(aclsparseSpMatDescr_t spMatDescr, int64_t *row
 
 #### 约束说明
 
-- spMatDescr（输入描述符）不可为 nullptr，否则返回 `ACL_SPARSE_STATUS_INVALID_VALUE`
-- 对非 COO 格式的描述符返回 `ACL_SPARSE_STATUS_MATRIX_TYPE_NOT_SUPPORTED`
+- spMatDescr（输入描述符）不可为 nullptr，且必须是本库创建的稀疏矩阵描述符；nullptr 或错型句柄（如传入稠密矩阵描述符）返回 `ACL_SPARSE_STATUS_INVALID_VALUE`
+- 对非 COO 格式的稀疏矩阵描述符返回 `ACL_SPARSE_STATUS_MATRIX_TYPE_NOT_SUPPORTED`
 - 任一 OUT 指针可为 nullptr，此时仅返回请求的字段（对应字段不回写），与 `aclsparseSpMatGetSize` / `aclsparseSpVecGet` 措辞一致
 - aclsparseCooGet 为纯 host 操作，不启动 NPU kernel，不涉及 stream 同步
 
@@ -176,7 +176,7 @@ aclsparseStatus_t aclsparseConstCooGet(aclsparseConstSpMatDescr_t spMatDescr, in
 
 #### 约束说明
 
-- 约束同 aclsparseCooGet（spMatDescr 非 nullptr，非 COO 格式返回 `ACL_SPARSE_STATUS_MATRIX_TYPE_NOT_SUPPORTED`）
+- 约束同 aclsparseCooGet（spMatDescr 非 nullptr 且为稀疏矩阵类型，非 COO 的稀疏矩阵格式返回 `ACL_SPARSE_STATUS_MATRIX_TYPE_NOT_SUPPORTED`）
 - 任一 OUT 指针可为 nullptr，此时仅返回请求的字段
 - aclsparseConstCooGet 为纯 host 操作，不启动 NPU kernel，不涉及 stream 同步
 
