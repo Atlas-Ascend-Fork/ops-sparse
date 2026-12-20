@@ -15,6 +15,8 @@
  * \brief SpGEMM arch22 C++ UT：多阶段流程、四种 dtype、结构与数值对拍、异常入参。
  */
 
+#include <cerrno>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -3121,10 +3123,26 @@ class SpGemmArch22Test : public ::testing::Test {
 protected:
     static void SetUpTestSuite() {
         std::printf("[SpGEMM] suite=%s\n", SparseTestFullEnabled() ? "full" : "small functional");
+        s_device_id_ = 0;
+        s_acl_inited_ = false;
+        s_device_set_ = false;
         const char *envDev = std::getenv("SPGEMM_TEST_DEVICE");
-        int devId = envDev ? std::atoi(envDev) : 0;
+        if (envDev != nullptr && envDev[0] != '\0') {
+            errno = 0;
+            char *end = nullptr;
+            const long parsed = std::strtol(envDev, &end, 10);
+            if (errno != 0 || end == envDev || *end != '\0' || parsed < 0 || parsed > INT_MAX) {
+                std::fprintf(stderr,
+                             "[SpGEMM] invalid SPGEMM_TEST_DEVICE=%s; expected a non-negative integer\n",
+                             envDev);
+                ASSERT_TRUE(false);
+            }
+            s_device_id_ = static_cast<int>(parsed);
+        }
         ASSERT_EQ(aclInit(nullptr), ACL_SUCCESS);
-        ASSERT_EQ(aclrtSetDevice(devId), ACL_SUCCESS);
+        s_acl_inited_ = true;
+        ASSERT_EQ(aclrtSetDevice(s_device_id_), ACL_SUCCESS);
+        s_device_set_ = true;
         ASSERT_EQ(aclrtCreateStream(&s_stream_), ACL_SUCCESS);
         ASSERT_EQ(aclsparseCreate(&s_handle_), ACL_SPARSE_STATUS_SUCCESS);
         ASSERT_EQ(aclsparseSetStream(s_handle_, s_stream_), ACL_SPARSE_STATUS_SUCCESS);
@@ -3132,14 +3150,26 @@ protected:
     static void TearDownTestSuite() {
         if (s_handle_) { aclsparseDestroy(s_handle_); s_handle_ = nullptr; }
         if (s_stream_) { aclrtDestroyStream(s_stream_); s_stream_ = nullptr; }
-        aclrtResetDevice(0);
-        aclFinalize();
+        if (s_device_set_) {
+            aclrtResetDevice(s_device_id_);
+            s_device_set_ = false;
+        }
+        if (s_acl_inited_) {
+            aclFinalize();
+            s_acl_inited_ = false;
+        }
     }
     static aclsparseHandle_t s_handle_;
     static aclrtStream s_stream_;
+    static int s_device_id_;
+    static bool s_acl_inited_;
+    static bool s_device_set_;
 };
 aclsparseHandle_t SpGemmArch22Test::s_handle_ = nullptr;
 aclrtStream SpGemmArch22Test::s_stream_ = nullptr;
+int SpGemmArch22Test::s_device_id_ = 0;
+bool SpGemmArch22Test::s_acl_inited_ = false;
+bool SpGemmArch22Test::s_device_set_ = false;
 
 TEST_F(SpGemmArch22Test, NullScalarsDoNotAdvanceStages) {
     for (auto mode : {ACL_SPARSE_POINTER_MODE_HOST, ACL_SPARSE_POINTER_MODE_DEVICE}) {
