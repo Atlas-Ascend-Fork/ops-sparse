@@ -38,6 +38,8 @@
 | P / 内存 | 90+290 | `performance_cases.json` | §3.3 / §3.4 |
 | PTA/ATen UT | pytest | `tests/test_sparsetodense_npu.py` | hook + `to_dense` CSR/CSC/COO + 异常 |
 
+上表保留当时的交付记录。若要运行当前仓库中的 PTA/ATen 测试，请按 [SparseToDense Torch Extension 测试说明](../../test/sparse2dense/python/README.md) 操作。
+
 生成 / 执行 500（以下脚本随自测交付包提供，不在本仓 `scripts/ci/`；请在交付包根目录执行）：
 
 ```bash

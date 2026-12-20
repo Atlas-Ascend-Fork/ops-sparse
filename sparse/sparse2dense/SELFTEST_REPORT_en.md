@@ -38,6 +38,8 @@ Note: The task specification text does not hard-code "exactly 500 cases"; in §3
 | P / Memory | 90+290 | `performance_cases.json` | §3.3 / §3.4 |
 | PTA/ATen UT | pytest | `tests/test_sparsetodense_npu.py` | hook + `to_dense` CSR/CSC/COO + exceptions |
 
+The table records the historical delivery. To run the current repository's PTA/ATen tests, follow the [SparseToDense Torch Extension test instructions](../../test/sparse2dense/python/README_en.md).
+
 Generate / run the 500 cases (the following scripts are provided with the self-test delivery package and are not in the repository `scripts/ci/`; run them from the delivery package root directory):
 
 ```bash
