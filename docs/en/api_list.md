@@ -1947,7 +1947,7 @@ aclsparseStatus_t aclsparseDnMatSetStridedBatch(
     int batchCount, int64_t batchStride);
 ```
 
-**Function**: Sets the strided-batch attributes of a dense matrix. The value range of `batchCount` is 1..65535. When `batchCount` is greater than 1, the ROW layout requires `batchStride >= rows*ld`, and the COL layout requires `batchStride >= cols*ld`. A single batch allows a non-negative stride, and a newly created descriptor uses 0 by default.
+**Function**: Sets the strided-batch attributes of a dense matrix. The value range of `batchCount` is 1..65535. For a nonempty matrix with `batchCount` greater than 1, the ROW layout requires `batchStride >= (rows-1)*ld+cols`, and the COL layout requires `batchStride >= (cols-1)*ld+rows`. A single batch allows a non-negative stride, and a newly created descriptor uses 0 by default. If either dimension is zero, the minimum stride is zero. Individual operators may also require trailing padding.
 
 **Parameter Description**:
 

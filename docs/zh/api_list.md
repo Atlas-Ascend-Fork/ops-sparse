@@ -1949,7 +1949,7 @@ aclsparseStatus_t aclsparseDnMatSetStridedBatch(
     int batchCount, int64_t batchStride);
 ```
 
-**功能**：设置稠密矩阵的 strided-batch 属性。`batchCount` 范围为 1..65535；大于 1 时，ROW 布局要求 `batchStride >= rows*ld`，COL 布局要求 `batchStride >= cols*ld`。单 batch 允许非负 stride，新建描述符默认为 0。
+**功能**：设置稠密矩阵的 strided-batch 属性。`batchCount` 范围为 1..65535；大于 1 且矩阵非空时，ROW 布局要求 `batchStride >= (rows-1)*ld+cols`，COL 布局要求 `batchStride >= (cols-1)*ld+rows`。单 batch 允许非负 stride，新建描述符默认为 0。任一维度为零时，最小步长为零。具体算子可能要求步长包含末尾填充。
 
 **参数说明**：
 
