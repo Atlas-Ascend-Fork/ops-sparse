@@ -20,6 +20,7 @@ bash build.sh --ops=cgtsv_interleaved_batch --soc=ascend950 --run --device=0
 | --- | --- |
 | `CMakeLists.txt` | 注册 GTest 构建 |
 | `arch35/cgtsv_interleaved_batch_test.cpp` | CSV 参数化用例和接口契约测试 |
+| `arch35/cgtsv_interleaved_batch_extreme_test.cpp` | 极端场景测试（CgtsvExtremeTest） |
 | `arch35/cgtsv_interleaved_batch_test.csv` | 确定性数值参数，共 119 条（L0 18 条、L1 90 条、L2 11 条） |
 | `arch35/cgtsv_interleaved_batch_npu_wrapper.h` | Device 输入准备和公共接口调用 |
 | `cgtsv_interleaved_batch_param.h` | CSV 参数加载和系统构造方式 |
@@ -27,7 +28,7 @@ bash build.sh --ops=cgtsv_interleaved_batch --soc=ascend950 --run --device=0
 
 ## 覆盖说明
 
-共 134 项 GTest：119 条 CSV 参数化用例和 15 项接口契约测试。
+共 141 项 GTest：119 条 CSV 参数化用例、15 项接口契约测试和 7 项极端场景测试（CgtsvExtremeTest）。
 
 每条 CSV 用例都会检查查询与求解的返回状态、工作区大小为 128 的倍数、dl/d/du 求解后逐位不变，然后按下面的规则核对解。
 

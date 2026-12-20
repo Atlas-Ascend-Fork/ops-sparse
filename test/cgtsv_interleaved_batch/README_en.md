@@ -20,6 +20,7 @@ Choose the device index of your environment. When the test binary is started dir
 | --- | --- |
 | `CMakeLists.txt` | Registers the GTest build |
 | `arch35/cgtsv_interleaved_batch_test.cpp` | CSV-driven cases and interface contract tests |
+| `arch35/cgtsv_interleaved_batch_extreme_test.cpp` | Extreme-scenario tests (CgtsvExtremeTest) |
 | `arch35/cgtsv_interleaved_batch_test.csv` | Deterministic numerical parameters, 119 cases (18 at L0, 90 at L1, 11 at L2) |
 | `arch35/cgtsv_interleaved_batch_npu_wrapper.h` | Device input preparation and public interface calls |
 | `cgtsv_interleaved_batch_param.h` | CSV parameter loading and system construction kinds |
@@ -27,7 +28,7 @@ Choose the device index of your environment. When the test binary is started dir
 
 ## Coverage
 
-There are 134 GTest instances: 119 CSV-driven cases and 15 interface contract tests.
+There are 141 GTest instances: 119 CSV-driven cases, 15 interface contract tests, and 7 extreme-scenario tests (CgtsvExtremeTest).
 
 Every CSV case checks the status returned by the workspace query and the solve, that the workspace size is a multiple of 128, that dl/d/du are bit-identical after the solve, and then verifies the solution with the rules below.
 

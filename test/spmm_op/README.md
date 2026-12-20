@@ -51,7 +51,7 @@ test/spmm_op/
 
 判定条件（逐元素）：`|npu - golden| <= (atol + rtol * |golden|)` 且 `|npu - golden| <= max(fixedValue, 32 * ULP)`，匹配率 >= 99%。
 
-## 测试用例分类（182 个测试）
+## 测试用例分类（183 个测试）
 
 | 分类 | 数量 | 说明 |
 |------|------|------|
@@ -71,8 +71,9 @@ test/spmm_op/
 | E01-E19 异常 | 19 | null handle/matA/matB/matC/alpha/beta/bufferSize/descr/plan，维度不匹配，不支持类型 |
 | 值更新 | 2 | ALG1 csrValues 原地更新（FP32/FP16） |
 | 确定性 | 3 | bit-identical 5 次重复、ALG1 vs ALG2 一致性、5 种子稳定性 |
+| 黄金参考 | 1 | 列 tile 边界处与标量参考逐元素一致（MatchesScalarReferenceAtColumnTileBoundaries） |
 
-> 其中 L0-L2、WB、P1、P2、I64、IB、KH、US、G、ZS、ST 共 158 个用例由 CSV 驱动（TEST_P）；E01-E19 异常、值更新、确定性共 24 个用例为 TEST_F 硬编码。
+> 其中 L0-L2、WB、P1、P2、I64、IB、KH、US、G、ZS、ST 共 158 个用例由 CSV 驱动（TEST_P）；E01-E19 异常、值更新、确定性共 24 个用例为 TEST_F 硬编码；另有 1 个裸 TEST 黄金参考用例（SpmmOpGoldenTest）。
 
 ## CSV 列定义
 
@@ -155,8 +156,8 @@ bash build.sh --ops=spmm_op --soc=ascend950 --run
 预期输出：
 
 ```
-[==========] 182 tests from 4 test suites ran.
-[  PASSED  ] 182 tests.
+[==========] 183 tests from 5 test suites ran.
+[  PASSED  ] 183 tests.
 [PASS] spmm_op_test
 ```
 

@@ -50,9 +50,9 @@ source /usr/local/Ascend/cann/set_env.sh
 bash build.sh --ops=spmat_get_attribute --soc=ascend950 --run
 ```
 
-The expected output is that all 22 tests pass (12 CSV parameterized + 4 semantics + 6 exception cases):
+The expected output is that all 23 tests pass (12 CSV parameterized + 1 signature-validation + 4 semantics + 6 exception cases):
 
 ```txt
-[==========] 22 tests from 3 test suites ran.
-[  PASSED  ] 22 tests.
+[==========] 23 tests from 4 test suites ran.
+[  PASSED  ] 23 tests.
 ```

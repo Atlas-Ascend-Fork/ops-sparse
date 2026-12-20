@@ -51,7 +51,7 @@ test/spmm_op/
 
 The judgment condition (per element) is `|npu - golden| <= (atol + rtol * |golden|)` and `|npu - golden| <= max(fixedValue, 32 * ULP)`, with a match rate >= 99%.
 
-## Test case classification (182 tests)
+## Test case classification (183 tests)
 
 | Category | Count | Description |
 |------|------|------|
@@ -71,8 +71,9 @@ The judgment condition (per element) is `|npu - golden| <= (atol + rtol * |golde
 | E01-E19 exceptions | 19 | null handle/matA/matB/matC/alpha/beta/bufferSize/descr/plan, dimension mismatch, unsupported types |
 | Value update | 2 | ALG1 in-place csrValues update (FP32/FP16) |
 | Determinism | 3 | bit-identical 5 repetitions, ALG1 vs ALG2 consistency, 5-seed stability |
+| Golden reference | 1 | element-wise agreement with the scalar reference at column-tile boundaries (MatchesScalarReferenceAtColumnTileBoundaries) |
 
-> Among them, 158 test cases of L0-L2, WB, P1, P2, I64, IB, KH, US, G, ZS, and ST are CSV driven (TEST_P); the 24 test cases of E01-E19 exceptions, value update, and determinism are hardcoded with TEST_F.
+> Among them, 158 test cases of L0-L2, WB, P1, P2, I64, IB, KH, US, G, ZS, and ST are CSV driven (TEST_P); the 24 test cases of E01-E19 exceptions, value update, and determinism are hardcoded with TEST_F; one additional bare-TEST golden-reference case (SpmmOpGoldenTest) is included.
 
 ## CSV column definitions
 
@@ -155,8 +156,8 @@ bash build.sh --ops=spmm_op --soc=ascend950 --run
 Expected output:
 
 ```
-[==========] 182 tests from 4 test suites ran.
-[  PASSED  ] 182 tests.
+[==========] 183 tests from 5 test suites ran.
+[  PASSED  ] 183 tests.
 [PASS] spmm_op_test
 ```
 
