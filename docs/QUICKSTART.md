@@ -36,7 +36,7 @@
 bash build.sh --pkg --soc=ascend910b --ops=spmv
 ```
 
-> **说明**：run 包名中的芯片字段使用短名（见 `cmake/package.cmake`）：`ascend910b` 对应 `910b`、`ascend950` 对应 `950`、`ascend910_93` 对应 `A3`、`ascend310p` 对应 `310p`，完整包名为 `cann-<芯片短名>-ops-sparse-<版本>_linux-<arch>.run`。例如 `--soc=ascend910b` 生成 `cann-910b-ops-sparse-<版本>_linux-<arch>.run`。
+> **说明**：run 包名中的芯片字段使用短名（见 `cmake/package.cmake`）：`ascend910b` 对应 `910b`、`ascend950` 对应 `950`、`ascend910_93` 对应 `A3`，完整包名为 `cann-<芯片短名>-ops-sparse-<版本>_linux-<arch>.run`。例如 `--soc=ascend910b` 生成 `cann-910b-ops-sparse-<版本>_linux-<arch>.run`。
 
 若提示如下信息，说明编译成功。
 

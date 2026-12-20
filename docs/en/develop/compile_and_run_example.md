@@ -19,7 +19,7 @@ Before building, complete [Environment deployment](../install/quick_install.md),
     ```bash
     bash build.sh --pkg --soc=ascend950
     ```
-    - The `--soc` parameter must match the chip model of the running device. Supported SOC values: `ascend910b`, `ascend910_93`, `ascend950`, and `ascend310p`.
+    - The `--soc` parameter must match the chip model of the running device. Supported SOC values: `ascend910b`, `ascend910_93`, and `ascend950`. Ascend 310P (`ascend310p`) has no operator implementation yet; CMake configuration rejects it explicitly.
     - If unspecified, **Release** is the default. When debugging kernels, you can switch to Debug through an environment variable:
 
       ```bash

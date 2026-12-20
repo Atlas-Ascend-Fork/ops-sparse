@@ -19,7 +19,7 @@
     ```bash
     bash build.sh --pkg --soc=ascend950
     ```
-    - `--soc` 参数须与运行设备的芯片型号一致，支持的 SOC 值：`ascend910b`、`ascend910_93`、`ascend950`、`ascend310p`。
+    - `--soc` 参数须与运行设备的芯片型号一致，支持的 SOC 值：`ascend910b`、`ascend910_93`、`ascend950`。Ascend 310P（`ascend310p`）暂无算子实现，构建会在 CMake 配置阶段明确报错。
     - 未指定时默认 **Release**。调试 kernel 时可通过环境变量切换为 Debug：
 
       ```bash

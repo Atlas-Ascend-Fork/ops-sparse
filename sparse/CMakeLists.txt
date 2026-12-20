@@ -77,7 +77,22 @@ if(SOC_ARCH_DIRS)
       message(STATUS "[sparse] Adding ${arch_dir} sources: ${arch_dir_srcs}")
       list(APPEND ARCH_SRC_FILES ${arch_dir_srcs})
     else()
-      message(WARNING "[sparse] Arch directory '${arch_dir}' specified but no source files found")
+      set(_impl_arch_dirs "")
+      foreach(_cand_arch ${ARCH_SPECIFIC_DIRS})
+        foreach(_cand_src ${all_srcs})
+          if(_cand_src MATCHES "(^|/)${_cand_arch}/")
+            list(APPEND _impl_arch_dirs "${_cand_arch}")
+            break()
+          endif()
+        endforeach()
+      endforeach()
+      string(REPLACE ";" ", " _impl_arch_dirs "${_impl_arch_dirs}")
+      message(FATAL_ERROR
+        "[sparse] SOC '${SOC_VERSION}' maps to arch directory '${arch_dir}', but no source "
+        "files exist under sparse/*/${arch_dir}/. This SOC has no operator implementation "
+        "in this repository; refusing to build an operator-less library. Arch directories "
+        "with implementations in this repository: ${_impl_arch_dirs}; see get_soc_arch_dirs() "
+        "in the root CMakeLists.txt for the SOC-to-arch mapping.")
     endif()
   endforeach()
 else()

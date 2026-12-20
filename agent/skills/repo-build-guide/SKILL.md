@@ -52,9 +52,8 @@ bash build.sh --pkg --soc={soc_version}
 | Ascend910B | ascend910b | dav-2201 | arch22 |
 | Ascend910_93 | ascend910_93 | dav-2201 | arch22 |
 | Ascend950 | ascend950 | dav-3510 | arch35 |
-| Ascend310P | ascend310p | dav-2002 | arch20 |
 
-> `build.sh` 内部做大小写无关匹配，支持前缀匹配（如 `ascend910b3` 匹配到 `ascend910b`），推荐使用小写形式。
+> `build.sh` 内部做大小写无关匹配，支持前缀匹配（如 `ascend910b3` 匹配到 `ascend910b`），推荐使用小写形式。Ascend 310P（`ascend310p`）暂无算子实现，CMake 配置阶段会明确报错。
 
 ### 架构默认反选
 
@@ -64,7 +63,6 @@ bash build.sh --pkg --soc={soc_version}
 |-----|----------|
 | `ascend950` | `arch35` |
 | `ascend910b` / `ascend910_93` | `arch22` |
-| `ascend310p` | `arch20` |
 
 此映射为默认值，开发者若有对应板子可根据实际目标调整。
 

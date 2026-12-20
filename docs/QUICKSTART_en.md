@@ -36,7 +36,7 @@ The general build command format is `bash build.sh --pkg --soc=<chip version> --
 bash build.sh --pkg --soc=ascend910b --ops=spmv
 ```
 
-> **Note**: The chip field in the run package name uses the short name (see `cmake/package.cmake`): `ascend910b` corresponds to `910b`, `ascend950` corresponds to `950`, `ascend910_93` corresponds to `A3`, and `ascend310p` corresponds to `310p`. The full package name is `cann-<chip short name>-ops-sparse-<version>_linux-<arch>.run`. For example, `--soc=ascend910b` generates `cann-910b-ops-sparse-<version>_linux-<arch>.run`.
+> **Note**: The chip field in the run package name uses the short name (see `cmake/package.cmake`): `ascend910b` corresponds to `910b`, `ascend950` corresponds to `950`, and `ascend910_93` corresponds to `A3`. The full package name is `cann-<chip short name>-ops-sparse-<version>_linux-<arch>.run`. For example, `--soc=ascend910b` generates `cann-910b-ops-sparse-<version>_linux-<arch>.run`.
 
 If the following message is displayed, the build succeeded.
 
