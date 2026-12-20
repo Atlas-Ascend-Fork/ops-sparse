@@ -2062,7 +2062,7 @@ aclsparseStatus_t aclsparseSpMM(
 );
 ```
 
-**Function**: Performs sparse matrix-dense matrix multiplication (SpMM) and computes `C = alpha * op(A) * op(B) + beta * C`. Sparse matrix A must be in **CSR** format (passing CSC, COO, and other formats to `matA` returns `ACL_SPARSE_STATUS_NOT_SUPPORTED`). Zero-dimension input: on arch35, the API returns `ACL_SPARSE_STATUS_INVALID_VALUE` when any of matA.rows / matA.cols / matC.cols (that is, m/k/n) is 0. **Atlas A2 products and Atlas A3 products (arch22) behave differently** — M/K/N can all be 0, and zero-length output directly returns `ACL_SPARSE_STATUS_SUCCESS` (when K=0, the result follows `C = beta * C`). The three entry points (GetBufferSize / Preprocess / SpMM) behave consistently. For details, see `sparse/spmm/README.md`.
+**Function**: Performs sparse matrix-dense matrix multiplication (SpMM) and computes `C = alpha * op(A) * op(B) + beta * C`. Sparse matrix A must be in **CSR** format (passing CSC, COO, and other formats to `matA` returns `ACL_SPARSE_STATUS_MATRIX_TYPE_NOT_SUPPORTED`). Zero-dimension input: on arch35, the API returns `ACL_SPARSE_STATUS_INVALID_VALUE` when any of matA.rows / matA.cols / matC.cols (that is, m/k/n) is 0. **Atlas A2 products and Atlas A3 products (arch22) behave differently** — M/K/N can all be 0, and zero-length output directly returns `ACL_SPARSE_STATUS_SUCCESS` (when K=0, the result follows `C = beta * C`). The three entry points (GetBufferSize / Preprocess / SpMM) behave consistently. For details, see `sparse/spmm/README.md`.
 
 **Parameter Description**:
 

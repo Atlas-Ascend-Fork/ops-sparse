@@ -2064,7 +2064,7 @@ aclsparseStatus_t aclsparseSpMM(
 );
 ```
 
-**功能**：稀疏矩阵-稠密矩阵乘法（SpMM），计算 `C = alpha * op(A) * op(B) + beta * C`。稀疏矩阵 A 须为 **CSR** 格式（CSC / COO 等格式传入 `matA` 将返回 `ACL_SPARSE_STATUS_NOT_SUPPORTED`）。零维输入：arch35 上 matA.rows / matA.cols / matC.cols（即 m/k/n）任一为 0 时返回 `ACL_SPARSE_STATUS_INVALID_VALUE`；**Atlas A2系列产品、Atlas A3系列产品（arch22）不同**——M/K/N 均允许为 0，零长度输出直接返回 `ACL_SPARSE_STATUS_SUCCESS`（K=0 时结果遵循 `C = beta * C`），三个入口（GetBufferSize / Preprocess / SpMM）行为一致，详见 `sparse/spmm/README.md`。
+**功能**：稀疏矩阵-稠密矩阵乘法（SpMM），计算 `C = alpha * op(A) * op(B) + beta * C`。稀疏矩阵 A 须为 **CSR** 格式（CSC / COO 等格式传入 `matA` 将返回 `ACL_SPARSE_STATUS_MATRIX_TYPE_NOT_SUPPORTED`）。零维输入：arch35 上 matA.rows / matA.cols / matC.cols（即 m/k/n）任一为 0 时返回 `ACL_SPARSE_STATUS_INVALID_VALUE`；**Atlas A2系列产品、Atlas A3系列产品（arch22）不同**——M/K/N 均允许为 0，零长度输出直接返回 `ACL_SPARSE_STATUS_SUCCESS`（K=0 时结果遵循 `C = beta * C`），三个入口（GetBufferSize / Preprocess / SpMM）行为一致，详见 `sparse/spmm/README.md`。
 
 **参数说明**：
 
