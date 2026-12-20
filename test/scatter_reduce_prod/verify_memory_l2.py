@@ -256,7 +256,7 @@ def _verify_multistream_lifecycle(device_id, tracer):
 
 def _load_gpu_extra(csv_path: Path):
     gpu_extra = {}
-    with csv_path.open("r", encoding="utf-8") as f:
+    with csv_path.open("r", encoding="utf-8-sig", newline="") as f:
         for row in csv.DictReader(f):
             ci = int(row.get("case_index", 0))
             gpu_extra[ci] = int(row.get("allocator_sample_increment_from_prepared_allocated_bytes") or 0)

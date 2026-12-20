@@ -43,7 +43,7 @@ VALID_TASK_TYPES = {
 def load_gpu_baseline(csv_path: Path):
     """Load official GPU performance CSV keyed by (case_index, phase)."""
     baseline = {}
-    with csv_path.open("r", encoding="utf-8", newline="") as f:
+    with csv_path.open("r", encoding="utf-8-sig", newline="") as f:
         for row in csv.DictReader(f):
             ci = int(row.get("case_index", 0))
             phase = row.get("phase", "")
