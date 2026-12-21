@@ -69,8 +69,9 @@ The template directory `references/test/{op}/` follows the structure above. File
 
 | Header | Responsibility |
 |--------|------|
-| `types.h` | `PrecisionMode` enumeration (ABS/REL/MERE_MARE/EXACT/INTEGER) + `VerifyConfig` accuracy configuration + `CaseSummary` statistics |
-| `verify.h` | `Verifier` comparison class (strategy pattern: AbsStrategy / RelStrategy / MereMareStrategy / ExactStrategy / IntegerStrategy) |
+| `types.h` | `PrecisionMode` enumeration (ABS/REL/COMBINED/MERE_MARE/EXACT/INTEGER/MIXED_TOLERANCE/MIXED_TOLERANCE_ANCHOR) + `VerifyConfig` accuracy configuration (incl. `SetMixedTol(atol, rtol)`) + `CaseSummary` statistics |
+| `verify.h` | `Verifier` comparison class (strategy pattern: AbsStrategy / RelStrategy / MereMareStrategy / ExactStrategy / IntegerStrategy / MixedToleranceStrategy) + `applyMixedTolerance` providing per-dtype mixed-tolerance defaults |
+| `mixed_anchor.h` | `EvaluateMixedAnchor` / `MixedAnchorResult`: anchor comparison for MIXED_TOLERANCE_ANCHOR mode (FLOAT64 golden), locating the maximum finite-error position |
 | `fill.h` | `SparseFillGenerator` + `CsrMatrix/CooMatrix/CscMatrix` structures + `makeSparseCsr/Coo/Csc/makeDense/makeDenseFloat/makeDiagCsr/makeEmptyCsr` fill helpers |
 | `descriptor_manager.h` | Generic RAII descriptor wrappers: `SpMatManager/DnVecManager/DnMatManager/HandleManager/DeviceBuffer`, with automatic Create/Destroy |
 | `sparse_test.h` | `AclEnvScope` RAII environment initialization + `SparseTestParamBase` parameter base class + `aclDataTypeOf<T>()` template + `SPARSE_CHECK_RET/SPARSE_LOG` macros |
@@ -109,7 +110,11 @@ The template directory `references/test/{op}/` follows the structure above. File
 |----------|----------|----------|
 | Format conversion / pack-unpack | EXACT | Set `cfg.mode = PrecisionMode::EXACT` in `TEST_P` |
 | Floating-point operations (SpMV/SpMM, etc.) | MERE_MARE | Add `mereThreshold`/`mareMultiplier` fields to param and `mere_threshold`/`mare_multiplier` columns to CSV |
+| Floating-point operations with a FLOAT64 golden anchor comparison (e.g., A5 solver tests) | MIXED_TOLERANCE_ANCHOR | Set `cfg.SetMode(PrecisionMode::MIXED_TOLERANCE_ANCHOR).SetMixedTol(atol, rtol)` in `TEST_P`; golden is `std::vector<double>` |
+| Floating-point operations with per-dtype tolerance tiers | MIXED_TOLERANCE | `cfg.SetMode(PrecisionMode::MIXED_TOLERANCE).SetMixedTol(atol, rtol)`; or `applyMixedTolerance` from verify.h for per-dtype defaults |
 | Integer operations (sorting / format conversion indices) | INTEGER | `cfg.mode = PrecisionMode::INTEGER` |
+
+> **Note**: `PrecisionMode::COMBINED` currently behaves exactly like `MERE_MARE` — `createStrategy()` in `verify.h` maps it to `MereMareStrategy`, reusing the same `mereThreshold` and `mareMultiplier`. It is not an independent mixed-tolerance mode; mixed-tolerance semantics are provided by `MIXED_TOLERANCE` / `MIXED_TOLERANCE_ANCHOR`.
 
 ### Eigen Accuracy Tolerances
 

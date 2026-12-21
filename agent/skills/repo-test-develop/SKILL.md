@@ -69,8 +69,9 @@ test/{op_name}/
 
 | 头文件 | 职责 |
 |--------|------|
-| `types.h` | `PrecisionMode` 枚举（ABS/REL/MERE_MARE/EXACT/INTEGER）+ `VerifyConfig` 精度配置 + `CaseSummary` 统计 |
-| `verify.h` | `Verifier` 精度比对类（策略模式：AbsStrategy / RelStrategy / MereMareStrategy / ExactStrategy / IntegerStrategy） |
+| `types.h` | `PrecisionMode` 枚举（ABS/REL/COMBINED/MERE_MARE/EXACT/INTEGER/MIXED_TOLERANCE/MIXED_TOLERANCE_ANCHOR）+ `VerifyConfig` 精度配置（含 `SetMixedTol(atol, rtol)`）+ `CaseSummary` 统计 |
+| `verify.h` | `Verifier` 精度比对类（策略模式：AbsStrategy / RelStrategy / MereMareStrategy / ExactStrategy / IntegerStrategy / MixedToleranceStrategy）+ `applyMixedTolerance` 按 dtype 给出混合容差默认值 |
+| `mixed_anchor.h` | `EvaluateMixedAnchor` / `MixedAnchorResult`：MIXED_TOLERANCE_ANCHOR 模式（FLOAT64 golden）的锚点比对与最大有限误差定位 |
 | `fill.h` | `SparseFillGenerator` + `CsrMatrix/CooMatrix/CscMatrix` 结构体 + `makeSparseCsr/Coo/Csc/makeDense/makeDenseFloat/makeDiagCsr/makeEmptyCsr` 快速填充函数 |
 | `descriptor_manager.h` | Generic 描述符 RAII 封装：`SpMatManager/DnVecManager/DnMatManager/HandleManager/DeviceBuffer`，自动 Create/Destroy |
 | `sparse_test.h` | `AclEnvScope` RAII 环境初始化 + `SparseTestParamBase` 参数结构体基类 + `aclDataTypeOf<T>()` 模板 + `SPARSE_CHECK_RET/SPARSE_LOG` 宏 |
@@ -109,7 +110,11 @@ test/{op_name}/
 |----------|----------|----------|
 | 格式转换 / pack-unpack | EXACT | `TEST_P` 内设 `cfg.mode = PrecisionMode::EXACT` |
 | 浮点运算（SpMV/SpMM 等） | MERE_MARE | param 加 `mereThreshold`/`mareMultiplier` 字段，CSV 加 `mere_threshold`/`mare_multiplier` 列 |
+| 浮点运算，FLOAT64 golden 锚点比对（如 A5 求解器类测试） | MIXED_TOLERANCE_ANCHOR | `TEST_P` 内设 `cfg.SetMode(PrecisionMode::MIXED_TOLERANCE_ANCHOR).SetMixedTol(atol, rtol)`，golden 用 `std::vector<double>` |
+| 浮点运算，按 dtype 分级容差 | MIXED_TOLERANCE | `cfg.SetMode(PrecisionMode::MIXED_TOLERANCE).SetMixedTol(atol, rtol)`；或用 verify.h 的 `applyMixedTolerance` 取各 dtype 默认阈值 |
 | 整数运算（排序/格式转换索引） | INTEGER | `cfg.mode = PrecisionMode::INTEGER` |
+
+> **说明**：`PrecisionMode::COMBINED` 当前行为与 `MERE_MARE` 完全一致——`verify.h` 的 `createStrategy()` 将其映射为 `MereMareStrategy`，共用同一组 `mereThreshold` 与 `mareMultiplier`；它不是独立的混合容差模式，混合容差语义由 `MIXED_TOLERANCE` / `MIXED_TOLERANCE_ANCHOR` 提供。
 
 ### Eigen 精度容差
 
