@@ -295,6 +295,23 @@ CMAKE_OPTIONS=(
     "-DENABLE_PACKAGE=${ENABLE_PACKAGE}"
 )
 
+# Older runs cached the automatically discovered SDK prefix. Drop only that
+# value when changing toolkits; other cached prefixes belong to the user.
+# Legacy untyped caches have no ownership marker, so an identical user value is ambiguous.
+if [ -f "${BUILD_PATH}/CMakeCache.txt" ]; then
+    OLD_ASCEND_HOME=$(sed -n 's/^ASCEND_CANN_PACKAGE_PATH:[^=]*=//p' "${BUILD_PATH}/CMakeCache.txt")
+    OLD_CMAKE_PREFIX=$(sed -n 's/^CMAKE_PREFIX_PATH:UNINITIALIZED=//p' "${BUILD_PATH}/CMakeCache.txt")
+    if [ -n "${OLD_ASCEND_HOME}" ] && [ "${OLD_ASCEND_HOME}" != "${ASCEND_HOME}" ]; then
+        for p in "${OLD_ASCEND_HOME}/lib64/cmake" "${OLD_ASCEND_HOME}/compiler/latest/lib64/cmake" \
+                 "${OLD_ASCEND_HOME}/ascendc/lib64/cmake"; do
+            if [ "${OLD_CMAKE_PREFIX}" = "${p}" ]; then
+                CMAKE_OPTIONS+=("-UCMAKE_PREFIX_PATH")
+                break
+            fi
+        done
+    fi
+fi
+
 # Some SDKs leave this CMake variable unset. Use the same existing platform
 # directory as LINUX_INCLUDE_PATH without inventing a path for other layouts.
 if [ -d "${ASCEND_HOME}/${ARCH_INFO}-linux" ]; then
@@ -305,9 +322,11 @@ fi
 if [ -z "${ASC_DIR}" ]; then
     for p in "${ASCEND_HOME}/lib64/cmake" "${ASCEND_HOME}/compiler/latest/lib64/cmake" \
              "${ASCEND_HOME}/ascendc/lib64/cmake"; do
-        if [ -f "${p}/ASC/ASCConfig.cmake" ] || [ -f "${p}/ASC/asc-config.cmake" ] ||
-           [ -f "${p}/ASCConfig.cmake" ] || [ -f "${p}/asc-config.cmake" ]; then
-            CMAKE_OPTIONS+=("-DCMAKE_PREFIX_PATH=${p}")
+        if [ -f "${p}/ASC/ASCConfig.cmake" ] || [ -f "${p}/ASC/asc-config.cmake" ]; then
+            CMAKE_OPTIONS+=("-DASC_DIR=${p}/ASC")
+            break
+        elif [ -f "${p}/ASCConfig.cmake" ] || [ -f "${p}/asc-config.cmake" ]; then
+            CMAKE_OPTIONS+=("-DASC_DIR=${p}")
             break
         fi
     done
@@ -325,11 +344,31 @@ if [ "${ENABLE_PACKAGE}" == "TRUE" ]; then
 fi
 
 cmake -S "${BASE_PATH}" -B "${BUILD_PATH}" "${CMAKE_OPTIONS[@]}"
-cmake --build "${BUILD_PATH}" -j
+CONFIG_TYPES=$(sed -n 's/^OPS_SPARSE_CONFIG_TYPES:INTERNAL=//p' "${BUILD_PATH}/CMakeCache.txt")
+if [ -n "${CONFIG_TYPES}" ]; then
+    IFS=';' read -ra CONFIGS <<< "${CONFIG_TYPES}"
+    config_found=false
+    for config in "${CONFIGS[@]}"; do
+        if [ "${config}" = "${BUILD_TYPE}" ]; then
+            config_found=true
+            break
+        fi
+    done
+    if [ "${config_found}" = false ]; then
+        print_error "Unknown configuration '${BUILD_TYPE}'. Available configurations: ${CONFIG_TYPES}"
+        exit 1
+    fi
+fi
+
+build_parallel_args=(-j)
+if [ -n "${CMAKE_BUILD_PARALLEL_LEVEL:-}" ]; then
+    build_parallel_args=()
+fi
+cmake --build "${BUILD_PATH}" --config "${BUILD_TYPE}" "${build_parallel_args[@]}"
 if [ "${ENABLE_PACKAGE}" == "TRUE" ]; then
-    cmake --build "${BUILD_PATH}" --target package
+    cmake --build "${BUILD_PATH}" --config "${BUILD_TYPE}" --target package
 else
-    cmake --install "${BUILD_PATH}"
+    cmake --install "${BUILD_PATH}" --config "${BUILD_TYPE}"
 fi
 
 
@@ -354,6 +393,10 @@ if [ "${RUN_TEST}" == "ON" ]; then
         done < "${SKIPPED_FILE}"
     fi
 
+    TEST_LIBRARY_PATH="${BUILD_PATH}"
+    if [ -n "${CONFIG_TYPES}" ]; then
+        TEST_LIBRARY_PATH="${BUILD_PATH}/${BUILD_TYPE}:${BUILD_PATH}"
+    fi
     for op in "${OP_ARRAY[@]}"; do
         # 当前 SOC 不支持该算子时，直接标记为 skip，避免误报 fail
         if [ -n "${SKIP_REASON_MAP[${op}]+x}" ]; then
@@ -366,11 +409,24 @@ if [ "${RUN_TEST}" == "ON" ]; then
 
         # A previous configuration may have left a binary for a removed target.
         if [ "${SPARSE_TEST_PRESMOKE:-0}" = "1" ]; then
-            cmake --build "${BUILD_PATH}" --target "${op}_test"
+            cmake --build "${BUILD_PATH}" --config "${BUILD_TYPE}" --target "${op}_test"
         fi
-        TEST_BIN="${BUILD_PATH}/test/${op}/${op}_test"
-        if [ ! -f "${TEST_BIN}" ]; then
-            found=$(find "${BUILD_PATH}/test" -name "${op}_test" -type f 2>/dev/null | head -1)
+        test_suffix="${op}_test"
+        if [ -n "${CONFIG_TYPES}" ]; then
+            test_suffix="${BUILD_TYPE}/${op}_test"
+        fi
+        TEST_BIN="${BUILD_PATH}/test/${op}/${test_suffix}"
+        TEST_PATHS="${BUILD_PATH}/test/test_paths-${BUILD_TYPE}.txt"
+        if [ -f "${TEST_PATHS}" ]; then
+            TEST_BIN=""
+            while IFS=$'\t' read -r target binary; do
+                if [ "${target}" = "${op}_test" ]; then
+                    TEST_BIN="${binary}"
+                    break
+                fi
+            done < "${TEST_PATHS}"
+        elif [ ! -f "${TEST_BIN}" ]; then
+            found=$(find "${BUILD_PATH}/test" -path "*/${test_suffix}" -type f 2>/dev/null | head -1)
             [ -n "$found" ] && TEST_BIN="$found"
         fi
         echo ""
@@ -390,7 +446,7 @@ if [ "${RUN_TEST}" == "ON" ]; then
                 # Runtime maps this single visible device to user device ID 0.
                 export ASCEND_RT_VISIBLE_DEVICES="${RUN_DEVICE}"
             fi
-            LD_LIBRARY_PATH="${BUILD_PATH}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" "./$(basename "${TEST_BIN}")"
+            LD_LIBRARY_PATH="${TEST_LIBRARY_PATH}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" "./$(basename "${TEST_BIN}")"
         )
         exit_code=$?
         set -e

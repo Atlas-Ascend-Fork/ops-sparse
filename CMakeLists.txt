@@ -12,6 +12,12 @@ cmake_minimum_required(VERSION 3.16.0)
 
 project(ops_sparse VERSION 1.0.0)
 
+# Toolchains may populate CMAKE_CONFIGURATION_TYPES even for single-config generators.
+get_property(is_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(is_multi_config)
+  set(OPS_SPARSE_CONFIG_TYPES "${CMAKE_CONFIGURATION_TYPES}" CACHE INTERNAL "Configurations available to build.sh")
+endif()
+
 # ========= 基本配置 =========
 if(NOT DEFINED SOC_VERSION OR SOC_VERSION STREQUAL "")
   set(SOC_VERSION ascend910b3)
@@ -294,6 +300,7 @@ include(cmake/test.cmake)
 option(BUILD_TEST "Build test programs" OFF)
 if(BUILD_TEST)
     add_subdirectory(test)
+    include(cmake/test_paths.cmake)
 endif()
 
 # Optional PyTorch/torch_npu bridge.  Keep this opt-in because the core

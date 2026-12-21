@@ -99,6 +99,23 @@ reject() {
     if configure "$name" "$@"; then echo "Unexpected success: $name" >&2; exit 1; fi
     grep -F "$diagnostic" "$tmp/$name.log" >/dev/null || { cat "$tmp/$name.log"; exit 1; }
 }
+# Reconfigure one build after changing the same explicit version headers.
+mkdir -p "$tmp/version-headers-input/Eigen/src/Core/util"
+touch "$tmp/version-headers-input/Eigen/Eigen"
+check_headers() {
+    local optional_only=ON
+    if [ "$1" = ON ]; then optional_only=OFF; fi
+    printf '%b' "$2" > "$tmp/version-headers-input/Eigen/src/Core/util/Macros.h"
+    pass version-headers -DEIGEN3_INCLUDE_DIR="$tmp/version-headers-input" \
+        -DCHECK_OPTIONAL=ON -DEXPECT_OPTIONAL="$1" -DSKIP_REQUIRED="$1" \
+        -DOPTIONAL_ONLY="$optional_only"
+}
+check_headers ON '#define EIGEN_WORLD_VERSION 3\n#define EIGEN_MAJOR_VERSION 4\n#define EIGEN_MINOR_VERSION 0\n'
+check_headers ON '  #define EIGEN_WORLD_VERSION 3\n# define EIGEN_MAJOR_VERSION\t3\n#define\tEIGEN_MINOR_VERSION 0\n'
+check_headers OFF '#define EIGEN_WORLD_VERSION 3\n#define EIGEN_MAJOR_VERSION 2\n#define EIGEN_MINOR_VERSION 0\n'
+check_headers OFF '#define EIGEN_WORLD_VERSION 3\n#define EIGEN_MAJOR_VERSIONt4\n#define EIGEN_MINOR_VERSION 0\n'
+check_headers OFF '#define EIGEN_WORLD_VERSION 3\n// #define EIGEN_MAJOR_VERSION 4\n#define EIGEN_MINOR_VERSION 0\n'
+
 mkdir -p "$tmp/required-first/_deps"
 cp -R "$tmp/v4" "$tmp/required-first/_deps/eigen-src"
 pass required-first -DREQUIRED_FIRST=ON
