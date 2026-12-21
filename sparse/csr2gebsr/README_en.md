@@ -19,6 +19,7 @@ The `dir` parameter specifies the memory layout within a block: ROW = row-major 
 | float16 | H | 2B |
 | bfloat16 | Bh | 2B |
 | int32 | I | 4B |
+| complex64 (`aclsparseComplex64`) | C | 8B |
 
 ### Supported product series
 
@@ -455,7 +456,29 @@ test/csr2gebsr/
 
 ### aclsparseCcsr2gebsr_bufferSize / aclsparseXcsr2gebsrNnz / aclsparseCcsr2gebsr (Complex64)
 
-- **Prototypes**: Typed `aclsparseComplex64` variants (`aclsparseCcsr2gebsr_bufferSize`, `aclsparseCcsr2gebsr`) sharing `aclsparseXcsr2gebsrNnz`.
-- **Semantics**: Groups CSR entries by `(r // rowBlockDim, c // colBlockDim)` using stored coordinates (explicit zeros, `NaN`, `±Inf` preserved bit-for-bit; empty/tail slots zero-padded with `+0.0+0.0i`). Supports independent 0/1 index bases (`descrA`/`descrC`), `ROW`/`COLUMN` intra-block layout, `m == 0 || n == 0` full `bsrRowPtrC` initialization, and `HOST`/`DEVICE`/`nullptr` `nnzTotalDevHostPtr`.
-- **Null-data exception**: Zero-NNZ inputs with a nonzero shape may use `csrColIndA == nullptr`; Nnz retains the asynchronous behavior above. Convert synchronizes zero-NNZ validation before returning when data pointers are null. Calls with all data pointers present add no synchronization.
-- **Workspace Upper Bound**: Constant `512 B` for all `rowBlockDim <= 32` via warp-parallel K-way merge; for `rowBlockDim > 32`, a `64 MiB` marker budget limits the core count, with at least one complete marker array allocated when a single array exceeds that budget.
+#### Function prototype
+
+```cpp
+aclsparseStatus_t aclsparseCcsr2gebsr_bufferSize(
+    aclsparseHandle_t handle, aclsparseDirection_t dir, int m, int n,
+    const aclsparseMatDescr_t descrA, const aclsparseComplex64 *csrValA,
+    const int *csrRowPtrA, const int *csrColIndA, int rowBlockDim,
+    int colBlockDim, size_t *pBufferSizeInBytes);
+
+aclsparseStatus_t aclsparseCcsr2gebsr(
+    aclsparseHandle_t handle, aclsparseDirection_t dir, int m, int n,
+    const aclsparseMatDescr_t descrA, const aclsparseComplex64 *csrValA,
+    const int *csrRowPtrA, const int *csrColIndA,
+    const aclsparseMatDescr_t descrC, aclsparseComplex64 *bsrValC,
+    int *bsrRowPtrC, int *bsrColIndC, int rowBlockDim, int colBlockDim,
+    void *pBuffer);
+```
+
+#### Semantics, workspace and boundary notes
+
+- **Block mapping and layout**: `mb = ceil(m / rowBlockDim)`, `nb = ceil(n / colBlockDim)`. Entries are grouped by stored coordinates `(r // rowBlockDim, c // colBlockDim)`; explicit zeros (`±0.0`), `NaN`, and `±Inf` all participate in the block-structure accounting and are carried as raw 64-bit bit-level copies; coordinates inside a block that are not hit, and tail blocks of a non-exact division, are padded with complex zero `+0.0+0.0i`. `dir = ROW` lays out by `lr * colBlockDim + lc`, `dir = COLUMN` by `lc * rowBlockDim + lr`.
+- **Index base and empty boundary**: `descrA` and `descrC` each independently support 0-based / 1-based indexing; when `m == 0` or `n == 0`, all `mb + 1` entries of `bsrRowPtrC` are filled with `baseC` and `nnzb = 0` is written.
+- **Pointer mode and asynchronous semantics**: `aclsparseXcsr2gebsrNnz` supports `HOST`, `DEVICE`, and `nnzTotalDevHostPtr == nullptr` (the caller can obtain `nnzb` from `bsrRowPtrC[mb] - bsrRowPtrC[0]`); in `HOST` mode with a non-null total pointer, the D2H copy and stream synchronization complete internally, while `DEVICE`/`nullptr` and `aclsparseCcsr2gebsr` are submitted asynchronously to `handle->stream`.
+- **Null-data-pointer exception**: Zero-NNZ inputs with a nonzero shape allow `csrColIndA == nullptr`; Nnz retains the asynchronous semantics above. Convert synchronously verifies zero NNZ and then returns when its data pointers are null; no synchronization is added when all data pointers are present.
+- **O(1) zero-marking workspace upper bound**: For `rowBlockDim <= 32`, a warp-parallel K-way merge is used and the workspace is a constant `512 B` at every size; for `rowBlockDim > 32` it falls back to a per-core sharded marker array whose core count is limited by a `64 MiB` marker budget; if a single core's marker array already exceeds that budget, one complete array must still be allocated.
+- **Error validation**: Strictly validates null pointers, invalid descriptors/directions/index bases, negative extents, non-positive block dimensions, and `int32`/byte-product overflow.

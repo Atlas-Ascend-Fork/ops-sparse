@@ -430,7 +430,8 @@ int main()
     CHECK_RET(ret == ACL_SPARSE_STATUS_SUCCESS,
               LOG_PRINT("aclsparseCgpsvInterleavedBatchTest failed. ERROR: %d\n", ret); return ret);
     return 0;
-}```
+}
+```
 
 Expected output:
 
@@ -448,6 +449,8 @@ Batch 1 solution:
 ```
 
 ## Appendix: Algorithm
+
+### QR decomposition (Givens rotation) for complex pentadiagonal banded matrices
 
 For a complex pivot p and the element t to be eliminated, the Givens rotation uses a real cosine c and a complex sine s with |c|^2 + |s|^2 = 1:
 

@@ -20,6 +20,7 @@ The block value copy mode is determined by the relationship between `rowBlockDim
 | bfloat16 | ACL_BF16 | 2B |
 | int32 | ACL_INT32 | 4B |
 | int8 | ACL_INT8 | 1B |
+| complex64 (`aclsparseComplex64`) | ACL_COMPLEX64 | 8B |
 
 ### Supported Product Series
 
@@ -29,12 +30,14 @@ The block value copy mode is determined by the relationship between `rowBlockDim
 
 ## Operator Execution APIs
 
-The operator provides 2 public APIs in total (type-generic, supporting multiple data types through the valType parameter):
+The operator provides 4 public APIs in total (2 type-generic APIs + 2 Complex64-specific APIs):
 
 | API | Description |
 |------|------|
 | `aclsparseGebsr2gebsc_bufferSize` | Queries the workspace size |
 | `aclsparseGebsr2gebsc` | Executes the GEBSR→GEBSC conversion |
+| `aclsparseCgebsr2gebsc_bufferSize` | Queries the workspace size via the Complex64-specific API |
+| `aclsparseCgebsr2gebsc` | Executes the GEBSR→GEBSC conversion via the Complex64-specific API (note the output order: `bscVal, bscRowInd, bscColPtr`) |
 
 ### aclsparseGebsr2gebsc_bufferSize
 
@@ -321,6 +324,26 @@ test/gebsr2gebsc/
 
 ### aclsparseCgebsr2gebsc_bufferSize / aclsparseCgebsr2gebsc (Complex64)
 
-- **Prototypes**: Typed `aclsparseComplex64` API following cuSPARSE parameter order (`bscVal, bscRowInd, bscColPtr`).
-- **Semantics**: Stable column-block transposition keeping intra-block element order intact (64-bit bitwise copy, no conjugation or intra-block transpose). `ACL_SPARSE_ACTION_SYMBOLIC` writes structure only without touching `bscVal`; `ACL_SPARSE_ACTION_NUMERIC` copies full blocks including explicit zeros, `NaN`, and `±Inf`. Empty `nnzb == 0` fills all `nb + 1` `bscColPtr` entries with `baseIdx`.
-- **Workspace Formula**: Single fused 8-bit radix-sort kernel requiring `5 * AlignUp256(4 * nnzb) + 8 * AlignUp256(numBlocks * 256 * 4) + AlignUp256(numBlocks * 8 * 256 * 4)` bytes (`256 B` when `nnzb == 0`, ~10.9 MiB at `nnzb = 524,288` << 112 MiB L2).
+#### Function prototype
+
+```cpp
+aclsparseStatus_t aclsparseCgebsr2gebsc_bufferSize(
+    aclsparseHandle_t handle, int mb, int nb, int nnzb,
+    const aclsparseComplex64 *bsrVal, const int *bsrRowPtr,
+    const int *bsrColInd, int rowBlockDim, int colBlockDim,
+    size_t *pBufferSizeInBytes);
+
+aclsparseStatus_t aclsparseCgebsr2gebsc(
+    aclsparseHandle_t handle, int mb, int nb, int nnzb,
+    const aclsparseComplex64 *bsrVal, const int *bsrRowPtr,
+    const int *bsrColInd, int rowBlockDim, int colBlockDim,
+    aclsparseComplex64 *bscVal, int *bscRowInd, int *bscColPtr,
+    aclsparseAction_t copyValues, aclsparseIndexBase_t baseIdx, void *pBuffer);
+```
+
+#### Semantics, workspace and boundary notes
+
+- **Parameter order and block movement**: Follows the cuSPARSE `cusparseCgebsr2gebsc` signature order (`bscRowInd` comes before `bscColPtr`). Block coordinates are gathered by column and keep ascending block-row order within each column; `ACL_SPARSE_ACTION_NUMERIC` copies each complex64 element of a `rowBlockDim × colBlockDim` block bit-for-bit (64 bits per element), preserving the layout within each block (no transpose, no conjugation; explicit-zero blocks, `NaN`, and `±Inf` preserved); `ACL_SPARSE_ACTION_SYMBOLIC` writes only `bscColPtr` and `bscRowInd` and never touches `bscVal`.
+- **Index base and empty boundary**: Supports `ACL_SPARSE_INDEX_BASE_ZERO` and `ACL_SPARSE_INDEX_BASE_ONE`; when `nnzb == 0`, all `nb + 1` `bscColPtr` entries are filled with `baseIdx` and null array pointers are not dereferenced.
+- **Single-kernel fused radix sort and workspace formula**: An 8-bit multi-pass stable radix-sort fused kernel is used; the exact workspace formula is `ws = 5 × AlignUp256(4 × nnzb) + 8 × AlignUp256(numBlocks × 256 × 4) + AlignUp256(numBlocks × 8 × 256 × 4)` (`256 B` when `nnzb == 0`), about `10.9 MiB` at `nnzb = 524,288` (far below the Ascend 950PR `112 MiB` on-chip L2 capacity).
+- **Asynchronous semantics and error validation**: Executes asynchronously on `handle->stream`; strictly validates null pointers, negative dimensions, non-positive block dimensions, `(mb == 0 || nb == 0) && nnzb > 0`, illegal `copyValues`/`baseIdx` enum values, and `int32`/byte-product overflow.

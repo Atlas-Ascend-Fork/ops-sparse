@@ -343,7 +343,7 @@ aclsparseStatus_t aclsparseCgebsr2gebsc(
 
 #### 语义、Workspace 与边界说明
 
-- **参数顺序与块搬运**：遵循 cuSPARSE `cusparseCgebsr2gebsc` 签名顺序（`bscRowInd` 在 `bscColPtr` 之前）。块坐标按列聚集并保持列内块行号升序；`ACL_SPARSE_ACTION_NUMERIC` 对每个 `rowBlockDim × colBlockDim` 块执行 64-bit 逐位整体搬运（不转置、不共轭、保留显式零块/NaN/±Inf）；`ACL_SPARSE_ACTION_SYMBOLIC` 仅写 `bscColPtr` 与 `bscRowInd`，完全不触碰 `bscVal`。
+- **参数顺序与块搬运**：遵循 cuSPARSE `cusparseCgebsr2gebsc` 签名顺序（`bscRowInd` 在 `bscColPtr` 之前）。块坐标按列聚集并保持列内块行号升序；`ACL_SPARSE_ACTION_NUMERIC` 逐元素按位搬运 `rowBlockDim × colBlockDim` 块（每个 complex64 元素 64 位），保持块内布局不变（不转置、不共轭；显式零块/NaN/±Inf 保留）；`ACL_SPARSE_ACTION_SYMBOLIC` 仅写 `bscColPtr` 与 `bscRowInd`，完全不触碰 `bscVal`。
 - **索引基数与空边界**：支持 `ACL_SPARSE_INDEX_BASE_ZERO` 与 `ACL_SPARSE_INDEX_BASE_ONE`；`nnzb == 0` 时填充全部 `nb + 1` 个 `bscColPtr` 为 `baseIdx` 且不解引用空数组指针。
 - **单 Kernel 融合基数排序与 Workspace 公式**：采用 8-bit 多轮稳定基数排序融合 Kernel，工作区精确公式为：
   `ws = 5 × AlignUp256(4 × nnzb) + 8 × AlignUp256(numBlocks × 256 × 4) + AlignUp256(numBlocks × 8 × 256 × 4)`（`nnzb == 0` 时为 `256 B`），在 `nnzb = 524,288` 时仅约 `10.9 MiB`（远小于 Ascend 950PR `112 MiB` 片上 L2 容量）。

@@ -19,6 +19,7 @@ This operator includes the following APIs:
 | API | Brief Description |
 |--------|---------|
 | aclsparseSnnz | Counts the number of non-zero elements in each row or column of an FP32 dense matrix and the total number of non-zero elements |
+| aclsparseCnnz | Counts the number of non-zero elements in each row or column of a Complex64 (`aclsparseComplex64`) dense matrix and the total number of non-zero elements |
 
 ## Operator Execution APIs
 
