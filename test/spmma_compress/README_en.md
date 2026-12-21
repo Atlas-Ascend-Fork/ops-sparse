@@ -14,9 +14,10 @@ Load the CANN environment according to the repository [environment deployment de
 bash build.sh --ops=spmma_compress --soc=ascend950 --run
 ```
 
-The script runs in the directory of the test program and reads `spmma_compress_test.csv` in the same directory. After the build completes, you can separately run the CPU reference implementation and the empty handle checks that do not require device initialization:
+The script runs in the directory of the test program and reads `spmma_compress_test.csv` in the same directory. To run only the CPU reference and empty-handle checks, build without `--run` and then select the host tests. Building still requires the Ascend950 CANN toolchain and sparseLt; the filtered tests do not initialize a device:
 
 ```bash
+bash build.sh --ops=spmma_compress --soc=ascend950
 (
     cd build/test/spmma_compress
     ./spmma_compress_test --gtest_filter='CompressOracleTest.*:CompressHostNullTest.*'

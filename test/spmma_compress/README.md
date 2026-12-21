@@ -14,9 +14,10 @@ CSV 驱动测试覆盖四种数据类型、行列方向、A/B 稀疏侧、op/ord
 bash build.sh --ops=spmma_compress --soc=ascend950 --run
 ```
 
-脚本在测试程序所在目录运行，并读取同目录的 `spmma_compress_test.csv`。构建完成后，可单独运行无需初始化设备的 CPU 参考实现与空句柄检查：
+脚本在测试程序所在目录运行，并读取同目录的 `spmma_compress_test.csv`。如果只想运行 CPU 参考实现与空句柄检查，构建时去掉 `--run`，然后按名称筛选。构建仍需 Ascend950 CANN 工具链及 sparseLt；筛选后的用例不初始化设备：
 
 ```bash
+bash build.sh --ops=spmma_compress --soc=ascend950
 (
     cd build/test/spmma_compress
     ./spmma_compress_test --gtest_filter='CompressOracleTest.*:CompressHostNullTest.*'
