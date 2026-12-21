@@ -43,6 +43,65 @@ Use the same lightweight `aclsparseScatterReduceTensor` structure as sum/mean. N
 - Ascend 950PR & 950DT series (`arch35` / `DAV_3510`): Supported
 - Atlas A2 / A3 series: Not supported
 
+#### Function Prototypes
+
+```cpp
+aclsparseStatus_t aclSparseScatterReduce_prod(
+    aclsparseHandle_t handle,
+    const aclsparseScatterReduceTensor* self,
+    int64_t dim,
+    const aclsparseScatterReduceTensor* index,
+    const aclsparseScatterReduceTensor* src,
+    bool include_self,
+    const aclsparseScatterReduceTensor* output);
+
+aclsparseStatus_t aclSparseScatterReduce_prod_bufferSize(
+    aclsparseHandle_t handle,
+    const aclsparseScatterReduceTensor* self,
+    int64_t dim,
+    const aclsparseScatterReduceTensor* index,
+    const aclsparseScatterReduceTensor* src,
+    bool include_self,
+    const aclsparseScatterReduceTensor* output,
+    size_t *workspaceSize);
+
+aclsparseStatus_t aclSparseScatterReduce_prod_withWorkspace(
+    aclsparseHandle_t handle,
+    const aclsparseScatterReduceTensor* self,
+    int64_t dim,
+    const aclsparseScatterReduceTensor* index,
+    const aclsparseScatterReduceTensor* src,
+    bool include_self,
+    const aclsparseScatterReduceTensor* output,
+    void *workspace,
+    size_t workspaceSize);
+
+aclsparseStatus_t aclSparseScatterReduce_prod_backward_bufferSize(
+    aclsparseHandle_t handle,
+    const aclsparseScatterReduceTensor* gradOutput,
+    const aclsparseScatterReduceTensor* self,
+    int64_t dim,
+    const aclsparseScatterReduceTensor* index,
+    const aclsparseScatterReduceTensor* src,
+    bool include_self,
+    bool needGradSelf,
+    bool needGradSrc,
+    size_t *workspaceSize);
+
+aclsparseStatus_t aclSparseScatterReduce_prod_backward(
+    aclsparseHandle_t handle,
+    const aclsparseScatterReduceTensor* gradOutput,
+    const aclsparseScatterReduceTensor* self,
+    int64_t dim,
+    const aclsparseScatterReduceTensor* index,
+    const aclsparseScatterReduceTensor* src,
+    bool include_self,
+    const aclsparseScatterReduceTensor* gradSelf,
+    const aclsparseScatterReduceTensor* gradSrc,
+    void *workspace,
+    size_t workspaceSize);
+```
+
 #### Supported Data Types (Ascend 950PR & 950DT)
 
 | Data Type | aclDataType | Forward | First-Order Backward | Notes |
@@ -75,7 +134,19 @@ Based on tensor rank, bucket count `M = self.size(dim)`, reduction length `K = i
 - `self`, `index`, `src`, and `output` must reside on the same `deviceId` with identical rank (0D–8D) and `dim` in `[-max(1, ndim), max(1, ndim) - 1]`.
 - Shapes: `output.shape == self.shape`, `index.shape[d] <= src.shape[d]`, and `index.shape[d] <= self.shape[d]` for `d != dim`; backward additionally requires `src.shape == index.shape` and floating-point dtype.
 - Overlap: outputs must have no internal stride overlap; except exact inplace (`output` matching `self` address/shape/stride), outputs must not partially alias `self`, `src`, or `index`.
+- Index contract: callers must guarantee that every valid index satisfies `0 <= index[...] < self.size(dim)`; negative or out-of-range indices violate this precondition (the same zero-host-synchronization contract as cuSPARSE / PyTorch NPU).
 - PyTorch integration: `sparse/scatter_reduce_prod/torch_extension/` provides `PrivateUse1` (`aten::scatter_reduce.two` / `two_out` / `_.two`), `AutogradPrivateUse1`, and `DECEMBER_NPU_ADAPTER`; `Ascend/op-plugin` dispatch is submitted in the companion PR to `op_plugin/ops/opapi/ScatterReduceKernelNpuOpApi.cpp`.
+
+#### Return Values
+
+| Return Value | Meaning |
+|--------------|---------|
+| `ACL_SPARSE_STATUS_SUCCESS` | Operation completed successfully |
+| `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR` | `handle` is `nullptr` |
+| `ACL_SPARSE_STATUS_INVALID_VALUE` | Null descriptor, out-of-range arguments, mismatched shape/dtype/deviceId, illegal aliasing, or internal overlap |
+| `ACL_SPARSE_STATUS_NOT_SUPPORTED` | Unsupported dtype, or first-order backward requested for an integer dtype |
+| `ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES` | The workspace available to the operation is smaller than the value returned by the corresponding `bufferSize` query — including a `nullptr` or undersized explicitly passed `workspace`, and an undersized user-managed workspace bound to the handle via `aclsparseSetWorkspace` (the library never grows a user-managed workspace) |
+| `ACL_SPARSE_STATUS_EXECUTION_FAILED` | Kernel enqueue failed |
 
 ## Build and Test
 

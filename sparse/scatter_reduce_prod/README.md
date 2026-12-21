@@ -145,7 +145,7 @@ aclsparseStatus_t aclSparseScatterReduce_prod_backward(
 | `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR` | `handle` 为 `nullptr` |
 | `ACL_SPARSE_STATUS_INVALID_VALUE` | 描述符为空、参数越界、shape/dtype/deviceId 不一致、非法别名或内部重叠 |
 | `ACL_SPARSE_STATUS_NOT_SUPPORTED` | 不支持的 dtype 或对整数类型请求反向 |
-| `ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES` | 外部传入的 `workspaceSize` 小于 `bufferSize` 查询值 |
+| `ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES` | 算子可用工作区小于 `bufferSize` 查询值——包括显式传入的 `workspace` 为 `nullptr` 或容量不足，以及通过 `aclsparseSetWorkspace` 绑定到 handle 的用户自管工作区容量不足（库不代为扩容用户自管工作区） |
 | `ACL_SPARSE_STATUS_EXECUTION_FAILED` | Kernel 入队失败 |
 
 ## 编译与测试
