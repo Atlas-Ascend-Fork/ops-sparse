@@ -398,13 +398,18 @@ extern "C" S2DStatus Sparse2DenseGetBufferSize(const struct S2DSpMatView *matA, 
 namespace {
 
 bool CopyInputsAndSync(void *stream, void *hostBuf, const struct S2DSpMatView *matA, uint64_t primaryBytes,
-    uint64_t secondaryBytes, const int32_t *&primary, const int32_t *&secondary)
+    uint64_t secondaryBytes, const int32_t *&primary, const int32_t *&secondary, bool &cleanupSafe)
 {
+    cleanupSafe = true;
+    const auto aclStream = static_cast<aclrtStream>(stream);
     // primary（CSR rowOffsets / CSC colOffsets / COO rowInd）：lenPrimary > 0 恒成立
     //(CSR=rows+1/CSC=cols+1/COO=nnz 且 rows/cols>=1）；nnz=0 且 COO 时 lenPrimary=0 跳过
     if (primaryBytes > 0UL) {
         if (aclrtMemcpyAsync(hostBuf, primaryBytes, matA->primary, primaryBytes, ACL_MEMCPY_DEVICE_TO_HOST,
-                static_cast<aclrtStream>(stream)) != 0) {
+            aclStream) != 0) {
+            if (aclrtSynchronizeStream(aclStream) != 0) {
+                cleanupSafe = false;
+            }
             return false;
         }
     }
@@ -413,11 +418,15 @@ bool CopyInputsAndSync(void *stream, void *hostBuf, const struct S2DSpMatView *m
     if (secondaryBytes > 0UL) {
         secHost = static_cast<void *>(static_cast<int8_t *>(hostBuf) + primaryBytes);
         if (aclrtMemcpyAsync(secHost, secondaryBytes, matA->secondary, secondaryBytes, ACL_MEMCPY_DEVICE_TO_HOST,
-                static_cast<aclrtStream>(stream)) != 0) {
+            aclStream) != 0) {
+            if (aclrtSynchronizeStream(aclStream) != 0) {
+                cleanupSafe = false;
+            }
             return false;
         }
     }
-    if (aclrtSynchronizeStream(static_cast<aclrtStream>(stream)) != 0) {
+    if (aclrtSynchronizeStream(aclStream) != 0) {
+        cleanupSafe = false;
         return false;
     }
     primary = static_cast<const int32_t *>(hostBuf);
@@ -548,7 +557,12 @@ extern "C" S2DStatus Sparse2DenseValidateF3(void *stream, const struct S2DSpMatV
         const uint64_t secondaryBytes = static_cast<uint64_t>(matA->nnz) * sizeof(int32_t);
         const int32_t *primary = nullptr;
         const int32_t *secondary = nullptr;
-        if (!CopyInputsAndSync(stream, hostBuf, matA, primaryBytes, secondaryBytes, primary, secondary)) {
+        bool cleanupSafe = true;
+        if (!CopyInputsAndSync(stream, hostBuf, matA, primaryBytes, secondaryBytes, primary, secondary,
+            cleanupSafe)) {
+            if (!cleanupSafe) {
+                hostBuf = nullptr;  // DMA may still be in flight; retain buffer rather than free it.
+            }
             break;
         }
         status = Sparse2DenseValidateCoordsHost(

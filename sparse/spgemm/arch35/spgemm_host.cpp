@@ -488,7 +488,10 @@ static aclsparseStatus_t ReadDeviceResult(
         ret = aclrtMemcpyAsync(&error, sizeof(error), errorDevice, sizeof(error),
             ACL_MEMCPY_DEVICE_TO_HOST, stream);
     }
-    if (ret != ACL_SUCCESS || aclrtSynchronizeStream(stream) != ACL_SUCCESS) {
+    // Always synchronize so any already-enqueued D2H writes finish before
+    // stack variables total/regular/error go out of scope.
+    const aclError syncRet = aclrtSynchronizeStream(stream);
+    if (ret != ACL_SUCCESS || syncRet != ACL_SUCCESS) {
         OP_LOGE(kSpGemmTag, "failed to read or synchronize a device stage result, ret=%d",
             static_cast<int>(ret));
         return ACL_SPARSE_STATUS_EXECUTION_FAILED;

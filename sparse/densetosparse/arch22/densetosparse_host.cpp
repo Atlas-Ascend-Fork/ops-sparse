@@ -582,8 +582,10 @@ aclsparseStatus_t ReadAnalysisResult(aclsparseContext *context,
                                sizeof(*actualNnz), ACL_MEMCPY_DEVICE_TO_HOST,
                                context->stream);
     }
-    if (ret != ACL_SUCCESS ||
-        aclrtSynchronizeStream(context->stream) != ACL_SUCCESS) {
+    // Always synchronize: when the second copy fails, the first DMA may
+    // still be writing to the stack variable deviceStatus.
+    const aclError syncRet = aclrtSynchronizeStream(context->stream);
+    if (ret != ACL_SUCCESS || syncRet != ACL_SUCCESS) {
         OP_LOGE(kApi, "failed to copy or synchronize analysis result");
         return ACL_SPARSE_STATUS_EXECUTION_FAILED;
     }

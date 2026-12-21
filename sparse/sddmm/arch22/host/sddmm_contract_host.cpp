@@ -59,6 +59,13 @@ struct Pinned {
             (void)aclrtFreeHost(data);
         }
     }
+    void Abandon()
+    {
+        // Stream synchronization failed; intentionally retain the allocation so
+        // a possibly in-flight DMA cannot write into freed host memory.
+        data = nullptr;
+        bytes = 0;
+    }
     bool Reserve(size_t size)
     {
         if (size <= bytes) {
@@ -446,6 +453,32 @@ aclsparseStatus_t WaitForValidation(aclrtStream stream)
     return Runtime(status == ACL_SUCCESS ? destroyed : status);
 }
 
+void DrainOrAbandon(aclrtStream stream, Pinned& host)
+{
+    if (WaitForValidation(stream) != ACL_SPARSE_STATUS_SUCCESS) {
+        host.Abandon();
+    }
+}
+
+aclsparseStatus_t FinishValidation(Pinned& host, const Plan& p, const void* alpha, const void* beta,
+                                   aclDataType compute, bool pointerModeDevice, std::array<uint8_t, 16>* scalars)
+{
+    const auto* flags = static_cast<const int32_t*>(host.data);
+    for (uint64_t i = 0; i < p.flagBytes / 4; i += SddmmBudget::kFlagStrideBytes / sizeof(int32_t)) {
+        if (flags[i]) {
+            return ACL_SPARSE_STATUS_INVALID_VALUE;
+        }
+    }
+    if (scalars) {
+        if (pointerModeDevice) {
+            std::copy_n(static_cast<const uint8_t*>(host.data) + p.flagBytes, 16, scalars->data());
+        } else {
+            CopyHostScalars(alpha, beta, compute, *scalars);
+        }
+    }
+    return ACL_SPARSE_STATUS_SUCCESS;
+}
+
 aclsparseStatus_t CheckPatterns(aclsparseContext* h, aclsparseSpMatDescr* c, const Plan& p, void* buffer, bool compare,
                                 const void* alpha = nullptr, const void* beta = nullptr,
                                 aclDataType compute = ACL_FLOAT, std::array<uint8_t, 16>* scalars = nullptr,
@@ -463,10 +496,12 @@ aclsparseStatus_t CheckPatterns(aclsparseContext* h, aclsparseSpMatDescr* c, con
     auto status = aclrtMemcpyAsync(host.data, host.bytes, w + p.flags, p.flagBytes, ACL_MEMCPY_DEVICE_TO_HOST,
                                    h->stream);
     if (status != ACL_SUCCESS) {
+        DrainOrAbandon(h->stream, host);
         return Runtime(status);
     }
     const auto copied = CopyDeviceScalars(h, p, host, alpha, beta, compute, scalars != nullptr);
     if (copied != ACL_SPARSE_STATUS_SUCCESS) {
+        DrainOrAbandon(h->stream, host);
         return copied;
     }
     if (ready) {
@@ -474,30 +509,25 @@ aclsparseStatus_t CheckPatterns(aclsparseContext* h, aclsparseSpMatDescr* c, con
         // waits for this earlier validation event, including without row hints. Thus
         // host wake-up latency overlaps computation without weakening errors.
         if (!scalars || !pendingFlags || h->pointerMode != ACL_SPARSE_POINTER_MODE_HOST) {
+            DrainOrAbandon(h->stream, host);
             return ACL_SPARSE_STATUS_INVALID_VALUE;
         }
         CopyHostScalars(alpha, beta, compute, *scalars);
         *pendingFlags = static_cast<const int32_t*>(host.data);
-        return Runtime(aclrtRecordEvent(ready, h->stream));
+        const auto recorded = aclrtRecordEvent(ready, h->stream);
+        if (recorded != ACL_SUCCESS) {
+            DrainOrAbandon(h->stream, host);
+            return Runtime(recorded);
+        }
+        return ACL_SPARSE_STATUS_SUCCESS;
     }
     const auto waited = WaitForValidation(h->stream);
     if (waited != ACL_SPARSE_STATUS_SUCCESS) {
+        host.Abandon();
         return waited;
     }
-    const auto* flags = static_cast<const int32_t*>(host.data);
-    for (uint64_t i = 0; i < p.flagBytes / 4; i += SddmmBudget::kFlagStrideBytes / sizeof(int32_t)) {
-        if (flags[i]) {
-            return ACL_SPARSE_STATUS_INVALID_VALUE;
-        }
-    }
-    if (scalars) {
-        if (h->pointerMode == ACL_SPARSE_POINTER_MODE_DEVICE) {
-            std::copy_n(static_cast<uint8_t*>(host.data) + p.flagBytes, 16, scalars->data());
-        } else {
-            CopyHostScalars(alpha, beta, compute, *scalars);
-        }
-    }
-    return ACL_SPARSE_STATUS_SUCCESS;
+    return FinishValidation(host, p, alpha, beta, compute,
+                            h->pointerMode == ACL_SPARSE_POINTER_MODE_DEVICE, scalars);
 }
 
 aclsparseStatus_t Pack(const aclsparseDnMatDescr* d, aclsparseOperation_t op, uint32_t rows, uint32_t cols,
