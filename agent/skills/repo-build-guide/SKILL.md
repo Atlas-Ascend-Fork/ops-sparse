@@ -20,11 +20,12 @@ bash build.sh --ops={op_name} --soc={soc_version}
 ```
 
 参数说明：
-- `--ops`：算子目录名（snake_case），如 `spmv`、`spmm`。支持逗号分隔多算子：`--ops=spmv,spmm`
+
+- `--ops`：算子目录名（snake_case），如 `spmv`、`spmm`。支持逗号分隔多算子：`--ops=spmv,spmm`，须在一行内给出且至少包含一个非空算子名
 - `--soc`：芯片版本号（小写），如 `ascend910b`、`ascend950`
-- `--device=<id>`：指定测试运行的 NPU 设备 ID（默认 0），如 `--device=1`
-- `--run`：编译后运行测试
-- `--pkg`：编译后打包 run 包
+- `--device=<id>`：指定测试运行的 NPU 设备 ID（非负整数，默认 0），须与 `--run` 同用，如 `--device=1`
+- `--run`：编译后运行测试；与 `--pkg`、`--torch_extension` 互斥
+- `--pkg`：编译后打包 run 包；与 `--run`、`--torch_extension` 互斥
 - `--torch_extension`：构建 Torch Extension wheel，可配合 `--ops` 指定算子；不能与 `--run` 或 `--pkg` 同用。
 
 ### 编译全量
