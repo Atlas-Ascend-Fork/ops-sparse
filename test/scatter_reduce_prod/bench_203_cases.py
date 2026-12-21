@@ -314,7 +314,10 @@ def _parse_args():
     parser.add_argument("--start", type=int, default=0)
     parser.add_argument("--end", type=int, default=203)
     parser.add_argument("--output", type=Path, required=True)
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.batch_size < 1 or args.repeat < 1 or args.warmup < 0:
+        parser.error("batch-size and repeat must be positive, warmup must be non-negative")
+    return args
 
 
 def _log_summary_and_failures(summary, fails):
@@ -378,12 +381,16 @@ def main():
     frozen = perf_mod.read_cases(args.test_dir / "official_performance.json", args.case_index)
     if not args.case_index:
         frozen = [r for r in frozen if args.start <= int(r.get("case_index", -1)) < args.end]
+    if not frozen:
+        raise SystemExit("No benchmark cases selected")
     gpu_base = load_gpu_baseline(args.test_dir / "performance" / "gpu_performance_Reduce_prod.csv")
 
     mods = (harness_mod, perf_mod, scatter_mod)
     cfg = (args.device, args.warmup, args.repeat, args.skip_event)
     out_rows, fails = _run_all_batches(mods, frozen, cfg, args.batch_size, gpu_base)
 
+    if not out_rows:
+        raise SystemExit("No benchmark phases measured")
     ratios = [r.get("kernel_ratio", 0.0) for r in out_rows]
     summary = {
         "total_phases": len(out_rows),
