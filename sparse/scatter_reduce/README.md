@@ -10,6 +10,14 @@
 
 通过 `aclSparseScatterReduceGetWorkspaceSize` 查询大小并使用 `aclsparseSetWorkspace` 绑定工作区。工作区与张量存储必须保持到流执行完成。使用 `aclSparseScatterReduceSetDeterministic` 选择固定顺序路径。
 
+## gather / zero 扩展接口
+
+`aclSparseScatterGather` 与 `aclSparseScatterZero` 使用与 `sum`/`mean` 相同的 `aclsparseScatterReduceTensor` 描述符与流契约：提交至 handle 的流并异步执行，越界索引通过设备执行错误报告。两接口按顺序执行两层校验。第一层先做 handle 与流检查：handle 为 nullptr 返回 `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR`；handle 不是本库合法句柄或流为 nullptr 返回 `ACL_SPARSE_STATUS_NOT_INITIALIZED`。其余参数前置校验任一失败返回 `ACL_SPARSE_STATUS_INVALID_VALUE`：`self`/`index`/`output` 描述符非法（rank 越界、stride 为负或容量不足）、`dim` 越界、非空 `index` 不是 INT64 类型或其 rank 与 `self` 不一致；以下三项尺寸/边界检查仅在 `index` 非空时执行——非归约轴 `index` 尺寸超过 `self` 对应轴尺寸、归约轴 `self` 尺寸为 0、归约轴 `index` 尺寸达到 UINT32_MAX（`index` 为空时这组检查整体跳过，各接口的空 `index` 行为见下文）。通过前置校验后，第二层才校验元素类型、维数与总数：仅支持 FP32/FP16/BF16 元素类型与二维张量，且 `index` 元素总数超过 UINT32_MAX 时返回 `ACL_SPARSE_STATUS_NOT_SUPPORTED`。两层次序不可颠倒：例如 `dim` 为 0 且 `index.shape` 为 `[2³²−1, 2]` 时，元素总数虽已超过 UINT32_MAX，但归约轴尺寸达到 UINT32_MAX，前置校验直接返回 `INVALID_VALUE`；元素类型不属于 FP32/FP16/BF16、张量不是二维、或元素总数超过 UINT32_MAX 时均返回 `NOT_SUPPORTED`。
+
+`aclSparseScatterGather(handle, self, dim, index, output)` 按 `index` 逐元素沿 `dim` 轴从 `self` 选取源元素写入 `output`。进入两层校验之前，入口先做一项前置检查（早于 handle/流检查）：`output` 或 `index` 为 nullptr、或两者 rank 不同，返回 `ACL_SPARSE_STATUS_INVALID_VALUE`——该检查与 `index` 是否为空无关，`index` 为空时同样执行；`index` 非空时还须与 `output` 逐维同形，且 `index` 与 `output` 均不得与 `self` 共享存储，否则返回 `ACL_SPARSE_STATUS_INVALID_VALUE`——形状一致与存储混叠均仅在 `index` 非空时才校验。`dim` 为 0 时 `output[r][c] = self[index[r][c]][c]`，`dim` 为 1 时 `output[r][c] = self[r][index[r][c]]`；索引取值以 `self` 在该轴的尺寸为界，越界触发设备执行错误。`index` 元素数为 0 时不启动内核、不写 `output` 并直接返回成功；此时跳过的是第二层的元素类型、维数、总数校验、逐维形状同形检查，以及第一层中针对 `index` 的检查项（INT64 类型、rank 与 `self` 一致、尺寸/边界检查）——描述符合法性、设备一致性、`output` 与 `self` 的元素类型一致、`dim` 合法性与入口 rank 前置检查仍照常执行。
+
+`aclSparseScatterZero(handle, self, dim, index, output)` 将 `index` 命中的输出位置置零，未命中位置保留 `self` 的对应元素值；`output` 必须与 `self` rank 相同且逐维同形（第一层校验，`index` 为空时同样执行），否则返回 `ACL_SPARSE_STATUS_INVALID_VALUE`。存储混叠方面，`output` 允许与 `self` 共享存储（原地置零），但要求 self 尺寸大于 1 的每个轴上两者步长一致，否则返回同一错误码；`index` 非空时 `output` 不得与 `index` 共享存储。与 `aclSparseScatterGather` 不同，`index` 元素数为 0 时本接口并不短路：置零内核仍提交至 handle 的流并异步执行，把 `output` 的每个位置写为 `self` 的对应元素值——没有命中位置时即得到 `self` 的完整副本，该写入遵循与 `sum`/`mean` 相同的异步流契约。`self` 元素数为 0 时在第一层校验全部通过后直接返回成功：不启动内核、不写 `output`，第二层的元素类型、维数、总数校验亦不执行；注意只要 `index` 非空，`self` 的任何零尺寸轴都会在第一层被拒绝（归约轴尺寸为 0，或非归约轴 `index` 尺寸超过 `self`，均返回 `INVALID_VALUE`），因此能走到该捷径的调用其 `index` 必为空——此时无论零尺寸轴是否为归约轴，都经该捷径返回成功。FP32 路径不需要额外工作区；FP16/BF16 路径要求句柄工作区提供每输出元素 4 字节的命中计数，须经 `aclsparseSetWorkspace` 预先绑定，工作区缺失或不足时返回 `ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES`。
+
 ## 构建和 Torch 注册
 
 在与工具链配套的 CANN 环境中构建 Release。
