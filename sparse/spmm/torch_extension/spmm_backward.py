@@ -21,7 +21,9 @@ import torch
 from torch._C import _jit_get_operation as get_aten_operation
 from torch.multiprocessing.reductions import StorageWeakRef
 
-from ...matmul.dispatch import COO_TO_CSR_SCHEMA, coo_to_csr_indices, index_conversion_available
+from ...matmul.dispatch import (
+    COO_TO_CSR_SCHEMA, coalesce_spmm, coo_to_csr_indices, index_conversion_available,
+)
 
 
 _COO_INDICES, _ = get_aten_operation("aten::_indices")
@@ -301,6 +303,8 @@ def _scales(request):
 def _as_csr(tensor):
     if tensor.layout == torch.sparse_csr:
         return tensor
+    if tensor.layout == torch.sparse_coo:
+        tensor = coalesce_spmm(tensor)
     return tensor.to_sparse_csr()
 
 
@@ -420,7 +424,7 @@ def _sparse_left_gradient(request, gradient, scale):
     # 先 coalesce，会为每个重复坐标计算同一梯度并重建带重复项的稀疏梯度，后续累加会
     # 重复求和。这里先 coalesce，让梯度在唯一坐标上计算并返回正确的稀疏结构。
     if sparse.layout == torch.sparse_coo and not sparse.is_coalesced():
-        sparse = sparse.coalesce()
+        sparse = coalesce_spmm(sparse)
     dense = request.mat2.detach()
     if request.schema == "aten::_sparse_addmm":
         values = _sampled_product(gradient, dense.mH, sparse, scale)
@@ -432,7 +436,7 @@ def _sparse_right_gradient(request, gradient, scale):
     dense = request.mat1.detach()
     sparse = request.mat2.detach()
     if sparse.layout == torch.sparse_coo and not sparse.is_coalesced():
-        sparse = sparse.coalesce()
+        sparse = coalesce_spmm(sparse)
     if request.schema == "aten::_sparse_addmm":
         values = _sampled_product(dense.mH, gradient, sparse, scale)
         return _rebuild_sparse(sparse, values)

@@ -231,6 +231,31 @@ def test_sparse_csr_gradient_accumulates_across_branches():
     torch.testing.assert_close(mat2_other.grad.cpu(), mat2.grad.cpu(), rtol=1e-4, atol=1e-4)
 
 
+@pytest.mark.parametrize("sparse_left", (True, False))
+def test_spmm_complex_coo_duplicate_gradients(sparse_left):
+    indices = torch.tensor([[1, 0, 1, 0, 0], [2, 1, 2, 0, 1]])
+    values = torch.tensor([2 + 3j, 1j, -2 - 3j, 2 + 0j, 2j], dtype=torch.complex64)
+    sparse = torch.sparse_coo_tensor(indices, values, (2, 3)).to(DEVICE).requires_grad_()
+    matrix = torch.tensor([[2 + 0j, 3j, 0], [0, 0, 0]], dtype=torch.complex64, requires_grad=True)
+    shape = (3, 2) if sparse_left else (2, 2)
+    source = (torch.arange(shape[0] * shape[1]).reshape(shape) + 2j).requires_grad_()
+    dense = source.detach().to(DEVICE).requires_grad_()
+
+    result = torch.sparse.mm(sparse, dense) if sparse_left else torch.sparse.mm(dense, sparse)
+    expected = matrix @ source if sparse_left else source @ matrix
+    upstream = torch.full_like(expected, 1 - 2j)
+    grad_a, grad_x = torch.autograd.grad(result, (sparse, dense), upstream.to(DEVICE))
+    ref_a, ref_x = torch.autograd.grad(expected, (matrix, source), upstream)
+    torch.testing.assert_close(result.cpu(), expected)
+    torch.testing.assert_close(grad_x.cpu(), ref_x)
+    # A cancelled entry remains a stored coordinate with its own gradient.
+    assert grad_a.layout == torch.sparse_coo
+    grad_a = grad_a.cpu().coalesce()
+    rows, cols = torch.tensor([[0, 0, 1], [0, 1, 2]])
+    torch.testing.assert_close(grad_a.indices(), torch.stack((rows, cols)))
+    torch.testing.assert_close(grad_a.values(), ref_a[rows, cols])
+
+
 def test_sparse_csr_gradient_accumulates_across_repeated_backward():
     """Repeated backward must add a CSR VJP into the existing sparse grad."""
     mat1, mat2, gradient = make_complex_backward_operands()

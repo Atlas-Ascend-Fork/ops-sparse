@@ -27,6 +27,8 @@ from torch._C import _jit_get_operation as get_aten_operation
 _SUPPORTED_SPARSE = (torch.sparse_coo, torch.sparse_csr, torch.sparse_csc)
 COO_TO_CSR_SCHEMA = "_convert_indices_from_coo_to_csr"
 coo_to_csr_indices, _ = get_aten_operation("aten::" + COO_TO_CSR_SCHEMA)
+_COO_INDICES, _ = get_aten_operation("aten::_indices")
+_COO_VALUES, _ = get_aten_operation("aten::_values")
 BACKWARD_HELPER_KEYS = {
     "sparse_mask": ("SparsePrivateUse1", "SparseCsrPrivateUse1"),
     "add.out": ("SparsePrivateUse1", "SparseCsrPrivateUse1"),
@@ -126,13 +128,29 @@ def _route(request):
     return route, left == "dense" and right == "sparse"
 
 
+def coalesce_spmm(tensor):
+    """Coalesce a COO matrix inside the SpMM forward or first-order backward."""
+    if tensor.is_coalesced():
+        return tensor
+    if tensor.device.type not in ("npu", "privateuseone") or tensor.dtype != torch.complex64:
+        return tensor.coalesce()
+    if tensor.dim() != 2 or tensor.sparse_dim() != 2:
+        return tensor.coalesce()
+    # NPU CoalesceSparse accepts FP32 but not complex64. Keep both components
+    # in one dense value dimension so they share the same sort and reduction.
+    values = torch.view_as_real(_COO_VALUES(tensor).resolve_conj().resolve_neg())
+    pairs = torch.sparse_coo_tensor(_COO_INDICES(tensor), values, (*tensor.shape, 2)).coalesce()
+    return torch.sparse_coo_tensor(
+        pairs.indices(), torch.view_as_complex(pairs.values().contiguous()), tensor.shape, is_coalesced=True
+    )
+
+
 def _csr(tensor):
     if tensor.layout == torch.sparse_csr:
         return tensor
-    # COO duplicates must be summed before CSR conversion. These public ATen
-    # conversions preserve autograd semantics where the backend supports them.
+    # COO duplicates must be summed before CSR conversion.
     if tensor.layout == torch.sparse_coo:
-        tensor = tensor.coalesce()
+        tensor = coalesce_spmm(tensor)
         if (tensor.dim() == 2 and tensor.sparse_dim() == 2 and
                 index_conversion_available(tensor, COO_TO_CSR_SCHEMA)):
             rows, columns = tensor.indices().unbind(0)
