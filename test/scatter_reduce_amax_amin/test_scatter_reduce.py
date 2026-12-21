@@ -320,6 +320,18 @@ class TestScatterReduceAmaxAminNpu(unittest.TestCase):
         self.assertEqual(payload["amax"], [4.0, 2.0, 5.0])
         self.assertEqual(payload["amin"], [1.0, 2.0, 3.0])
 
+    def test_high_rank_inplace_source_alias(self):
+        for rank, reduce in itertools.product((9, 16), ("amax", "amin")):
+            with self.subTest(rank=rank, reduce=reduce):
+                shape = (2,) * rank
+                src = torch.arange(1, 2 ** rank + 1, dtype=torch.float32).reshape(shape)
+                # Both rows must read the original source when it aliases the output.
+                swap = torch.ones(shape, dtype=torch.int64)
+                swap[1].zero_()
+                aliased = src.to(self.device)
+                aliased.scatter_reduce_(0, swap.to(self.device), aliased, reduce, include_self=False)
+                torch.testing.assert_close(aliased.cpu(), src.flip(0), rtol=0, atol=0)
+
     def test_inplace_autograd_shape_mismatch_preserves_input(self):
         for reduce in ("amax", "amin"):
             base = torch.tensor([1.0, 2.0], device=self.device, requires_grad=True)
