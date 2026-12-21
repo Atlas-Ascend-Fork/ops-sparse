@@ -81,12 +81,17 @@ def _validate_out_requires_grad(self, src, out):
         )
 
 
+def _autograd_view_base(tensor):
+    # PyTorch exposes no public API to retrieve the autograd base of a view.
+    return getattr(tensor, "_base", None)
+
+
 def _check_inplace_autograd_legal(self):
     check_fn = getattr(_get_ext(), "check_inplace_autograd", None)
     if callable(check_fn):
         check_fn(self)
         return
-    base = getattr(self, "_base", None)
+    base = _autograd_view_base(self)
     if base is not None and self.requires_grad:
         if self.grad_fn is None and base.requires_grad:
             raise RuntimeError(
@@ -153,16 +158,20 @@ class _ScatterReduceAutogradFn(torch.autograd.Function):
     """Fused NPU first-order autograd matching PyTorch 2.10 FunctionsManual.cpp:6754-6772."""
 
     @staticmethod
-    def forward(ctx, self, dim, index, src, reduce, include_self, is_inplace):
+    def forward(ctx, self, dim, index, src, reduce, include_self, is_inplace, logical_shape=None):
+        dirty_self = self
+        if logical_shape is not None:
+            self = self.view(logical_shape)
+        ctx.logical_shape = logical_shape
         needs_grad = bool(ctx.needs_input_grad[0] or ctx.needs_input_grad[3])
-        _validate_autograd_preconditions(self, index, src, is_inplace, needs_grad)
+        _validate_autograd_preconditions(dirty_self, index, src, is_inplace, needs_grad)
         ext = _get_ext()
         if is_inplace:
             self_saved = ext.clone_strided(self.detach()) if needs_grad else None
             src_saved = ext.clone_strided(src.detach()) if (needs_grad and _may_overlap(self, src)) else src
             idx_saved = ext.clone_strided(index.detach()) if (needs_grad and _may_overlap(self, index)) else index
             ext.scatter_reduce_inplace_two(self, dim, idx_saved, src_saved, reduce, include_self, False)
-            ctx.mark_dirty(self)
+            ctx.mark_dirty(dirty_self)
             out = self
         else:
             self_saved = self if needs_grad else None
@@ -174,12 +183,16 @@ class _ScatterReduceAutogradFn(torch.autograd.Function):
         ctx.reduce = reduce
         ctx.include_self = include_self
         if needs_grad:
-            ctx.save_for_backward(self_saved, idx_saved, src_saved, out)
-        return out
+            ctx.save_for_backward(self_saved, idx_saved, src_saved,
+                                  dirty_self if logical_shape is not None else out)
+        return dirty_self if logical_shape is not None else out
 
     @staticmethod
     def backward(ctx, grad_output):
         self_saved, index, src, out = ctx.saved_tensors
+        if ctx.logical_shape is not None:
+            grad_output = grad_output.view(ctx.logical_shape)
+            out = out.detach().view(ctx.logical_shape)
         need_self = bool(ctx.needs_input_grad[0])
         need_src = bool(ctx.needs_input_grad[3])
         grad_self, grad_src = _get_ext().scatter_reduce_backward(
@@ -195,7 +208,7 @@ class _ScatterReduceAutogradFn(torch.autograd.Function):
             need_src,
         )
         grads = (
-            grad_self if need_self else None,
+            (grad_self.view(-1) if ctx.logical_shape is not None else grad_self) if need_self else None,
             None,
             None,
             grad_src if need_src else None,
@@ -203,13 +216,28 @@ class _ScatterReduceAutogradFn(torch.autograd.Function):
             None,
             None,
         )
-        return grads
+        return grads + (None,) if len(ctx.needs_input_grad) == 8 else grads
+
+
+def _flatten_high_rank_view(self):
+    if self.dim() <= 8 or _autograd_view_base(self) is None:
+        return None
+    try:
+        return self.view(-1)
+    except RuntimeError:
+        return None
 
 
 def _dispatch_autograd(self, dim, index, src, reduce, include_self, is_inplace):
     if torch.is_grad_enabled() and (self.requires_grad or src.requires_grad):
         if is_inplace:
             _check_inplace_autograd_legal(self)
+            flat_self = _flatten_high_rank_view(self)
+            if flat_self is not None:
+                _ScatterReduceAutogradFn.apply(
+                    flat_self, dim, index, src, reduce, include_self, True, tuple(self.shape)
+                )
+                return self
         return _ScatterReduceAutogradFn.apply(self, dim, index, src, reduce, include_self, is_inplace)
     if is_inplace:
         _get_ext().scatter_reduce_inplace_two(self, dim, index, src, reduce, include_self)

@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -83,25 +84,22 @@ public:
         const int64_t *shapePtr = (ndim > 0) ? t.sizes().data() : nullptr;
         const int64_t *stridePtr = (ndim > 0) ? t.strides().data() : nullptr;
         void *dataPtr = (t.numel() > 0) ? t.data_ptr() : nullptr;
-        ACLSPARSE_CHECK(aclsparseCreateTensorDescr(
-            &descr_, ndim, shapePtr, stridePtr, dt, static_cast<int32_t>(t.device().index()), dataPtr));
-    }
-
-    ~AclTensorDescrGuard()
-    {
-        if (descr_ != nullptr) {
-            (void)aclsparseDestroyTensorDescr(descr_);
+        size_t available = 0;
+        if (t.numel() != 0) {
+            const size_t bytes = t.storage().nbytes();
+            const auto offset = static_cast<size_t>(t.storage_offset());
+            TORCH_CHECK(offset < bytes / t.element_size(), "scatter_reduce(): invalid storage offset");
+            available = bytes - offset * t.element_size();
         }
+        descr_ = {dataPtr, shapePtr, stridePtr, ndim, dt, static_cast<int32_t>(t.device().index()),
+                  available};
     }
 
-    AclTensorDescrGuard(const AclTensorDescrGuard &) = delete;
-    AclTensorDescrGuard &operator=(const AclTensorDescrGuard &) = delete;
-
-    aclsparseTensorDescr_t get() const { return descr_; }
-    aclsparseConstTensorDescr_t constGet() const { return descr_; }
+    const aclsparseScatterReduceTensor* get() const { return &descr_; }
+    const aclsparseScatterReduceTensor* constGet() const { return &descr_; }
 
 private:
-    aclsparseTensorDescr_t descr_ = nullptr;
+    aclsparseScatterReduceTensor descr_{};
 };
 
 int64_t ValidateCommonInputs(
@@ -271,13 +269,13 @@ std::pair<at::Tensor, at::Tensor> RunBackwardProdCore(
         AclTensorDescrGuard selfD(selfRef);
         AclTensorDescrGuard indexD(index);
         AclTensorDescrGuard srcD(src);
-        std::unique_ptr<AclTensorDescrGuard> gsD;
-        std::unique_ptr<AclTensorDescrGuard> gsrcD;
+        std::optional<AclTensorDescrGuard> gsD;
+        std::optional<AclTensorDescrGuard> gsrcD;
         if (needGradSelf) {
-            gsD = std::make_unique<AclTensorDescrGuard>(gradSelf);
+            gsD.emplace(gradSelf);
         }
         if (needGradSrc) {
-            gsrcD = std::make_unique<AclTensorDescrGuard>(gradSrc);
+            gsrcD.emplace(gradSrc);
         }
 
         size_t wsBytes = 0U;

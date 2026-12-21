@@ -37,6 +37,13 @@ _STATUS_SUCCESS = 0
 _STATUS_NOT_SUPPORTED = 8
 
 
+class _TensorView(ctypes.Structure):
+    _fields_ = [("data", ctypes.c_void_p), ("shape", ctypes.POINTER(ctypes.c_int64)),
+                ("strides", ctypes.POINTER(ctypes.c_int64)), ("rank", ctypes.c_int64),
+                ("dtype", ctypes.c_int32), ("device", ctypes.c_int32),
+                ("storage_bytes", ctypes.c_size_t)]
+
+
 @lru_cache(maxsize=1)
 def _load_lib():
     lib_dir = os.environ.get("OPS_SPARSE_LIB_DIR", "")
@@ -56,7 +63,6 @@ def _load_lib():
     c_vp = ctypes.c_void_p
     c_i32 = ctypes.c_int32
     c_i64 = ctypes.c_int64
-    c_i64_p = ctypes.POINTER(ctypes.c_int64)
     c_bool = ctypes.c_bool
 
     lib.aclsparseCreate.argtypes = [ctypes.POINTER(c_vp)]
@@ -66,26 +72,16 @@ def _load_lib():
     lib.aclsparseSetStream.argtypes = [c_vp, c_vp]
     lib.aclsparseSetStream.restype = c_i32
 
-    lib.aclSparseCreateTensorDescr.argtypes = [
-        ctypes.POINTER(c_vp), c_i32, c_i64_p, c_i64_p, c_i32, c_vp, c_i64, c_i32
-    ]
-    lib.aclSparseCreateTensorDescr.restype = c_i32
-    lib.aclSparseCreateConstTensorDescr.argtypes = [
-        ctypes.POINTER(c_vp), c_i32, c_i64_p, c_i64_p, c_i32, c_vp, c_i64, c_i32
-    ]
-    lib.aclSparseCreateConstTensorDescr.restype = c_i32
-    lib.aclSparseDestroyTensorDescr.argtypes = [c_vp]
-    lib.aclSparseDestroyTensorDescr.restype = c_i32
-
     for sym in ("aclSparseScatterReduce_amax", "aclSparseScatterReduce_amin"):
         fn = getattr(lib, sym)
-        fn.argtypes = [c_vp, c_vp, c_i64, c_vp, c_vp, c_bool, c_vp]
+        fn.argtypes = [c_vp, ctypes.POINTER(_TensorView), c_i64, ctypes.POINTER(_TensorView),
+                       ctypes.POINTER(_TensorView), c_bool, ctypes.POINTER(_TensorView)]
         fn.restype = c_i32
 
     return lib
 
 
-def _make_descr(lib, tensor: torch.Tensor, const: bool):
+def _make_view(tensor: torch.Tensor):
     ndim = tensor.dim()
     if ndim > 0:
         arr_t = ctypes.c_int64 * ndim
@@ -97,12 +93,10 @@ def _make_descr(lib, tensor: torch.Tensor, const: bool):
     acl_dt = _ACL_DTYPE.get(tensor.dtype, -1)
     data_ptr = ctypes.c_void_p(tensor.data_ptr()) if tensor.numel() > 0 else ctypes.c_void_p(0)
     dev_id = tensor.device.index if tensor.device.type == "npu" else -1
-    descr = ctypes.c_void_p()
-    fn = lib.aclSparseCreateConstTensorDescr if const else lib.aclSparseCreateTensorDescr
-    st = fn(ctypes.byref(descr), ndim, shape_arr, stride_arr, acl_dt, data_ptr, 0, dev_id)
-    if st != _STATUS_SUCCESS:
-        raise RuntimeError(f"aclSparseCreateTensorDescr failed with status {st}")
-    return descr
+    storage_bytes = 0
+    if tensor.numel():
+        storage_bytes = tensor.untyped_storage().nbytes() - tensor.storage_offset() * tensor.element_size()
+    return _TensorView(data_ptr, shape_arr, stride_arr, ndim, acl_dt, dev_id, storage_bytes)
 
 
 def _move_preserving_strided_padding(tensor: torch.Tensor, device: str):
@@ -172,31 +166,25 @@ def _invoke_native_kernel(lib, native_fn, symbol, spec, tensors, dim, include_se
     if st != _STATUS_SUCCESS:
         raise RuntimeError(f"aclsparseCreate failed: {st}")
 
-    descrs = []
     try:
         stream_ptr = ctypes.c_void_p(torch.npu.current_stream(device_id).npu_stream)
         st = lib.aclsparseSetStream(handle, stream_ptr)
         if st != _STATUS_SUCCESS:
             raise RuntimeError(f"aclsparseSetStream failed: {st}")
 
-        d_self = _make_descr(lib, self_npu, const=True)
-        descrs.append(d_self)
-        d_idx = _make_descr(lib, idx_npu, const=True)
-        descrs.append(d_idx)
-        d_src = _make_descr(lib, src_npu, const=True)
-        descrs.append(d_src)
-        d_out = _make_descr(lib, out_npu, const=False)
-        descrs.append(d_out)
+        d_self = _make_view(self_npu)
+        d_idx = _make_view(idx_npu)
+        d_src = _make_view(src_npu)
+        d_out = _make_view(out_npu)
 
-        st = native_fn(handle, d_self, int(dim), d_idx, d_src, include_self, d_out)
+        st = native_fn(handle, ctypes.byref(d_self), int(dim), ctypes.byref(d_idx), ctypes.byref(d_src),
+                       include_self, ctypes.byref(d_out))
         if spec.get("category") == "invalid":
             _check_invalid_reason(spec, st, self_npu, idx_npu, src_npu, dim)
         if st != _STATUS_SUCCESS:
             raise RuntimeError(f"{symbol} failed with aclsparseStatus_t={st}")
         torch.npu.synchronize(device_id)
     finally:
-        for d in descrs:
-            lib.aclSparseDestroyTensorDescr(d)
         lib.aclsparseDestroy(handle)
 
 
@@ -254,17 +242,12 @@ def execute(name, spec, data, device_id):
     return (out_npu,)
 
 
-def _destroy_descrs(lib, descrs):
-    for d in descrs:
-        lib.aclSparseDestroyTensorDescr(d)
-
-
 def _create_native_descrs(lib, self_t, idx_t, src_t, out_t):
     return (
-        _make_descr(lib, self_t, const=True),
-        _make_descr(lib, idx_t, const=True),
-        _make_descr(lib, src_t, const=True),
-        _make_descr(lib, out_t, const=False),
+        _make_view(self_t),
+        _make_view(idx_t),
+        _make_view(src_t),
+        _make_view(out_t),
     )
 
 
@@ -290,7 +273,6 @@ def prepare(name, spec, data, device_id):
     state = {}
 
     def reset(phase):
-        _destroy_descrs(lib, state.get("descrs", ()))
         state.clear()
         self_work = self_orig.clone()
         out_work = self_work if spec.get("entry") == "inplace" else torch.empty_like(self_work)
@@ -301,12 +283,12 @@ def prepare(name, spec, data, device_id):
 
     def forward():
         d_self, d_idx, d_src, d_out = state["descrs"]
-        st = native_fn(handle, d_self, dim, d_idx, d_src, include_self, d_out)
+        st = native_fn(handle, ctypes.byref(d_self), dim, ctypes.byref(d_idx), ctypes.byref(d_src),
+                       include_self, ctypes.byref(d_out))
         if st != _STATUS_SUCCESS:
             raise RuntimeError(f"{symbol} failed with {st}")
 
     def close():
-        _destroy_descrs(lib, state.get("descrs", ()))
         state.clear()
         lib.aclsparseDestroy(handle)
 

@@ -19,12 +19,13 @@
 #include "log/log.h"
 #include "cann_ops_sparse.h"
 #include "aclsparse_handle_internal.h"
-#include "aclsparse_descr_internal.h"
 #include "aclsparse_host_utils.h"
+#include "scatter_reduce_tensor_log.h"
 #include "scatter_reduce_prod_tiling_data.h"
 #include "scatter_reduce_prod_kernel.h"
 
 namespace {
+using scatter_reduce_common::TensorMeta;
 
 using namespace scatter_reduce_prod;
 
@@ -128,26 +129,7 @@ aclsparseStatus_t ValidateHandle(aclsparseHandle_t handle, aclsparseContext *&ct
     return ACL_SPARSE_STATUS_SUCCESS;
 }
 
-aclsparseStatus_t ValidateTensorDescr(
-    const char *name, aclsparseConstTensorDescr_t descr, const aclsparseTensorDescr *&out)
-{
-    if (descr == nullptr) {
-        OP_LOGE(kTag, "%s descriptor is nullptr", name);
-        return ACL_SPARSE_STATUS_INVALID_VALUE;
-    }
-    if (descr->signature != kTensorSignature) {
-        OP_LOGE(kTag, "%s descriptor has invalid signature", name);
-        return ACL_SPARSE_STATUS_INVALID_VALUE;
-    }
-    if (descr->ndim < 0 || descr->ndim > kMaxTensorDims) {
-        OP_LOGE(kTag, "%s ndim=%d out of range [0, %d]", name, descr->ndim, kMaxTensorDims);
-        return ACL_SPARSE_STATUS_INVALID_VALUE;
-    }
-    out = descr;
-    return ACL_SPARSE_STATUS_SUCCESS;
-}
-
-bool HasInternalOverlap(const aclsparseTensorDescr *t)
+bool HasInternalOverlap(const TensorMeta *t)
 {
     if (t->numel <= 1 || t->ndim <= 0) {
         return false;
@@ -173,7 +155,7 @@ bool HasInternalOverlap(const aclsparseTensorDescr *t)
     return false;
 }
 
-void ComputeByteRange(const aclsparseTensorDescr *t, uint32_t elemBytes, uintptr_t &lo, uintptr_t &hi)
+void ComputeByteRange(const TensorMeta *t, uint32_t elemBytes, uintptr_t &lo, uintptr_t &hi)
 {
     if (t == nullptr || t->numel == 0 || t->data == nullptr) {
         lo = 0U;
@@ -198,7 +180,7 @@ bool RangesOverlap(uintptr_t aLo, uintptr_t aHi, uintptr_t bLo, uintptr_t bHi)
     return (aLo < bHi) && (bLo < aHi);
 }
 
-bool IsExactSameTensor(const aclsparseTensorDescr *a, const aclsparseTensorDescr *b)
+bool IsExactSameTensor(const TensorMeta *a, const TensorMeta *b)
 {
     if (a == nullptr || b == nullptr) {
         return false;
@@ -228,8 +210,8 @@ aclsparseStatus_t NormalizeDim(int32_t ndim, int64_t dim, int32_t &axis)
 }
 
 aclsparseStatus_t ValidateCommonMeta(
-    const aclsparseTensorDescr *self, int64_t dim, const aclsparseTensorDescr *index,
-    const aclsparseTensorDescr *src, const aclsparseTensorDescr *peer, bool requireFloat, DtypeMeta &meta)
+    const TensorMeta *self, int64_t dim, const TensorMeta *index,
+    const TensorMeta *src, const TensorMeta *peer, bool requireFloat, DtypeMeta &meta)
 {
     if (index->deviceId != self->deviceId || src->deviceId != self->deviceId || peer->deviceId != self->deviceId) {
         OP_LOGE(kTag, "deviceId mismatch among tensors");
@@ -264,8 +246,8 @@ aclsparseStatus_t ValidateCommonMeta(
 }
 
 aclsparseStatus_t ValidateForwardOverlap(
-    const aclsparseTensorDescr *self, const aclsparseTensorDescr *index,
-    const aclsparseTensorDescr *src, const aclsparseTensorDescr *output,
+    const TensorMeta *self, const TensorMeta *index,
+    const TensorMeta *src, const TensorMeta *output,
     uint32_t elemBytes, bool &isInplace)
 {
     if (HasInternalOverlap(output)) {
@@ -290,8 +272,8 @@ aclsparseStatus_t ValidateForwardOverlap(
 }
 
 aclsparseStatus_t ValidateForwardParams(
-    const aclsparseTensorDescr *self, int64_t dim, const aclsparseTensorDescr *index,
-    const aclsparseTensorDescr *src, const aclsparseTensorDescr *output, DtypeMeta &meta)
+    const TensorMeta *self, int64_t dim, const TensorMeta *index,
+    const TensorMeta *src, const TensorMeta *output, DtypeMeta &meta)
 {
     aclsparseStatus_t st = ValidateCommonMeta(self, dim, index, src, output, false, meta);
     if (st != ACL_SPARSE_STATUS_SUCCESS) {
@@ -311,7 +293,7 @@ aclsparseStatus_t ValidateForwardParams(
 }
 
 aclsparseStatus_t ValidateBackwardOptOutput(
-    const char *name, const aclsparseTensorDescr *ref, const aclsparseTensorDescr *opt, bool checkOverlap)
+    const char *name, const TensorMeta *ref, const TensorMeta *opt, bool checkOverlap)
 {
     if (opt == nullptr) {
         return ACL_SPARSE_STATUS_SUCCESS;
@@ -334,9 +316,9 @@ aclsparseStatus_t ValidateBackwardOptOutput(
 }
 
 aclsparseStatus_t ValidateBackwardParams(
-    const aclsparseTensorDescr *gradOut, const aclsparseTensorDescr *self, int64_t dim,
-    const aclsparseTensorDescr *index, const aclsparseTensorDescr *src,
-    const aclsparseTensorDescr *gradSelf, const aclsparseTensorDescr *gradSrc,
+    const TensorMeta *gradOut, const TensorMeta *self, int64_t dim,
+    const TensorMeta *index, const TensorMeta *src,
+    const TensorMeta *gradSelf, const TensorMeta *gradSrc,
     bool needGradSelf, bool needGradSrc, DtypeMeta &meta)
 {
     aclsparseStatus_t st = ValidateCommonMeta(self, dim, index, src, gradOut, true, meta);
@@ -361,9 +343,9 @@ aclsparseStatus_t ValidateBackwardParams(
 }
 
 SliceStrideInfo ReadSliceStrides(
-    const aclsparseTensorDescr *self, const aclsparseTensorDescr *index, const aclsparseTensorDescr *src,
-    const aclsparseTensorDescr *output, const aclsparseTensorDescr *gradOut,
-    const aclsparseTensorDescr *gradSelf, const aclsparseTensorDescr *gradSrc, int32_t d)
+    const TensorMeta *self, const TensorMeta *index, const TensorMeta *src,
+    const TensorMeta *output, const TensorMeta *gradOut,
+    const TensorMeta *gradSelf, const TensorMeta *gradSrc, int32_t d)
 {
     SliceStrideInfo info{};
     info.selfSt = self->strides[d];
@@ -419,9 +401,9 @@ void SetAxisStrides(int64_t selfDim, int64_t idxDim, const SliceStrideInfo &axis
 }
 
 void PopulateViewsAndCompress(
-    const aclsparseTensorDescr *self, const aclsparseTensorDescr *index, const aclsparseTensorDescr *src,
-    const aclsparseTensorDescr *output, const aclsparseTensorDescr *gradOut,
-    const aclsparseTensorDescr *gradSelf, const aclsparseTensorDescr *gradSrc,
+    const TensorMeta *self, const TensorMeta *index, const TensorMeta *src,
+    const TensorMeta *output, const TensorMeta *gradOut,
+    const TensorMeta *gradSelf, const TensorMeta *gradSrc,
     int32_t axis, ScatterReduceProdTilingData &t)
 {
     t.ndim = self->ndim;
@@ -745,30 +727,60 @@ aclsparseStatus_t ResolveWorkspace(
 }
 
 struct PreparedForward {
+    TensorMeta selfMeta;
+    TensorMeta indexMeta;
+    TensorMeta srcMeta;
+    TensorMeta outputMeta;
     aclsparseContext *ctx = nullptr;
-    const aclsparseTensorDescr *self = nullptr;
-    const aclsparseTensorDescr *index = nullptr;
-    const aclsparseTensorDescr *src = nullptr;
-    const aclsparseTensorDescr *output = nullptr;
+    const TensorMeta *self = nullptr;
+    const TensorMeta *index = nullptr;
+    const TensorMeta *src = nullptr;
+    const TensorMeta *output = nullptr;
     DtypeMeta meta{};
     ScatterReduceProdTilingData tiling{};
 };
 
+template <typename Prepared>
+aclsparseStatus_t PrepareInputViews(const aclsparseScatterReduceTensor* selfDescr,
+                                    const aclsparseScatterReduceTensor* indexDescr,
+                                    const aclsparseScatterReduceTensor* srcDescr, Prepared& prep, const char* api)
+{
+    if (!scatter_reduce_common::InitTensorMetaWithLog(
+            prep.selfMeta, selfDescr, kMaxTensorDims, api, "self")) {
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    prep.self = &prep.selfMeta;
+    if (!scatter_reduce_common::InitTensorMetaWithLog(
+            prep.indexMeta, indexDescr, kMaxTensorDims, api, "index")) {
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    prep.index = &prep.indexMeta;
+    if (!scatter_reduce_common::InitTensorMetaWithLog(
+            prep.srcMeta, srcDescr, kMaxTensorDims, api, "src")) {
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    prep.src = &prep.srcMeta;
+    return ACL_SPARSE_STATUS_SUCCESS;
+}
+
 aclsparseStatus_t PrepareForward(
-    aclsparseHandle_t handle, aclsparseConstTensorDescr_t selfDescr, int64_t dim,
-    aclsparseConstTensorDescr_t indexDescr, aclsparseConstTensorDescr_t srcDescr,
-    bool includeSelf, aclsparseConstTensorDescr_t outDescr, PreparedForward &prep)
+    aclsparseHandle_t handle, const aclsparseScatterReduceTensor* selfDescr, int64_t dim,
+    const aclsparseScatterReduceTensor* indexDescr, const aclsparseScatterReduceTensor* srcDescr,
+    bool includeSelf, const aclsparseScatterReduceTensor* outDescr, PreparedForward &prep, const char* api)
 {
     aclsparseStatus_t st = ValidateHandle(handle, prep.ctx);
     if (st != ACL_SPARSE_STATUS_SUCCESS) {
         return st;
     }
-    if ((st = ValidateTensorDescr("self", selfDescr, prep.self)) != ACL_SPARSE_STATUS_SUCCESS ||
-        (st = ValidateTensorDescr("index", indexDescr, prep.index)) != ACL_SPARSE_STATUS_SUCCESS ||
-        (st = ValidateTensorDescr("src", srcDescr, prep.src)) != ACL_SPARSE_STATUS_SUCCESS ||
-        (st = ValidateTensorDescr("output", outDescr, prep.output)) != ACL_SPARSE_STATUS_SUCCESS) {
+    st = PrepareInputViews(selfDescr, indexDescr, srcDescr, prep, api);
+    if (st != ACL_SPARSE_STATUS_SUCCESS) {
         return st;
     }
+    if (!scatter_reduce_common::InitTensorMetaWithLog(
+            prep.outputMeta, outDescr, kMaxTensorDims, api, "output")) {
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    prep.output = &prep.outputMeta;
     st = ValidateForwardParams(prep.self, dim, prep.index, prep.src, prep.output, prep.meta);
     if (st != ACL_SPARSE_STATUS_SUCCESS) {
         return st;
@@ -809,13 +821,14 @@ void DispatchForwardKernels(
 }
 
 aclsparseStatus_t ExecuteForward(
-    aclsparseHandle_t handle, aclsparseConstTensorDescr_t selfDescr, int64_t dim,
-    aclsparseConstTensorDescr_t indexDescr, aclsparseConstTensorDescr_t srcDescr,
-    bool includeSelf, aclsparseTensorDescr_t outDescr,
+    aclsparseHandle_t handle, const aclsparseScatterReduceTensor* selfDescr, int64_t dim,
+    const aclsparseScatterReduceTensor* indexDescr, const aclsparseScatterReduceTensor* srcDescr,
+    bool includeSelf, const aclsparseScatterReduceTensor* outDescr,
     void *explicitWs, size_t explicitWsSize, bool hasExplicitWs)
 {
     PreparedForward prep{};
-    aclsparseStatus_t st = PrepareForward(handle, selfDescr, dim, indexDescr, srcDescr, includeSelf, outDescr, prep);
+    aclsparseStatus_t st = PrepareForward(handle, selfDescr, dim, indexDescr, srcDescr, includeSelf, outDescr, prep,
+        hasExplicitWs ? "aclSparseScatterReduce_prod_withWorkspace" : "aclSparseScatterReduce_prod");
     if (st != ACL_SPARSE_STATUS_SUCCESS) {
         return st;
     }
@@ -838,40 +851,55 @@ aclsparseStatus_t ExecuteForward(
 }
 
 struct PreparedBackward {
+    TensorMeta gradOutMeta;
+    TensorMeta selfMeta;
+    TensorMeta indexMeta;
+    TensorMeta srcMeta;
+    TensorMeta gradSelfMeta;
+    TensorMeta gradSrcMeta;
     aclsparseContext *ctx = nullptr;
-    const aclsparseTensorDescr *gradOut = nullptr;
-    const aclsparseTensorDescr *self = nullptr;
-    const aclsparseTensorDescr *index = nullptr;
-    const aclsparseTensorDescr *src = nullptr;
-    const aclsparseTensorDescr *gradSelf = nullptr;
-    const aclsparseTensorDescr *gradSrc = nullptr;
+    const TensorMeta *gradOut = nullptr;
+    const TensorMeta *self = nullptr;
+    const TensorMeta *index = nullptr;
+    const TensorMeta *src = nullptr;
+    const TensorMeta *gradSelf = nullptr;
+    const TensorMeta *gradSrc = nullptr;
     DtypeMeta meta{};
     ScatterReduceProdTilingData tiling{};
 };
 
 aclsparseStatus_t PrepareBackward(
-    aclsparseHandle_t handle, aclsparseConstTensorDescr_t gradOutDescr, aclsparseConstTensorDescr_t selfDescr,
-    int64_t dim, aclsparseConstTensorDescr_t indexDescr, aclsparseConstTensorDescr_t srcDescr,
-    bool includeSelf, aclsparseConstTensorDescr_t gradSelfDescr, aclsparseConstTensorDescr_t gradSrcDescr,
-    bool needGradSelf, bool needGradSrc, PreparedBackward &prep)
+    aclsparseHandle_t handle, const aclsparseScatterReduceTensor* gradOutDescr, const aclsparseScatterReduceTensor* selfDescr,
+    int64_t dim, const aclsparseScatterReduceTensor* indexDescr, const aclsparseScatterReduceTensor* srcDescr,
+    bool includeSelf, const aclsparseScatterReduceTensor* gradSelfDescr, const aclsparseScatterReduceTensor* gradSrcDescr,
+    bool needGradSelf, bool needGradSrc, PreparedBackward &prep, const char* api)
 {
     aclsparseStatus_t st = ValidateHandle(handle, prep.ctx);
     if (st != ACL_SPARSE_STATUS_SUCCESS) {
         return st;
     }
-    if ((st = ValidateTensorDescr("gradOutput", gradOutDescr, prep.gradOut)) != ACL_SPARSE_STATUS_SUCCESS ||
-        (st = ValidateTensorDescr("self", selfDescr, prep.self)) != ACL_SPARSE_STATUS_SUCCESS ||
-        (st = ValidateTensorDescr("index", indexDescr, prep.index)) != ACL_SPARSE_STATUS_SUCCESS ||
-        (st = ValidateTensorDescr("src", srcDescr, prep.src)) != ACL_SPARSE_STATUS_SUCCESS) {
+    if (!scatter_reduce_common::InitTensorMetaWithLog(
+            prep.gradOutMeta, gradOutDescr, kMaxTensorDims, api, "gradOutput")) {
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    prep.gradOut = &prep.gradOutMeta;
+    st = PrepareInputViews(selfDescr, indexDescr, srcDescr, prep, api);
+    if (st != ACL_SPARSE_STATUS_SUCCESS) {
         return st;
     }
-    if (gradSelfDescr != nullptr &&
-        (st = ValidateTensorDescr("gradSelf", gradSelfDescr, prep.gradSelf)) != ACL_SPARSE_STATUS_SUCCESS) {
-        return st;
+    if (gradSelfDescr != nullptr) {
+        if (!scatter_reduce_common::InitTensorMetaWithLog(
+            prep.gradSelfMeta, gradSelfDescr, kMaxTensorDims, api, "gradSelf")) {
+            return ACL_SPARSE_STATUS_INVALID_VALUE;
+        }
+        prep.gradSelf = &prep.gradSelfMeta;
     }
-    if (gradSrcDescr != nullptr &&
-        (st = ValidateTensorDescr("gradSrc", gradSrcDescr, prep.gradSrc)) != ACL_SPARSE_STATUS_SUCCESS) {
-        return st;
+    if (gradSrcDescr != nullptr) {
+        if (!scatter_reduce_common::InitTensorMetaWithLog(
+            prep.gradSrcMeta, gradSrcDescr, kMaxTensorDims, api, "gradSrc")) {
+            return ACL_SPARSE_STATUS_INVALID_VALUE;
+        }
+        prep.gradSrc = &prep.gradSrcMeta;
     }
     st = ValidateBackwardParams(prep.gradOut, prep.self, dim, prep.index, prep.src,
                                 prep.gradSelf, prep.gradSrc, needGradSelf, needGradSrc, prep.meta);
@@ -944,16 +972,17 @@ void DispatchBackwardKernels(PreparedBackward &prep, GM_ADDR wsGm, bool needGrad
 extern "C" {
 
 aclsparseStatus_t aclSparseScatterReduce_prod_bufferSize(
-    aclsparseHandle_t handle, aclsparseConstTensorDescr_t selfDescr, int64_t dim,
-    aclsparseConstTensorDescr_t indexDescr, aclsparseConstTensorDescr_t srcDescr,
-    bool include_self, aclsparseConstTensorDescr_t outDescr, size_t *workspaceSize)
+    aclsparseHandle_t handle, const aclsparseScatterReduceTensor* selfDescr, int64_t dim,
+    const aclsparseScatterReduceTensor* indexDescr, const aclsparseScatterReduceTensor* srcDescr,
+    bool include_self, const aclsparseScatterReduceTensor* outDescr, size_t *workspaceSize)
 {
     if (workspaceSize == nullptr) {
         OP_LOGE(kTag, "workspaceSize is nullptr");
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
     PreparedForward prep{};
-    aclsparseStatus_t st = PrepareForward(handle, selfDescr, dim, indexDescr, srcDescr, include_self, outDescr, prep);
+    aclsparseStatus_t st = PrepareForward(handle, selfDescr, dim, indexDescr, srcDescr, include_self, outDescr, prep,
+        "aclSparseScatterReduce_prod_bufferSize");
     if (st != ACL_SPARSE_STATUS_SUCCESS) {
         return st;
     }
@@ -962,24 +991,24 @@ aclsparseStatus_t aclSparseScatterReduce_prod_bufferSize(
 }
 
 aclsparseStatus_t aclSparseScatterReduce_prod_withWorkspace(
-    aclsparseHandle_t handle, aclsparseConstTensorDescr_t self, int64_t dim,
-    aclsparseConstTensorDescr_t index, aclsparseConstTensorDescr_t src,
-    bool include_self, aclsparseTensorDescr_t output, void *workspace, size_t workspaceSize)
+    aclsparseHandle_t handle, const aclsparseScatterReduceTensor* self, int64_t dim,
+    const aclsparseScatterReduceTensor* index, const aclsparseScatterReduceTensor* src,
+    bool include_self, const aclsparseScatterReduceTensor* output, void *workspace, size_t workspaceSize)
 {
     return ExecuteForward(handle, self, dim, index, src, include_self, output, workspace, workspaceSize, true);
 }
 
 aclsparseStatus_t aclSparseScatterReduce_prod(
-    aclsparseHandle_t handle, aclsparseConstTensorDescr_t self, int64_t dim,
-    aclsparseConstTensorDescr_t index, aclsparseConstTensorDescr_t src,
-    bool include_self, aclsparseTensorDescr_t output)
+    aclsparseHandle_t handle, const aclsparseScatterReduceTensor* self, int64_t dim,
+    const aclsparseScatterReduceTensor* index, const aclsparseScatterReduceTensor* src,
+    bool include_self, const aclsparseScatterReduceTensor* output)
 {
     return ExecuteForward(handle, self, dim, index, src, include_self, output, nullptr, 0U, false);
 }
 
 aclsparseStatus_t aclSparseScatterReduce_prod_backward_bufferSize(
-    aclsparseHandle_t handle, aclsparseConstTensorDescr_t gradOutDescr, aclsparseConstTensorDescr_t selfDescr,
-    int64_t dim, aclsparseConstTensorDescr_t indexDescr, aclsparseConstTensorDescr_t srcDescr,
+    aclsparseHandle_t handle, const aclsparseScatterReduceTensor* gradOutDescr, const aclsparseScatterReduceTensor* selfDescr,
+    int64_t dim, const aclsparseScatterReduceTensor* indexDescr, const aclsparseScatterReduceTensor* srcDescr,
     bool include_self, bool needGradSelf, bool needGradSrc, size_t *workspaceSize)
 {
     if (workspaceSize == nullptr) {
@@ -988,7 +1017,8 @@ aclsparseStatus_t aclSparseScatterReduce_prod_backward_bufferSize(
     }
     PreparedBackward prep{};
     aclsparseStatus_t st = PrepareBackward(handle, gradOutDescr, selfDescr, dim, indexDescr, srcDescr,
-                                           include_self, nullptr, nullptr, needGradSelf, needGradSrc, prep);
+                                           include_self, nullptr, nullptr, needGradSelf, needGradSrc, prep,
+                                           "aclSparseScatterReduce_prod_backward_bufferSize");
     if (st != ACL_SPARSE_STATUS_SUCCESS) {
         return st;
     }
@@ -997,16 +1027,17 @@ aclsparseStatus_t aclSparseScatterReduce_prod_backward_bufferSize(
 }
 
 aclsparseStatus_t aclSparseScatterReduce_prod_backward(
-    aclsparseHandle_t handle, aclsparseConstTensorDescr_t gradOutDescr, aclsparseConstTensorDescr_t selfDescr,
-    int64_t dim, aclsparseConstTensorDescr_t indexDescr, aclsparseConstTensorDescr_t srcDescr,
-    bool include_self, aclsparseTensorDescr_t gradSelfDescr, aclsparseTensorDescr_t gradSrcDescr,
+    aclsparseHandle_t handle, const aclsparseScatterReduceTensor* gradOutDescr, const aclsparseScatterReduceTensor* selfDescr,
+    int64_t dim, const aclsparseScatterReduceTensor* indexDescr, const aclsparseScatterReduceTensor* srcDescr,
+    bool include_self, const aclsparseScatterReduceTensor* gradSelfDescr, const aclsparseScatterReduceTensor* gradSrcDescr,
     void *workspace, size_t workspaceSize)
 {
     const bool needGradSelf = (gradSelfDescr != nullptr);
     const bool needGradSrc = (gradSrcDescr != nullptr);
     PreparedBackward prep{};
     aclsparseStatus_t st = PrepareBackward(handle, gradOutDescr, selfDescr, dim, indexDescr, srcDescr,
-                                           include_self, gradSelfDescr, gradSrcDescr, needGradSelf, needGradSrc, prep);
+                                           include_self, gradSelfDescr, gradSrcDescr, needGradSelf, needGradSrc, prep,
+                                           "aclSparseScatterReduce_prod_backward");
     if (st != ACL_SPARSE_STATUS_SUCCESS || (!needGradSelf && !needGradSrc)) {
         return st;
     }

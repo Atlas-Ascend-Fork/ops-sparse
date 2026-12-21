@@ -23,33 +23,45 @@ pip install --no-deps --force-reinstall torch_extension/dist/cann_ops_sparse-*.w
 python3 test/scatter_reduce_amax_amin/test_scatter_reduce_host.py
 
 # NPU 真机冒烟与契约测试
-export OPS_SPARSE_LIB_DIR=$(pwd)/build_out/lib64
+export OPS_SPARSE_LIB_DIR="$PWD/build_out/lib64"
+export LD_LIBRARY_PATH="$OPS_SPARSE_LIB_DIR:$LD_LIBRARY_PATH"
 python3 test/scatter_reduce_amax_amin/test_scatter_reduce.py
 ```
 
-## 4. 运行官方 ATK 精度与功能验收
+原版 TorchNPU 独立验证需要先在仓库根目录构建并指定 sum/mean 的 ATen 适配库。复用构建目录时显式选择两个算子，并使用同一次构建的主库和适配库。
 
 ```bash
-export OPS_SPARSE_LIB_DIR=/path/to/ops-sparse/build_out/lib64
-export PYTHONPATH=/path/to/ops-sparse/test/scatter_reduce_amax_amin:${PYTHONPATH:-}
-export DECEMBER_NPU_ADAPTER=december_npu_adapter
-
-# 原生接口（200 固定 + 800 随机）
-bash atk/generate_cases.sh --suite random
-bash atk/run_accuracy_atk.sh --suite fixed --pair cpu_npu --device 0
-bash atk/run_accuracy_atk.sh --suite random --pair cpu_npu --device 0
-
-# Torch 接口（200 固定 + 800 随机，含前向与一阶反向）
-bash atk/generate_cases.sh --surface torch --suite random
-bash atk/run_accuracy_atk.sh --surface torch --suite fixed --pair cpu_npu --device 0
-bash atk/run_accuracy_atk.sh --surface torch --suite random --pair cpu_npu --device 0
+cmake -S . -B build -DSOC_VERSION=ascend950 \
+  '-DOP_LIST=scatter_reduce;scatter_reduce_amax_amin' \
+  -DBUILD_TORCH_SCATTER_REDUCE=ON -DSCATTER_REDUCE_ATEN_REGISTRATION=ON
+cmake --build build --target ops_sparse ops_sparse_scatter_torch -j8
+export OPS_SPARSE_LIB_DIR="$PWD/build"
+export LD_LIBRARY_PATH="$OPS_SPARSE_LIB_DIR:$LD_LIBRARY_PATH"
+export OPS_SPARSE_SCATTER_TORCH_LIB="$PWD/build/torch_npu/libops_sparse_scatter_torch.so"
+test -f "$OPS_SPARSE_LIB_DIR/libops_sparse.so" && test -f "$OPS_SPARSE_SCATTER_TORCH_LIB"
+python3 test/scatter_reduce_amax_amin/test_scatter_reduce.py
 ```
+
+## 4. GoogleTest 固定与随机精度回归
+
+原生测试目标包含 200 个固定用例和 800 个可复现的随机用例。每项均在设备上执行前向和一阶反向，并逐元素校验输出、输入梯度和源梯度。用例由仓内代码生成，不依赖外部 ATK 数据，也不等同于官方验收集。Torch 接口仍通过 Python 测试独立验证。
+
+```bash
+# 常规 --run 已包含这两组测试。也可在仓库根目录按组复测。
+export LD_LIBRARY_PATH="$PWD/build:$LD_LIBRARY_PATH"
+./build/test/scatter_reduce_amax_amin/scatter_reduce_amax_amin_test --gtest_filter='Fixed200/*'
+./build/test/scatter_reduce_amax_amin/scatter_reduce_amax_amin_test --gtest_filter='SeededRandom800/*'
+```
+
+以下性能和内存采集命令需要另行准备官方测试工具及数据。
 
 ## 5. 运行性能与内存采集对比
 
-在具备官方性能测试套件的环境中，可按如下命令采集并比对 NPU 性能与峰值显存：
+`performance/collect_npu.py` 和 `performance/compare_gpu_npu.py` 不在本仓库中。需另行取得包含这些脚本的官方性能测试套件、测试数据及 GPU 基线，并按该套件要求配置环境。在套件根目录执行以下命令，示例中的相对路径均相对于该目录。
 
 ```bash
+cd "${PERFORMANCE_SUITE_ROOT:?Set PERFORMANCE_SUITE_ROOT first}"
+test -f performance/collect_npu.py && test -f performance/compare_gpu_npu.py
 python3 performance/collect_npu.py --device 0 --output npu_result
 python3 performance/compare_gpu_npu.py \
   --gpu gpu_baseline/gpu_performance.json \

@@ -15,40 +15,14 @@
 #include "aclsparse_handle_internal.h"
 #include "aclsparse_host_utils.h"
 #include "scatter_reduce_kernel.h"
+#include "scatter_reduce_tensor.h"
 
 namespace {
 using Tensor = aclsparseScatterReduceTensor;
 
 bool TensorElements(const Tensor& tensor, uint64_t& count)
 {
-    if (tensor.rank < 0 || tensor.rank > kScatterReduceRank ||
-        (tensor.rank > 0 && (tensor.shape == nullptr || tensor.strides == nullptr))) {
-        return false;
-    }
-    constexpr uint64_t limit = std::numeric_limits<int64_t>::max();
-    count = 1;
-    uint64_t maxOffset = 0;
-    for (int64_t d = 0; d < tensor.rank; ++d) {
-        const int64_t size = tensor.shape[d];
-        const int64_t stride = tensor.strides[d];
-        if (size < 0 || stride < 0) {
-            return false;
-        }
-        if (size == 0) {
-            count = 0;
-            continue;
-        }
-        const auto extent = static_cast<uint64_t>(size);
-        if (count > limit / extent ||
-            (extent > 1 && static_cast<uint64_t>(stride) > (limit - maxOffset) / (extent - 1))) {
-            return false;
-        }
-        count *= extent;
-        maxOffset += static_cast<uint64_t>(stride) * (extent - 1);
-    }
-    const uint64_t elementBytes = aclDataTypeSize(tensor.dtype);
-    return count == 0 || (tensor.data != nullptr && elementBytes > 0 &&
-                          maxOffset < tensor.storage_bytes / elementBytes);
+    return scatter_reduce_common::TensorElements(tensor, count, kScatterReduceRank);
 }
 
 bool GetType(aclDataType dtype, ScatterReduceType& type)

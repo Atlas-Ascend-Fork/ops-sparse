@@ -13,14 +13,22 @@
 #include <acl/acl.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <random>
+#include <string>
 #include <vector>
 
 #include "test_common.h"
 
+#include "../../scatter_reduce/scatter_reduce_test_view.h"
+
 namespace {
+using scatter_reduce_test::TestTensorView;
+using scatter_reduce_test::MAX_TENSOR_RANK;
+using scatter_reduce_test::InitTensorView;
 
 class ScatterReduceArch35Test : public ::testing::Test {
 protected:
@@ -93,26 +101,14 @@ struct HandleGuard {
     HandleGuard& operator=(const HandleGuard&) = delete;
 };
 
-struct ConstDescr1D {
-    aclSparseConstTensorDescr_t d = nullptr;
-    ConstDescr1D(int64_t len, int64_t stride, aclDataType dt, const void* ptr)
+struct Tensor1D {
+    TestTensorView d;
+    Tensor1D(int64_t len, int64_t stride, aclDataType dt, void* ptr)
     {
         int64_t sh[1] = {len};
         int64_t st[1] = {stride};
-        EXPECT_EQ(aclSparseCreateConstTensorDescr(&d, 1, sh, st, dt, ptr, 0, 0), ACL_SPARSE_STATUS_SUCCESS);
+        EXPECT_EQ(InitTensorView(&d, 1, sh, st, dt, 0, ptr), ACL_SPARSE_STATUS_SUCCESS);
     }
-    ~ConstDescr1D() { (void)aclSparseDestroyTensorDescr(d); }
-};
-
-struct MutDescr1D {
-    aclSparseTensorDescr_t d = nullptr;
-    MutDescr1D(int64_t len, int64_t stride, aclDataType dt, void* ptr)
-    {
-        int64_t sh[1] = {len};
-        int64_t st[1] = {stride};
-        EXPECT_EQ(aclSparseCreateTensorDescr(&d, 1, sh, st, dt, ptr, 0, 0), ACL_SPARSE_STATUS_SUCCESS);
-    }
-    ~MutDescr1D() { (void)aclSparseDestroyTensorDescr(d); }
 };
 
 template <typename T, typename IdxT>
@@ -127,13 +123,13 @@ void RunTiedBackwardAnchor(aclrtStream stream, aclDataType valDt, aclDataType id
     DevMemGuard dGSelf(std::vector<T>{static_cast<T>(-1.0)});
     DevMemGuard dGSrc(std::vector<T>{static_cast<T>(0.0), static_cast<T>(0.0)});
 
-    ConstDescr1D selfD(1, 1, valDt, dSelf.ptr);
-    ConstDescr1D srcD(2, 1, valDt, dSrc.ptr);
-    ConstDescr1D idxD(2, 1, idxDt, dIdx.ptr);
-    MutDescr1D outD(1, 1, valDt, dOut.ptr);
-    ConstDescr1D gOutD(1, 1, valDt, dGOut.ptr);
-    MutDescr1D gSelfD(1, 1, valDt, dGSelf.ptr);
-    MutDescr1D gSrcD(2, 1, valDt, dGSrc.ptr);
+    Tensor1D selfD(1, 1, valDt, dSelf.ptr);
+    Tensor1D srcD(2, 1, valDt, dSrc.ptr);
+    Tensor1D idxD(2, 1, idxDt, dIdx.ptr);
+    Tensor1D outD(1, 1, valDt, dOut.ptr);
+    Tensor1D gOutD(1, 1, valDt, dGOut.ptr);
+    Tensor1D gSelfD(1, 1, valDt, dGSelf.ptr);
+    Tensor1D gSrcD(2, 1, valDt, dGSrc.ptr);
 
     size_t fwdWs = 123U;
     ASSERT_EQ(aclSparseScatterReduce_getWorkspaceSize(hg.h, selfD.d, 0, idxD.d, srcD.d, false, outD.d, &fwdWs),
@@ -153,6 +149,58 @@ void RunTiedBackwardAnchor(aclrtStream stream, aclDataType valDt, aclDataType id
     EXPECT_NEAR(static_cast<double>(gsV[0]), 0.0, tol);
     EXPECT_NEAR(static_cast<double>(gxV[0]), 1.0 / 3.0, tol);
     EXPECT_NEAR(static_cast<double>(gxV[1]), 1.0 / 3.0, tol);
+}
+
+TEST_F(ScatterReduceArch35Test, LightweightViewRanksAndStorageBounds)
+{
+    HandleGuard handle(Stream());
+    float value = 1.0f;
+    int64_t index = 0;
+    for (int rank : {0, 8, 9, 16}) {
+        int64_t shape[MAX_TENSOR_RANK];
+        int64_t strides[MAX_TENSOR_RANK];
+        std::fill_n(shape, MAX_TENSOR_RANK, 1);
+        std::fill_n(strides, MAX_TENSOR_RANK, 2);
+        TestTensorView data;
+        TestTensorView indices;
+        ASSERT_EQ(InitTensorView(&data, rank, shape, strides, ACL_FLOAT, 0, &value),
+                  ACL_SPARSE_STATUS_SUCCESS);
+        ASSERT_EQ(InitTensorView(&indices, rank, shape, strides, ACL_INT64, 0, &index),
+                  ACL_SPARSE_STATUS_SUCCESS);
+        size_t workspace = 0;
+        EXPECT_EQ(aclSparseScatterReduce_getWorkspaceSize(handle.h, data, 0, indices, data, true, data, &workspace),
+                  ACL_SPARSE_STATUS_SUCCESS);
+        data.view.storage_bytes = sizeof(value) - 1;
+        EXPECT_EQ(aclSparseScatterReduce_getWorkspaceSize(handle.h, data, 0, indices, data, true, data, &workspace),
+                  ACL_SPARSE_STATUS_INVALID_VALUE);
+    }
+    constexpr int32_t invalidRank = MAX_TENSOR_RANK + 1;
+    int64_t invalidShape[invalidRank];
+    int64_t invalidStrides[invalidRank];
+    std::fill_n(invalidShape, invalidRank, 1);
+    std::fill_n(invalidStrides, invalidRank, 1);
+    aclsparseScatterReduceTensor invalidData{
+        &value, invalidShape, invalidStrides, invalidRank, ACL_FLOAT, 0, sizeof(value)};
+    aclsparseScatterReduceTensor invalidIndices{
+        &index, invalidShape, invalidStrides, invalidRank, ACL_INT64, 0, sizeof(index)};
+    size_t workspace = 0;
+    EXPECT_EQ(aclSparseScatterReduce_getWorkspaceSize(
+                  handle.h, &invalidData, 0, &invalidIndices, &invalidData, true, &invalidData, &workspace),
+              ACL_SPARSE_STATUS_INVALID_VALUE);
+}
+
+TEST_F(ScatterReduceArch35Test, EmptyViewDoesNotRequireStorage)
+{
+    HandleGuard handle(Stream());
+    int64_t shape[] = {0, 3};
+    int64_t strides[] = {1, INT64_MAX};
+    aclsparseScatterReduceTensor data{nullptr, shape, strides, 2, ACL_FLOAT, 0, 0};
+    auto indices = data;
+    indices.dtype = ACL_INT64;
+    size_t workspace = 1;
+    EXPECT_EQ(aclSparseScatterReduce_getWorkspaceSize(handle.h, &data, 0, &indices, &data, true, &data, &workspace),
+              ACL_SPARSE_STATUS_SUCCESS);
+    EXPECT_EQ(workspace, 0U);
 }
 
 TEST_F(ScatterReduceArch35Test, TiedBackwardAnchorFp32)
@@ -177,10 +225,10 @@ TEST_F(ScatterReduceArch35Test, SpecialValuesAndStridedSentinelProtection)
     DevMemGuard dSrc(std::vector<float>{+0.0f, qnan, pinf, ninf});
     DevMemGuard dIdx(std::vector<int64_t>{0, 1, 2, 2});
 
-    ConstDescr1D selfD(4, 2, ACL_FLOAT, dSelf.ptr);
-    ConstDescr1D srcD(4, 1, ACL_FLOAT, dSrc.ptr);
-    ConstDescr1D idxD(4, 1, ACL_INT64, dIdx.ptr);
-    MutDescr1D outD(4, 2, ACL_FLOAT, dOut.ptr);
+    Tensor1D selfD(4, 2, ACL_FLOAT, dSelf.ptr);
+    Tensor1D srcD(4, 1, ACL_FLOAT, dSrc.ptr);
+    Tensor1D idxD(4, 1, ACL_INT64, dIdx.ptr);
+    Tensor1D outD(4, 2, ACL_FLOAT, dOut.ptr);
 
     ASSERT_EQ(aclSparseScatterReduce_amax(hg.h, selfD.d, 0, idxD.d, srcD.d, true, outD.d), ACL_SPARSE_STATUS_SUCCESS);
     ASSERT_EQ(aclrtSynchronizeStream(Stream()), ACL_SUCCESS);
@@ -204,10 +252,10 @@ TEST_F(ScatterReduceArch35Test, EmptyIndexStridedSentinel)
     DevMemGuard dSelf(std::vector<float>{1.0f, 19.0f, 2.0f, 19.0f, 3.0f, 19.0f});
     DevMemGuard dOut(std::vector<float>(6, 19.0f));
 
-    ConstDescr1D selfD(3, 2, ACL_FLOAT, dSelf.ptr);
-    ConstDescr1D idxD(0, 1, ACL_INT64, nullptr);
-    ConstDescr1D srcD(0, 1, ACL_FLOAT, nullptr);
-    MutDescr1D outD(3, 2, ACL_FLOAT, dOut.ptr);
+    Tensor1D selfD(3, 2, ACL_FLOAT, dSelf.ptr);
+    Tensor1D idxD(0, 1, ACL_INT64, nullptr);
+    Tensor1D srcD(0, 1, ACL_FLOAT, nullptr);
+    Tensor1D outD(3, 2, ACL_FLOAT, dOut.ptr);
 
     ASSERT_EQ(aclSparseScatterReduce_amax(hg.h, selfD.d, 0, idxD.d, srcD.d, false, outD.d), ACL_SPARSE_STATUS_SUCCESS);
     ASSERT_EQ(aclrtSynchronizeStream(Stream()), ACL_SUCCESS);
@@ -230,10 +278,10 @@ TEST_F(ScatterReduceArch35Test, LargeGmAtomicPath)
     DevMemGuard dBigIdx(std::vector<int64_t>{0, 9999, 0, 5000});
     DevMemGuard dBigOut(std::vector<int32_t>(kLargeN, 0));
 
-    ConstDescr1D selfD(kLargeN, 1, ACL_INT32, dBigSelf.ptr);
-    ConstDescr1D idxD(4, 1, ACL_INT64, dBigIdx.ptr);
-    ConstDescr1D srcD(4, 1, ACL_INT32, dBigSrc.ptr);
-    MutDescr1D outD(kLargeN, 1, ACL_INT32, dBigOut.ptr);
+    Tensor1D selfD(kLargeN, 1, ACL_INT32, dBigSelf.ptr);
+    Tensor1D idxD(4, 1, ACL_INT64, dBigIdx.ptr);
+    Tensor1D srcD(4, 1, ACL_INT32, dBigSrc.ptr);
+    Tensor1D outD(kLargeN, 1, ACL_INT32, dBigOut.ptr);
 
     ASSERT_EQ(aclSparseScatterReduce_amin(hg.h, selfD.d, 0, idxD.d, srcD.d, false, outD.d), ACL_SPARSE_STATUS_SUCCESS);
     ASSERT_EQ(aclrtSynchronizeStream(Stream()), ACL_SUCCESS);
@@ -242,6 +290,26 @@ TEST_F(ScatterReduceArch35Test, LargeGmAtomicPath)
     EXPECT_EQ(outBig[5000], 7);
     EXPECT_EQ(outBig[9999], -3);
     EXPECT_EQ(outBig[1], 5);
+}
+
+TEST_F(ScatterReduceArch35Test, BackwardWorkspaceNullOutputReportsParameter)
+{
+    HandleGuard handle(Stream());
+    DevMemGuard values(std::vector<float>{1.0f});
+    DevMemGuard indices(std::vector<int64_t>{0});
+    Tensor1D valueView(1, 1, ACL_FLOAT, values.ptr);
+    Tensor1D indexView(1, 1, ACL_INT64, indices.ptr);
+    (void)aclGetRecentErrMsg();
+    EXPECT_EQ(aclSparseScatterReduceBackward_getWorkspaceSize(handle.h, valueView.d, 0, indexView.d,
+                                                             valueView.d, true, nullptr),
+              ACL_SPARSE_STATUS_INVALID_VALUE);
+    const char* message = aclGetRecentErrMsg();
+    ASSERT_NE(message, nullptr);
+    EXPECT_NE(std::string(message).find("aclSparseScatterReduceBackward_getWorkspaceSize"), std::string::npos);
+    EXPECT_NE(std::string(message).find("workspaceSize"), std::string::npos);
+    EXPECT_EQ(aclSparseScatterReduceBackward_getWorkspaceSize(nullptr, valueView.d, 0, indexView.d,
+                                                             valueView.d, true, nullptr),
+              ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR);
 }
 
 TEST_F(ScatterReduceArch35Test, MultiStreamAndInvalidArgs)
@@ -268,11 +336,11 @@ TEST_F(ScatterReduceArch35Test, MultiStreamAndInvalidArgs)
         DevMemGuard dO1(std::vector<float>{0.0f, 0.0f});
         DevMemGuard dO2(std::vector<float>{0.0f, 0.0f});
 
-        ConstDescr1D sd(2, 1, ACL_FLOAT, dS1.ptr);
-        ConstDescr1D xd(3, 1, ACL_FLOAT, dX1.ptr);
-        ConstDescr1D id(3, 1, ACL_INT64, dI1.ptr);
-        MutDescr1D od1(2, 1, ACL_FLOAT, dO1.ptr);
-        MutDescr1D od2(2, 1, ACL_FLOAT, dO2.ptr);
+        Tensor1D sd(2, 1, ACL_FLOAT, dS1.ptr);
+        Tensor1D xd(3, 1, ACL_FLOAT, dX1.ptr);
+        Tensor1D id(3, 1, ACL_INT64, dI1.ptr);
+        Tensor1D od1(2, 1, ACL_FLOAT, dO1.ptr);
+        Tensor1D od2(2, 1, ACL_FLOAT, dO2.ptr);
 
         EXPECT_EQ(aclSparseScatterReduce_amax(h1.h, sd.d, 3, id.d, xd.d, true, od1.d), ACL_SPARSE_STATUS_INVALID_VALUE);
         ASSERT_EQ(aclSparseScatterReduce_amax(h1.h, sd.d, 0, id.d, xd.d, true, od1.d), ACL_SPARSE_STATUS_SUCCESS);
@@ -299,13 +367,13 @@ struct BwdNegFixture {
     DevMemGuard dGOut;
     DevMemGuard dGSelf;
     DevMemGuard dGSrc;
-    ConstDescr1D selfD;
-    ConstDescr1D srcD;
-    ConstDescr1D idxD;
-    ConstDescr1D outD;
-    ConstDescr1D gOutD;
-    MutDescr1D gSelfD;
-    MutDescr1D gSrcD;
+    Tensor1D selfD;
+    Tensor1D srcD;
+    Tensor1D idxD;
+    Tensor1D outD;
+    Tensor1D gOutD;
+    Tensor1D gSelfD;
+    Tensor1D gSrcD;
 
     BwdNegFixture()
         : dSelf(std::vector<float>{2.0f}),
@@ -327,13 +395,13 @@ struct BwdNegFixture {
 
 void CheckBwdDtypeNegatives(aclsparseHandle_t h, const BwdNegFixture& f)
 {
-    ConstDescr1D gOutI32(1, 1, ACL_INT32, f.dGOut.ptr);
-    ConstDescr1D srcI32(1, 1, ACL_INT32, f.dSrc.ptr);
-    ConstDescr1D outF16(1, 1, ACL_FLOAT16, f.dOut.ptr);
-    ConstDescr1D selfI32(1, 1, ACL_INT32, f.dSelf.ptr);
-    ConstDescr1D idxF32(1, 1, ACL_FLOAT, f.dIdx.ptr);
-    MutDescr1D gSelfF16(1, 1, ACL_FLOAT16, f.dGSelf.ptr);
-    MutDescr1D gSrcF16(1, 1, ACL_FLOAT16, f.dGSrc.ptr);
+    Tensor1D gOutI32(1, 1, ACL_INT32, f.dGOut.ptr);
+    Tensor1D srcI32(1, 1, ACL_INT32, f.dSrc.ptr);
+    Tensor1D outF16(1, 1, ACL_FLOAT16, f.dOut.ptr);
+    Tensor1D selfI32(1, 1, ACL_INT32, f.dSelf.ptr);
+    Tensor1D idxF32(1, 1, ACL_FLOAT, f.dIdx.ptr);
+    Tensor1D gSelfF16(1, 1, ACL_FLOAT16, f.dGSelf.ptr);
+    Tensor1D gSrcF16(1, 1, ACL_FLOAT16, f.dGSrc.ptr);
 
     EXPECT_EQ(aclSparseScatterReduceBackward_amax(h, gOutI32.d, f.selfD.d, 0, f.idxD.d, f.srcD.d, f.outD.d, true,
                                                   f.gSelfD.d, f.gSrcD.d, nullptr, 0),
@@ -361,12 +429,12 @@ void CheckBwdDtypeNegatives(aclsparseHandle_t h, const BwdNegFixture& f)
 void CheckBwdShapeAndDeviceNegatives(aclsparseHandle_t h, const BwdNegFixture& f)
 {
     DevMemGuard dTwo(std::vector<float>{1.0f, 2.0f});
-    ConstDescr1D len2Const(2, 1, ACL_FLOAT, dTwo.ptr);
-    MutDescr1D len2Mut(2, 1, ACL_FLOAT, dTwo.ptr);
+    Tensor1D len2Const(2, 1, ACL_FLOAT, dTwo.ptr);
+    Tensor1D len2Mut(2, 1, ACL_FLOAT, dTwo.ptr);
     int64_t s1 = 1;
     int64_t st1 = 1;
-    aclSparseConstTensorDescr_t dev1GOut = nullptr;
-    ASSERT_EQ(aclSparseCreateConstTensorDescr(&dev1GOut, 1, &s1, &st1, ACL_FLOAT, f.dGOut.ptr, 0, 1),
+    TestTensorView dev1GOut;
+    ASSERT_EQ(InitTensorView(&dev1GOut, 1, &s1, &st1, ACL_FLOAT, 1, f.dGOut.ptr),
               ACL_SPARSE_STATUS_SUCCESS);
 
     EXPECT_EQ(aclSparseScatterReduceBackward_amax(h, len2Const.d, f.selfD.d, 0, f.idxD.d, f.srcD.d, f.outD.d, true,
@@ -396,7 +464,6 @@ void CheckBwdShapeAndDeviceNegatives(aclsparseHandle_t h, const BwdNegFixture& f
               ACL_SPARSE_STATUS_INVALID_VALUE);
     EXPECT_EQ(aclSparseScatterReduceBackward_getWorkspaceSize(h, dev1GOut, 0, f.idxD.d, f.srcD.d, true, &ws),
               ACL_SPARSE_STATUS_INVALID_VALUE);
-    (void)aclSparseDestroyTensorDescr(dev1GOut);
 }
 
 TEST_F(ScatterReduceArch35Test, BackwardInvalidArgs)
@@ -426,16 +493,16 @@ void RunUnalignedSubWordGmCase(aclrtStream stream, aclDataType valDt, T sentinel
     int64_t sOut = kN;
     int64_t stOne = 1;
     int64_t sSrc = 3;
-    aclSparseConstTensorDescr_t selfD = nullptr;
-    aclSparseTensorDescr_t outD = nullptr;
-    aclSparseConstTensorDescr_t srcD = nullptr;
-    aclSparseConstTensorDescr_t idxD = nullptr;
-    ASSERT_EQ(aclSparseCreateConstTensorDescr(&selfD, 1, &sOut, &stOne, valDt, dSelf.ptr, 1, 0),
+    TestTensorView selfD;
+    TestTensorView outD;
+    TestTensorView srcD;
+    TestTensorView idxD;
+    ASSERT_EQ(InitTensorView(&selfD, 1, &sOut, &stOne, valDt, 0, static_cast<T*>(dSelf.ptr) + 1),
               ACL_SPARSE_STATUS_SUCCESS);
-    ASSERT_EQ(aclSparseCreateTensorDescr(&outD, 1, &sOut, &stOne, valDt, dOut.ptr, 1, 0), ACL_SPARSE_STATUS_SUCCESS);
-    ASSERT_EQ(aclSparseCreateConstTensorDescr(&srcD, 1, &sSrc, &stOne, valDt, dSrc.ptr, 0, 0),
+    ASSERT_EQ(InitTensorView(&outD, 1, &sOut, &stOne, valDt, 0, static_cast<T*>(dOut.ptr) + 1), ACL_SPARSE_STATUS_SUCCESS);
+    ASSERT_EQ(InitTensorView(&srcD, 1, &sSrc, &stOne, valDt, 0, dSrc.ptr),
               ACL_SPARSE_STATUS_SUCCESS);
-    ASSERT_EQ(aclSparseCreateConstTensorDescr(&idxD, 1, &sSrc, &stOne, ACL_INT64, dIdx.ptr, 0, 0),
+    ASSERT_EQ(InitTensorView(&idxD, 1, &sSrc, &stOne, ACL_INT64, 0, dIdx.ptr),
               ACL_SPARSE_STATUS_SUCCESS);
 
     size_t ws = 0U;
@@ -453,11 +520,6 @@ void RunUnalignedSubWordGmCase(aclrtStream stream, aclDataType valDt, T sentinel
     EXPECT_EQ(res[static_cast<size_t>(kN + 1)], sentinel);
     EXPECT_EQ(res[static_cast<size_t>(kN + 2)], sentinel);
     EXPECT_EQ(res[static_cast<size_t>(kN + 3)], sentinel);
-
-    (void)aclSparseDestroyTensorDescr(selfD);
-    (void)aclSparseDestroyTensorDescr(outD);
-    (void)aclSparseDestroyTensorDescr(srcD);
-    (void)aclSparseDestroyTensorDescr(idxD);
 }
 
 TEST_F(ScatterReduceArch35Test, SubWordUnalignedOffsetGmPath)
@@ -473,14 +535,14 @@ TEST_F(ScatterReduceArch35Test, SubWordUnalignedOffsetGmPath)
 }
 
 void CheckFwdOverflowShape(aclsparseHandle_t h, int64_t hugeNumel, int64_t storageOffset, void* dummyPtr,
-                           aclSparseConstTensorDescr_t idxD, aclSparseConstTensorDescr_t srcD)
+                           const aclsparseScatterReduceTensor* idxD, const aclsparseScatterReduceTensor* srcD)
 {
     int64_t stOne = 1;
-    aclSparseConstTensorDescr_t selfD = nullptr;
-    aclSparseTensorDescr_t outD = nullptr;
-    ASSERT_EQ(aclSparseCreateConstTensorDescr(&selfD, 1, &hugeNumel, &stOne, ACL_FLOAT16, dummyPtr, storageOffset, 0),
+    TestTensorView selfD;
+    TestTensorView outD;
+    ASSERT_EQ(InitTensorView(&selfD, 1, &hugeNumel, &stOne, ACL_FLOAT16, 0, static_cast<uint16_t*>(dummyPtr) + storageOffset),
               ACL_SPARSE_STATUS_SUCCESS);
-    ASSERT_EQ(aclSparseCreateTensorDescr(&outD, 1, &hugeNumel, &stOne, ACL_FLOAT16, dummyPtr, storageOffset, 0),
+    ASSERT_EQ(InitTensorView(&outD, 1, &hugeNumel, &stOne, ACL_FLOAT16, 0, static_cast<uint16_t*>(dummyPtr) + storageOffset),
               ACL_SPARSE_STATUS_SUCCESS);
 
     size_t ws = 999U;
@@ -489,21 +551,18 @@ void CheckFwdOverflowShape(aclsparseHandle_t h, int64_t hugeNumel, int64_t stora
     EXPECT_EQ(ws, 0U);
     EXPECT_EQ(aclSparseScatterReduce_amax(h, selfD, 0, idxD, srcD, true, outD), ACL_SPARSE_STATUS_INVALID_VALUE);
     EXPECT_EQ(aclSparseScatterReduce_amin(h, selfD, 0, idxD, srcD, false, outD), ACL_SPARSE_STATUS_INVALID_VALUE);
-
-    (void)aclSparseDestroyTensorDescr(selfD);
-    (void)aclSparseDestroyTensorDescr(outD);
 }
 
 void CheckBwdOverflowShape(aclsparseHandle_t h, int64_t hugeNumel, bool includeSelf, void* dummyPtr,
-                           aclSparseConstTensorDescr_t idxD, aclSparseConstTensorDescr_t srcD,
-                           aclSparseTensorDescr_t gSrcD)
+                           const aclsparseScatterReduceTensor* idxD, const aclsparseScatterReduceTensor* srcD,
+                           const aclsparseScatterReduceTensor* gSrcD)
 {
     int64_t stOne = 1;
-    aclSparseConstTensorDescr_t hugeConstD = nullptr;
-    aclSparseTensorDescr_t hugeMutD = nullptr;
-    ASSERT_EQ(aclSparseCreateConstTensorDescr(&hugeConstD, 1, &hugeNumel, &stOne, ACL_FLOAT16, dummyPtr, 0, 0),
+    TestTensorView hugeConstD;
+    TestTensorView hugeMutD;
+    ASSERT_EQ(InitTensorView(&hugeConstD, 1, &hugeNumel, &stOne, ACL_FLOAT16, 0, dummyPtr),
               ACL_SPARSE_STATUS_SUCCESS);
-    ASSERT_EQ(aclSparseCreateTensorDescr(&hugeMutD, 1, &hugeNumel, &stOne, ACL_FLOAT16, dummyPtr, 0, 0),
+    ASSERT_EQ(InitTensorView(&hugeMutD, 1, &hugeNumel, &stOne, ACL_FLOAT16, 0, dummyPtr),
               ACL_SPARSE_STATUS_SUCCESS);
 
     size_t ws = 999U;
@@ -513,9 +572,6 @@ void CheckBwdOverflowShape(aclsparseHandle_t h, int64_t hugeNumel, bool includeS
     EXPECT_EQ(aclSparseScatterReduceBackward_amax(h, hugeConstD, hugeConstD, 0, idxD, srcD, hugeConstD, includeSelf,
                                                   hugeMutD, gSrcD, nullptr, 0),
               ACL_SPARSE_STATUS_INVALID_VALUE);
-
-    (void)aclSparseDestroyTensorDescr(hugeConstD);
-    (void)aclSparseDestroyTensorDescr(hugeMutD);
 }
 
 TEST_F(ScatterReduceArch35Test, StagedWorkspaceOverflowRejected)
@@ -523,9 +579,9 @@ TEST_F(ScatterReduceArch35Test, StagedWorkspaceOverflowRejected)
     HandleGuard hg(Stream());
     DevMemGuard dDummy(std::vector<uint16_t>{0U, 0U});
     DevMemGuard dIdx(std::vector<int64_t>{0});
-    ConstDescr1D idxD(1, 1, ACL_INT64, dIdx.ptr);
-    ConstDescr1D srcD(1, 1, ACL_FLOAT16, dDummy.ptr);
-    MutDescr1D gSrcD(1, 1, ACL_FLOAT16, dDummy.ptr);
+    Tensor1D idxD(1, 1, ACL_INT64, dIdx.ptr);
+    Tensor1D srcD(1, 1, ACL_FLOAT16, dDummy.ptr);
+    Tensor1D gSrcD(1, 1, ACL_FLOAT16, dDummy.ptr);
 
     const int64_t kMaxI64 = std::numeric_limits<int64_t>::max();
     // FP16 raw = SIZE_MAX - 1 wraps on 128 B alignment; kMaxI64 - 64 wraps on +128 B tail padding.
@@ -547,13 +603,13 @@ void RunScalarMultiSrcForward(aclrtStream stream, aclDataType valDt)
     DevMemGuard dSrc(std::vector<T>{static_cast<T>(3), static_cast<T>(9), static_cast<T>(2)});
     DevMemGuard dIdx(std::vector<int64_t>{0, 0, 0});
 
-    aclSparseConstTensorDescr_t selfD = nullptr;
-    aclSparseTensorDescr_t outD = nullptr;
-    ASSERT_EQ(aclSparseCreateConstTensorDescr(&selfD, 0, nullptr, nullptr, valDt, dSelf.ptr, 0, 0),
+    TestTensorView selfD;
+    TestTensorView outD;
+    ASSERT_EQ(InitTensorView(&selfD, 0, nullptr, nullptr, valDt, 0, dSelf.ptr),
               ACL_SPARSE_STATUS_SUCCESS);
-    ASSERT_EQ(aclSparseCreateTensorDescr(&outD, 0, nullptr, nullptr, valDt, dOut.ptr, 0, 0), ACL_SPARSE_STATUS_SUCCESS);
-    ConstDescr1D srcD(3, 1, valDt, dSrc.ptr);
-    ConstDescr1D idxD(3, 1, ACL_INT64, dIdx.ptr);
+    ASSERT_EQ(InitTensorView(&outD, 0, nullptr, nullptr, valDt, 0, dOut.ptr), ACL_SPARSE_STATUS_SUCCESS);
+    Tensor1D srcD(3, 1, valDt, dSrc.ptr);
+    Tensor1D idxD(3, 1, ACL_INT64, dIdx.ptr);
 
     ASSERT_EQ(aclSparseScatterReduce_amax(hg.h, selfD, 0, idxD.d, srcD.d, true, outD), ACL_SPARSE_STATUS_SUCCESS);
     ASSERT_EQ(aclrtSynchronizeStream(stream), ACL_SUCCESS);
@@ -566,9 +622,6 @@ void RunScalarMultiSrcForward(aclrtStream stream, aclDataType valDt)
     ASSERT_EQ(aclSparseScatterReduce_amin(hg.h, selfD, 0, idxD.d, srcD.d, false, outD), ACL_SPARSE_STATUS_SUCCESS);
     ASSERT_EQ(aclrtSynchronizeStream(stream), ACL_SUCCESS);
     EXPECT_DOUBLE_EQ(static_cast<double>(DownloadVec<T>(dOut.ptr, 1)[0]), 2.0);
-
-    (void)aclSparseDestroyTensorDescr(selfD);
-    (void)aclSparseDestroyTensorDescr(outD);
 }
 
 void RunScalarOobForward(aclrtStream stream)
@@ -579,15 +632,15 @@ void RunScalarOobForward(aclrtStream stream)
     DevMemGuard dSrc(std::vector<float>{3.0f, 9.0f, 20.0f});
     DevMemGuard dIdxMixed(std::vector<int64_t>{0, 1, -1});
     DevMemGuard dIdxAllOob(std::vector<int64_t>{1, -1});
-    aclSparseConstTensorDescr_t selfD = nullptr;
-    aclSparseTensorDescr_t outD = nullptr;
-    ASSERT_EQ(aclSparseCreateConstTensorDescr(&selfD, 0, nullptr, nullptr, ACL_FLOAT, dSelf.ptr, 0, 0),
+    TestTensorView selfD;
+    TestTensorView outD;
+    ASSERT_EQ(InitTensorView(&selfD, 0, nullptr, nullptr, ACL_FLOAT, 0, dSelf.ptr),
               ACL_SPARSE_STATUS_SUCCESS);
-    ASSERT_EQ(aclSparseCreateTensorDescr(&outD, 0, nullptr, nullptr, ACL_FLOAT, dOut.ptr, 0, 0),
+    ASSERT_EQ(InitTensorView(&outD, 0, nullptr, nullptr, ACL_FLOAT, 0, dOut.ptr),
               ACL_SPARSE_STATUS_SUCCESS);
-    ConstDescr1D src3D(3, 1, ACL_FLOAT, dSrc.ptr);
-    ConstDescr1D idxMixD(3, 1, ACL_INT64, dIdxMixed.ptr);
-    ConstDescr1D idxOobD(2, 1, ACL_INT64, dIdxAllOob.ptr);
+    Tensor1D src3D(3, 1, ACL_FLOAT, dSrc.ptr);
+    Tensor1D idxMixD(3, 1, ACL_INT64, dIdxMixed.ptr);
+    Tensor1D idxOobD(2, 1, ACL_INT64, dIdxAllOob.ptr);
 
     ASSERT_EQ(aclSparseScatterReduce_amax(hg.h, selfD, 0, idxMixD.d, src3D.d, true, outD), ACL_SPARSE_STATUS_SUCCESS);
     ASSERT_EQ(aclrtSynchronizeStream(stream), ACL_SUCCESS);
@@ -596,9 +649,6 @@ void RunScalarOobForward(aclrtStream stream)
     ASSERT_EQ(aclSparseScatterReduce_amax(hg.h, selfD, 0, idxOobD.d, src3D.d, false, outD), ACL_SPARSE_STATUS_SUCCESS);
     ASSERT_EQ(aclrtSynchronizeStream(stream), ACL_SUCCESS);
     EXPECT_FLOAT_EQ(DownloadVec<float>(dOut.ptr, 1)[0], 1.0f);
-
-    (void)aclSparseDestroyTensorDescr(selfD);
-    (void)aclSparseDestroyTensorDescr(outD);
 }
 
 void RunScalarTieBackward(aclrtStream stream)
@@ -611,21 +661,21 @@ void RunScalarTieBackward(aclrtStream stream)
     DevMemGuard dGOut(std::vector<float>{1.0f});
     DevMemGuard dGSelf(std::vector<float>{-1.0f});
     DevMemGuard dGSrc(std::vector<float>{-1.0f, -1.0f, -1.0f});
-    aclSparseConstTensorDescr_t tieSelfD = nullptr;
-    aclSparseTensorDescr_t outD = nullptr;
-    aclSparseConstTensorDescr_t gOutD = nullptr;
-    aclSparseTensorDescr_t gSelfD = nullptr;
-    ASSERT_EQ(aclSparseCreateConstTensorDescr(&tieSelfD, 0, nullptr, nullptr, ACL_FLOAT, dTieSelf.ptr, 0, 0),
+    TestTensorView tieSelfD;
+    TestTensorView outD;
+    TestTensorView gOutD;
+    TestTensorView gSelfD;
+    ASSERT_EQ(InitTensorView(&tieSelfD, 0, nullptr, nullptr, ACL_FLOAT, 0, dTieSelf.ptr),
               ACL_SPARSE_STATUS_SUCCESS);
-    ASSERT_EQ(aclSparseCreateTensorDescr(&outD, 0, nullptr, nullptr, ACL_FLOAT, dOut.ptr, 0, 0),
+    ASSERT_EQ(InitTensorView(&outD, 0, nullptr, nullptr, ACL_FLOAT, 0, dOut.ptr),
               ACL_SPARSE_STATUS_SUCCESS);
-    ASSERT_EQ(aclSparseCreateConstTensorDescr(&gOutD, 0, nullptr, nullptr, ACL_FLOAT, dGOut.ptr, 0, 0),
+    ASSERT_EQ(InitTensorView(&gOutD, 0, nullptr, nullptr, ACL_FLOAT, 0, dGOut.ptr),
               ACL_SPARSE_STATUS_SUCCESS);
-    ASSERT_EQ(aclSparseCreateTensorDescr(&gSelfD, 0, nullptr, nullptr, ACL_FLOAT, dGSelf.ptr, 0, 0),
+    ASSERT_EQ(InitTensorView(&gSelfD, 0, nullptr, nullptr, ACL_FLOAT, 0, dGSelf.ptr),
               ACL_SPARSE_STATUS_SUCCESS);
-    ConstDescr1D tieSrcD(3, 1, ACL_FLOAT, dTieSrc.ptr);
-    ConstDescr1D tieIdxD(3, 1, ACL_INT64, dTieIdx.ptr);
-    MutDescr1D gSrcD(3, 1, ACL_FLOAT, dGSrc.ptr);
+    Tensor1D tieSrcD(3, 1, ACL_FLOAT, dTieSrc.ptr);
+    Tensor1D tieIdxD(3, 1, ACL_INT64, dTieIdx.ptr);
+    Tensor1D gSrcD(3, 1, ACL_FLOAT, dGSrc.ptr);
 
     ASSERT_EQ(aclSparseScatterReduce_amax(hg.h, tieSelfD, 0, tieIdxD.d, tieSrcD.d, true, outD),
               ACL_SPARSE_STATUS_SUCCESS);
@@ -638,11 +688,6 @@ void RunScalarTieBackward(aclrtStream stream)
     EXPECT_NEAR(gSrcV[0], 1.0f / 3.0f, 1e-6f);
     EXPECT_NEAR(gSrcV[1], 1.0f / 3.0f, 1e-6f);
     EXPECT_FLOAT_EQ(gSrcV[2], 0.0f);
-
-    (void)aclSparseDestroyTensorDescr(outD);
-    (void)aclSparseDestroyTensorDescr(tieSelfD);
-    (void)aclSparseDestroyTensorDescr(gOutD);
-    (void)aclSparseDestroyTensorDescr(gSelfD);
 }
 
 TEST_F(ScatterReduceArch35Test, ScalarSelfMultiSrcAndOobIndex)
@@ -653,10 +698,10 @@ TEST_F(ScatterReduceArch35Test, ScalarSelfMultiSrcAndOobIndex)
     RunScalarTieBackward(Stream());
 }
 
-void RunBwdWithWorkspace(aclsparseHandle_t h, aclSparseConstTensorDescr_t gOutD, aclSparseConstTensorDescr_t selfD,
-                         aclSparseConstTensorDescr_t idxD, aclSparseConstTensorDescr_t srcD,
-                         aclSparseConstTensorDescr_t outD, bool isMax, bool includeSelf, aclSparseTensorDescr_t gSelfD,
-                         aclSparseTensorDescr_t gSrcD, bool expectWorkspace)
+void RunBwdWithWorkspace(aclsparseHandle_t h, const aclsparseScatterReduceTensor* gOutD, const aclsparseScatterReduceTensor* selfD,
+                         const aclsparseScatterReduceTensor* idxD, const aclsparseScatterReduceTensor* srcD,
+                         const aclsparseScatterReduceTensor* outD, bool isMax, bool includeSelf, const aclsparseScatterReduceTensor* gSelfD,
+                         const aclsparseScatterReduceTensor* gSrcD, bool expectWorkspace)
 {
     size_t wsBytes = 0U;
     ASSERT_EQ(aclSparseScatterReduceBackward_getWorkspaceSize(h, selfD, 0, idxD, srcD, includeSelf, &wsBytes),
@@ -695,13 +740,13 @@ void RunNanBackwardCase(aclrtStream stream, aclDataType valDt, int64_t selfDim, 
     DevMemGuard dGSrc(std::vector<T>{static_cast<T>(7.0), static_cast<T>(7.0)});
     DevMemGuard dIdx(std::vector<int64_t>{0, 0});
 
-    ConstDescr1D selfD(selfDim, 1, valDt, dSelf.ptr);
-    MutDescr1D outD(selfDim, 1, valDt, dOut.ptr);
-    ConstDescr1D gOutD(selfDim, 1, valDt, dGOut.ptr);
-    MutDescr1D gSelfD(selfDim, 1, valDt, dGSelf.ptr);
-    ConstDescr1D srcD(2, 1, valDt, dSrc.ptr);
-    MutDescr1D gSrcD(2, 1, valDt, dGSrc.ptr);
-    ConstDescr1D idxD(2, 1, ACL_INT64, dIdx.ptr);
+    Tensor1D selfD(selfDim, 1, valDt, dSelf.ptr);
+    Tensor1D outD(selfDim, 1, valDt, dOut.ptr);
+    Tensor1D gOutD(selfDim, 1, valDt, dGOut.ptr);
+    Tensor1D gSelfD(selfDim, 1, valDt, dGSelf.ptr);
+    Tensor1D srcD(2, 1, valDt, dSrc.ptr);
+    Tensor1D gSrcD(2, 1, valDt, dGSrc.ptr);
+    Tensor1D idxD(2, 1, ACL_INT64, dIdx.ptr);
 
     auto fwdFn = isMax ? aclSparseScatterReduce_amax : aclSparseScatterReduce_amin;
     ASSERT_EQ(fwdFn(hg.h, selfD.d, 0, idxD.d, srcD.d, includeSelf, outD.d), ACL_SPARSE_STATUS_SUCCESS);
@@ -727,12 +772,12 @@ void RunEmptyIdxNanBackward(aclrtStream stream)
     DevMemGuard dOut(std::vector<float>{qnan, 1.0f});
     DevMemGuard dGOut(std::vector<float>{3.0f, 5.0f});
     DevMemGuard dGSelf(std::vector<float>{0.0f, 0.0f});
-    ConstDescr1D selfD(2, 1, ACL_FLOAT, dSelf.ptr);
-    ConstDescr1D outD(2, 1, ACL_FLOAT, dOut.ptr);
-    ConstDescr1D gOutD(2, 1, ACL_FLOAT, dGOut.ptr);
-    MutDescr1D gSelfD(2, 1, ACL_FLOAT, dGSelf.ptr);
-    ConstDescr1D emptyIdxD(0, 1, ACL_INT64, nullptr);
-    ConstDescr1D emptySrcD(0, 1, ACL_FLOAT, nullptr);
+    Tensor1D selfD(2, 1, ACL_FLOAT, dSelf.ptr);
+    Tensor1D outD(2, 1, ACL_FLOAT, dOut.ptr);
+    Tensor1D gOutD(2, 1, ACL_FLOAT, dGOut.ptr);
+    Tensor1D gSelfD(2, 1, ACL_FLOAT, dGSelf.ptr);
+    Tensor1D emptyIdxD(0, 1, ACL_INT64, nullptr);
+    Tensor1D emptySrcD(0, 1, ACL_FLOAT, nullptr);
     ASSERT_EQ(aclSparseScatterReduceBackward_amax(hg.h, gOutD.d, selfD.d, 0, emptyIdxD.d, emptySrcD.d, outD.d, false,
                                                   gSelfD.d, nullptr, nullptr, 0),
               ACL_SPARSE_STATUS_SUCCESS);
@@ -769,13 +814,13 @@ void RunLowPrecisionTieCase(aclrtStream stream, aclDataType dt, int64_t numTies,
     DevMemGuard dGSrc(std::vector<uint16_t>(static_cast<size_t>(numTies), 0U));
     DevMemGuard dIdx(std::vector<int64_t>(static_cast<size_t>(numTies), 0LL));
 
-    ConstDescr1D selfD(1, 1, dt, dSelf.ptr);
-    MutDescr1D outD(1, 1, dt, dOut.ptr);
-    ConstDescr1D gOutD(1, 1, dt, dGOut.ptr);
-    MutDescr1D gSelfD(1, 1, dt, dGSelf.ptr);
-    ConstDescr1D srcD(numTies, 1, dt, dSrc.ptr);
-    MutDescr1D gSrcD(numTies, 1, dt, dGSrc.ptr);
-    ConstDescr1D idxD(numTies, 1, ACL_INT64, dIdx.ptr);
+    Tensor1D selfD(1, 1, dt, dSelf.ptr);
+    Tensor1D outD(1, 1, dt, dOut.ptr);
+    Tensor1D gOutD(1, 1, dt, dGOut.ptr);
+    Tensor1D gSelfD(1, 1, dt, dGSelf.ptr);
+    Tensor1D srcD(numTies, 1, dt, dSrc.ptr);
+    Tensor1D gSrcD(numTies, 1, dt, dGSrc.ptr);
+    Tensor1D idxD(numTies, 1, ACL_INT64, dIdx.ptr);
 
     auto fwdFn = isMax ? aclSparseScatterReduce_amax : aclSparseScatterReduce_amin;
     ASSERT_EQ(fwdFn(hg.h, selfD.d, 0, idxD.d, srcD.d, true, outD.d), ACL_SPARSE_STATUS_SUCCESS);
@@ -810,17 +855,17 @@ TEST_F(ScatterReduceArch35Test, BackwardUint32CountOverflowRejectedConsistently)
     DevMemGuard dOneF(std::vector<float>{1.0f});
     DevMemGuard dZeroIdx(std::vector<int64_t>{0LL});
     DevMemGuard dGSelf(std::vector<float>{0.0f});
-    ConstDescr1D selfD(1, 1, ACL_FLOAT, dOneF.ptr);
-    ConstDescr1D outD(1, 1, ACL_FLOAT, dOneF.ptr);
-    ConstDescr1D gOutD(1, 1, ACL_FLOAT, dOneF.ptr);
-    MutDescr1D gSelfD(1, 1, ACL_FLOAT, dGSelf.ptr);
+    Tensor1D selfD(1, 1, ACL_FLOAT, dOneF.ptr);
+    Tensor1D outD(1, 1, ACL_FLOAT, dOneF.ptr);
+    Tensor1D gOutD(1, 1, ACL_FLOAT, dOneF.ptr);
+    Tensor1D gSelfD(1, 1, ACL_FLOAT, dGSelf.ptr);
 
     // Zero-stride descriptors construct logical lengths around uint32_t max without huge device allocation.
     // Both include_self=true and include_self=false initialize count to 1 when self == output, so 2^32-1 overflows.
-    ConstDescr1D idxU32Max(kU32Max, 0, ACL_INT64, dZeroIdx.ptr);
-    ConstDescr1D srcU32Max(kU32Max, 0, ACL_FLOAT, dOneF.ptr);
-    ConstDescr1D idxU32Safe(kU32Max - 1LL, 0, ACL_INT64, dZeroIdx.ptr);
-    ConstDescr1D srcU32Safe(kU32Max - 1LL, 0, ACL_FLOAT, dOneF.ptr);
+    Tensor1D idxU32Max(kU32Max, 0, ACL_INT64, dZeroIdx.ptr);
+    Tensor1D srcU32Max(kU32Max, 0, ACL_FLOAT, dOneF.ptr);
+    Tensor1D idxU32Safe(kU32Max - 1LL, 0, ACL_INT64, dZeroIdx.ptr);
+    Tensor1D srcU32Safe(kU32Max - 1LL, 0, ACL_FLOAT, dOneF.ptr);
 
     for (bool inc : std::initializer_list<bool>{true, false}) {
         size_t ws = 99U;
@@ -841,4 +886,213 @@ TEST_F(ScatterReduceArch35Test, BackwardUint32CountOverflowRejectedConsistently)
     }
 }
 
+// Independent deterministic regressions, separate from external acceptance suites.
+class ScatterReduceGeneratedTest : public ScatterReduceArch35Test, public ::testing::WithParamInterface<int> {};
+
+template <typename T, typename I>
+struct GeneratedCase {
+    static constexpr size_t GUARD_ELEMENTS = 1;
+    static constexpr size_t LOGICAL_OFFSET = GUARD_ELEMENTS;
+    int id;
+    std::mt19937 rng{0x744808U + static_cast<unsigned>(id)};
+    const bool random = id >= 200;
+    const bool isMax = (id % 2) == 0;
+    const bool includeSelf = ((id / 2) % 2) != 0;
+    const int rank = 1 + ((id / 4) % 3);
+    const int outer = rank == 1 ? 1 : (random ? 1 + rng() % 5 : 1 + (id / 12) % 4);
+    const int width = random ? 1 + rng() % 37 : 1 + (id / 4) % 19;
+    const int updates = random ? rng() % 73 : (id / 8) % 29;
+    const int step = 1 + ((id / 3) % 2);
+    const T sentinel = static_cast<T>(12345);
+    const size_t selfCount = static_cast<size_t>(outer * width);
+    const size_t srcCount = static_cast<size_t>(outer * updates);
+    std::vector<T> self = std::vector<T>(2 * GUARD_ELEMENTS + selfCount * step, sentinel);
+    std::vector<T> src = std::vector<T>(2 * GUARD_ELEMENTS + srcCount * step, sentinel);
+    std::vector<T> out = std::vector<T>(2 * GUARD_ELEMENTS + selfCount * step, sentinel);
+    std::vector<T> gradOutput = std::vector<T>(2 * GUARD_ELEMENTS + selfCount * step, sentinel);
+    std::vector<T> gradSelf = std::vector<T>(2 * GUARD_ELEMENTS + selfCount * step, sentinel);
+    std::vector<T> gradSrc = std::vector<T>(2 * GUARD_ELEMENTS + srcCount * step, sentinel);
+    std::vector<I> indices = std::vector<I>(2 * GUARD_ELEMENTS + srcCount * step, static_cast<I>(-99));
+    std::vector<T> expected = std::vector<T>(selfCount);
+    std::vector<T> expectedGradSelf = std::vector<T>(selfCount);
+    std::vector<T> expectedGradSrc = std::vector<T>(srcCount);
+    std::vector<int> hits = std::vector<int>(selfCount, 0);
+    std::vector<int> ties = std::vector<int>(selfCount, 0);
+
+    explicit GeneratedCase(int caseId) : id(caseId) {}
+
+    size_t At(size_t logical) const { return LOGICAL_OFFSET + logical * step; }
+
+    void GenerateData()
+    {
+        for (size_t j = 0; j < selfCount; ++j) {
+            self[At(j)] = static_cast<T>(static_cast<int>(rng() % 7) - 3);
+            gradOutput[At(j)] = static_cast<T>(1 + rng() % 5);
+        }
+        for (size_t j = 0; j < srcCount; ++j) {
+            indices[At(j)] = static_cast<I>(random ? rng() % width : (j * 3 + id) % width);
+            src[At(j)] = static_cast<T>(static_cast<int>(rng() % 7) - 3);
+        }
+    }
+
+    void ComputeForwardReference()
+    {
+        for (size_t j = 0; j < selfCount; ++j) { expected[j] = self[At(j)]; }
+        for (int row = 0; row < outer; ++row) {
+            for (int j = 0; j < updates; ++j) {
+                const size_t x = static_cast<size_t>(row * updates + j);
+                const size_t y = static_cast<size_t>(row * width + indices[At(x)]);
+                const T value = src[At(x)];
+                if (!includeSelf && hits[y] == 0) { expected[y] = value; }
+                else { expected[y] = isMax ? std::max(expected[y], value) : std::min(expected[y], value); }
+                ++hits[y];
+            }
+        }
+    }
+
+    void ComputeBackwardReference()
+    {
+        for (size_t j = 0; j < selfCount; ++j) { ties[j] = self[At(j)] == expected[j] ? 1 : 0; }
+        for (int row = 0; row < outer; ++row) {
+            for (int j = 0; j < updates; ++j) {
+                const size_t x = static_cast<size_t>(row * updates + j);
+                const size_t y = static_cast<size_t>(row * width + indices[At(x)]);
+                if (src[At(x)] == expected[y]) { ++ties[y]; }
+            }
+        }
+        for (size_t j = 0; j < selfCount; ++j) {
+            expectedGradSelf[j] = (hits[j] == 0) ? gradOutput[At(j)] :
+                (includeSelf && self[At(j)] == expected[j] ? gradOutput[At(j)] / ties[j] : T{0});
+        }
+        for (int row = 0; row < outer; ++row) {
+            for (int j = 0; j < updates; ++j) {
+                const size_t x = static_cast<size_t>(row * updates + j);
+                const size_t y = static_cast<size_t>(row * width + indices[At(x)]);
+                expectedGradSrc[x] = src[At(x)] == expected[y] ? gradOutput[At(y)] / ties[y] : T{0};
+            }
+        }
+    }
+
+    struct DeviceData {
+        DevMemGuard selfBuffer;
+        DevMemGuard srcBuffer;
+        DevMemGuard indexBuffer;
+        DevMemGuard outputBuffer;
+        DevMemGuard gradOutputBuffer;
+        DevMemGuard gradSelfBuffer;
+        DevMemGuard gradSrcBuffer;
+        TestTensorView selfView;
+        TestTensorView srcView;
+        TestTensorView indexView;
+        TestTensorView outputView;
+        TestTensorView gradOutputView;
+        TestTensorView gradSelfView;
+        TestTensorView gradSrcView;
+
+        explicit DeviceData(const GeneratedCase& testCase)
+            : selfBuffer(testCase.self),
+              srcBuffer(testCase.src),
+              indexBuffer(testCase.indices),
+              outputBuffer(testCase.out),
+              gradOutputBuffer(testCase.gradOutput),
+              gradSelfBuffer(testCase.gradSelf),
+              gradSrcBuffer(testCase.gradSrc)
+        {}
+
+        void InitViews(const GeneratedCase& testCase, aclDataType dtype, aclDataType indexType)
+        {
+            auto init = [&](TestTensorView& tensorView, void* ptr, int columns, aclDataType dt) {
+                int64_t shape[] = {1, testCase.outer, columns};
+                int64_t strides[] = {testCase.outer * columns * testCase.step, columns * testCase.step, testCase.step};
+                const int first = 3 - testCase.rank;
+                return InitTensorView(&tensorView, testCase.rank, shape + first, strides + first, dt, 0, ptr);
+            };
+            ASSERT_EQ(init(selfView, static_cast<T*>(selfBuffer.ptr) + LOGICAL_OFFSET, testCase.width, dtype),
+                      ACL_SPARSE_STATUS_SUCCESS);
+            ASSERT_EQ(init(srcView, static_cast<T*>(srcBuffer.ptr) + LOGICAL_OFFSET, testCase.updates, dtype),
+                      ACL_SPARSE_STATUS_SUCCESS);
+            ASSERT_EQ(init(indexView, static_cast<I*>(indexBuffer.ptr) + LOGICAL_OFFSET, testCase.updates, indexType),
+                      ACL_SPARSE_STATUS_SUCCESS);
+            ASSERT_EQ(init(outputView, static_cast<T*>(outputBuffer.ptr) + LOGICAL_OFFSET, testCase.width, dtype),
+                      ACL_SPARSE_STATUS_SUCCESS);
+            ASSERT_EQ(init(gradOutputView, static_cast<T*>(gradOutputBuffer.ptr) + LOGICAL_OFFSET, testCase.width, dtype),
+                      ACL_SPARSE_STATUS_SUCCESS);
+            ASSERT_EQ(init(gradSelfView, static_cast<T*>(gradSelfBuffer.ptr) + LOGICAL_OFFSET, testCase.width, dtype),
+                      ACL_SPARSE_STATUS_SUCCESS);
+            ASSERT_EQ(init(gradSrcView, static_cast<T*>(gradSrcBuffer.ptr) + LOGICAL_OFFSET, testCase.updates, dtype),
+                      ACL_SPARSE_STATUS_SUCCESS);
+        }
+    };
+
+    void CheckResults(const DeviceData& deviceData) const
+    {
+        const auto actual = DownloadVec<T>(deviceData.outputBuffer.ptr, out.size());
+        const auto actualGradSelf = DownloadVec<T>(deviceData.gradSelfBuffer.ptr, gradSelf.size());
+        const auto actualGradSrc = DownloadVec<T>(deviceData.gradSrcBuffer.ptr, gradSrc.size());
+        for (size_t j = 0; j < selfCount; ++j) {
+            EXPECT_EQ(actual[At(j)], expected[j]) << j;
+            EXPECT_NEAR(actualGradSelf[At(j)], expectedGradSelf[j], sizeof(T) == 4 ? 1e-6 : 1e-13) << j;
+        }
+        for (size_t j = 0; j < srcCount; ++j) {
+            EXPECT_NEAR(actualGradSrc[At(j)], expectedGradSrc[j], sizeof(T) == 4 ? 1e-6 : 1e-13) << j;
+        }
+        for (size_t j = 0; j < actual.size(); ++j) {
+            if (j < LOGICAL_OFFSET || j > At(selfCount - 1) || (j - LOGICAL_OFFSET) % step != 0) {
+                EXPECT_EQ(actual[j], sentinel);
+                EXPECT_EQ(actualGradSelf[j], sentinel);
+            }
+        }
+        for (size_t j = 0; j < actualGradSrc.size(); ++j) {
+            if (j < LOGICAL_OFFSET || j >= At(srcCount) || (j - LOGICAL_OFFSET) % step != 0) {
+                EXPECT_EQ(actualGradSrc[j], sentinel);
+            }
+        }
+    }
+
+    void RunDevice(aclrtStream stream, aclDataType dtype, aclDataType indexType)
+    {
+        HandleGuard handle(stream);
+        DeviceData deviceData(*this);
+        ASSERT_NO_FATAL_FAILURE(deviceData.InitViews(*this, dtype, indexType));
+        const int dim = rank - 1;
+        auto forward = isMax ? aclSparseScatterReduce_amax : aclSparseScatterReduce_amin;
+        auto backward = isMax ? aclSparseScatterReduceBackward_amax : aclSparseScatterReduceBackward_amin;
+        ASSERT_EQ(forward(handle.h, deviceData.selfView, dim, deviceData.indexView, deviceData.srcView, includeSelf, deviceData.outputView),
+                  ACL_SPARSE_STATUS_SUCCESS);
+        size_t workspaceBytes = 0;
+        ASSERT_EQ(aclSparseScatterReduceBackward_getWorkspaceSize(handle.h, deviceData.selfView, dim, deviceData.indexView, deviceData.srcView,
+                                                                 includeSelf, &workspaceBytes),
+                  ACL_SPARSE_STATUS_SUCCESS);
+        DevMemGuard workspace{std::vector<uint8_t>(workspaceBytes)};
+        ASSERT_EQ(backward(handle.h, deviceData.gradOutputView, deviceData.selfView, dim, deviceData.indexView, deviceData.srcView, deviceData.outputView, includeSelf,
+                           deviceData.gradSelfView, deviceData.gradSrcView,
+                           workspaceBytes == 0 ? nullptr : workspace.ptr, workspaceBytes),
+                  ACL_SPARSE_STATUS_SUCCESS);
+        ASSERT_EQ(aclrtSynchronizeStream(stream), ACL_SUCCESS);
+        CheckResults(deviceData);
+    }
+};
+
+template <typename T, typename I>
+void RunGeneratedCase(aclrtStream stream, int id, aclDataType dtype, aclDataType indexType)
+{
+    GeneratedCase<T, I> testCase(id);
+    testCase.GenerateData();
+    testCase.ComputeForwardReference();
+    testCase.ComputeBackwardReference();
+    testCase.RunDevice(stream, dtype, indexType);
+}
+
+TEST_P(ScatterReduceGeneratedTest, NativeForwardAndBackward)
+{
+    const int id = GetParam();
+    if ((id / 7) % 2 == 0) {
+        RunGeneratedCase<float, int64_t>(Stream(), id, ACL_FLOAT, ACL_INT64);
+    } else {
+        RunGeneratedCase<double, int32_t>(Stream(), id, ACL_DOUBLE, ACL_INT32);
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(Fixed200, ScatterReduceGeneratedTest, ::testing::Range(0, 200));
+INSTANTIATE_TEST_SUITE_P(SeededRandom800, ScatterReduceGeneratedTest, ::testing::Range(200, 1000));
 } // namespace

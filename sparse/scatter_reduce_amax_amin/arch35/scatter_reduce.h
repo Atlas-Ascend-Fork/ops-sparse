@@ -19,19 +19,8 @@
 
 #include "cann_ops_sparse.h"
 #include "aclsparse_handle_internal.h"
-#include "aclsparse_tensor_descr_internal.h"
 
 inline struct aclsparseContext* ScatterReduceToInternalHandle(aclsparseHandle_t handle)
 {
     return reinterpret_cast<struct aclsparseContext*>(handle);
-}
-
-inline const struct aclSparseTensorDescr* ScatterReduceToConstTensor(aclSparseConstTensorDescr_t desc)
-{
-    return reinterpret_cast<const struct aclSparseTensorDescr*>(desc);
-}
-
-inline struct aclSparseTensorDescr* ScatterReduceToTensor(aclSparseTensorDescr_t desc)
-{
-    return reinterpret_cast<struct aclSparseTensorDescr*>(desc);
 }

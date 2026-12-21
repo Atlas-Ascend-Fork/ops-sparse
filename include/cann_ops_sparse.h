@@ -3590,71 +3590,8 @@ aclsparseStatus_t aclsparseSpGEMM(aclsparseHandle_t handle, aclsparseOperation_t
                                   aclsparseSpGEMMAlg_t alg, void* buffer);
 
 // ============================================================================
-// Unified ND Strided Tensor Descriptor & ScatterReduce APIs
+// ScatterReduce APIs
 // ============================================================================
-
-struct aclsparseTensorDescr;
-typedef struct aclsparseTensorDescr* aclsparseTensorDescr_t;
-typedef struct aclsparseTensorDescr const* aclsparseConstTensorDescr_t;
-
-/**
- * @brief 创建统一 ND Strided 张量描述符（支持 0D 标量至 8D 任意合法步长视图）。
- *
- * @param descr    OUT, HOST, 创建的张量描述符，不可为 nullptr。
- * @param ndim     IN, HOST, 张量维数，支持 [0, 8]。
- * @param shape    IN, HOST, 长度为 ndim 的各维尺寸数组（ndim == 0 时允许 nullptr）。
- * @param strides  IN, HOST, 长度为 ndim 的各维元素步长数组（ndim == 0 时允许 nullptr）。
- * @param dataType IN, HOST, 元素数据类型（aclDataType）。
- * @param deviceId IN, HOST, 张量所在 NPU 设备号（须 >= 0）。
- * @param data     IN, DEVICE, 张量数据首地址（空张量允许 nullptr）。
- */
-aclsparseStatus_t aclsparseCreateTensorDescr(aclsparseTensorDescr_t* descr, int32_t ndim, const int64_t* shape,
-                                             const int64_t* strides, aclDataType dataType, int32_t deviceId,
-                                             void* data);
-
-/** @brief 创建只读(const) ND Strided 张量描述符，参数约束同 aclsparseCreateTensorDescr。 */
-aclsparseStatus_t aclsparseCreateConstTensorDescr(aclsparseConstTensorDescr_t* descr, int32_t ndim,
-                                                  const int64_t* shape, const int64_t* strides, aclDataType dataType,
-                                                  int32_t deviceId, const void* data);
-
-/** @brief 销毁 ND Strided 张量描述符（传 nullptr 无操作并返回 SUCCESS）。 */
-aclsparseStatus_t aclsparseDestroyTensorDescr(aclsparseConstTensorDescr_t descr);
-
-/** @brief 查询 ND Strided 张量描述符元数据（任一 OUT 指针为 nullptr 表示跳过该字段）。 */
-aclsparseStatus_t aclsparseGetTensorDescr(aclsparseConstTensorDescr_t descr, int32_t* ndim, int64_t* shape,
-                                          int64_t* strides, aclDataType* dataType, int32_t* deviceId, void** data);
-
-/** @brief 查询 aclSparseScatterReduce_prod 所需临时工作区字节数。 */
-aclsparseStatus_t aclSparseScatterReduce_prod_bufferSize(aclsparseHandle_t handle, aclsparseConstTensorDescr_t self,
-                                                         int64_t dim, aclsparseConstTensorDescr_t index,
-                                                         aclsparseConstTensorDescr_t src, bool include_self,
-                                                         aclsparseConstTensorDescr_t output, size_t* workspaceSize);
-
-/** @brief 使用调用方显式提供的 workspace 执行按索引分组乘积归约（允许 output == self 原地更新）。 */
-aclsparseStatus_t aclSparseScatterReduce_prod_withWorkspace(aclsparseHandle_t handle, aclsparseConstTensorDescr_t self,
-                                                            int64_t dim, aclsparseConstTensorDescr_t index,
-                                                            aclsparseConstTensorDescr_t src, bool include_self,
-                                                            aclsparseTensorDescr_t output, void* workspace,
-                                                            size_t workspaceSize);
-
-/** @brief 按索引分组乘积归约公共入口（复用 handle 绑定流与工作区）。 */
-aclsparseStatus_t aclSparseScatterReduce_prod(aclsparseHandle_t handle, aclsparseConstTensorDescr_t self, int64_t dim,
-                                              aclsparseConstTensorDescr_t index, aclsparseConstTensorDescr_t src,
-                                              bool include_self, aclsparseTensorDescr_t output);
-
-/** @brief 查询 aclSparseScatterReduce_prod 一阶反向所需临时工作区字节数（前缀×后缀排除乘积，无除法）。 */
-aclsparseStatus_t aclSparseScatterReduce_prod_backward_bufferSize(
-    aclsparseHandle_t handle, aclsparseConstTensorDescr_t gradOutput, aclsparseConstTensorDescr_t self, int64_t dim,
-    aclsparseConstTensorDescr_t index, aclsparseConstTensorDescr_t src, bool include_self, bool needGradSelf,
-    bool needGradSrc, size_t* workspaceSize);
-
-/** @brief 执行 aclSparseScatterReduce_prod 一阶反向（前缀×后缀排除乘积，禁止 out/in 除法）。 */
-aclsparseStatus_t aclSparseScatterReduce_prod_backward(aclsparseHandle_t handle, aclsparseConstTensorDescr_t gradOutput,
-                                                       aclsparseConstTensorDescr_t self, int64_t dim,
-                                                       aclsparseConstTensorDescr_t index,
-                                                       aclsparseConstTensorDescr_t src, bool include_self,
-                                                       aclsparseTensorDescr_t gradSelf, aclsparseTensorDescr_t gradSrc,
-                                                       void* workspace, size_t workspaceSize);
 
 /**
  * Strided device tensor used by the sparse scatter reduction entry points.
@@ -3673,6 +3610,38 @@ typedef struct aclsparseScatterReduceTensor {
     int32_t device;
     size_t storage_bytes;
 } aclsparseScatterReduceTensor;
+
+/** @brief Query the temporary workspace size in bytes for aclSparseScatterReduce_prod. */
+aclsparseStatus_t aclSparseScatterReduce_prod_bufferSize(aclsparseHandle_t handle, const aclsparseScatterReduceTensor* self,
+                                                         int64_t dim, const aclsparseScatterReduceTensor* index,
+                                                         const aclsparseScatterReduceTensor* src, bool include_self,
+                                                         const aclsparseScatterReduceTensor* output, size_t* workspaceSize);
+
+/** @brief Reduce products by index using caller-provided workspace; output may equal self for in-place updates. */
+aclsparseStatus_t aclSparseScatterReduce_prod_withWorkspace(aclsparseHandle_t handle, const aclsparseScatterReduceTensor* self,
+                                                            int64_t dim, const aclsparseScatterReduceTensor* index,
+                                                            const aclsparseScatterReduceTensor* src, bool include_self,
+                                                            const aclsparseScatterReduceTensor* output, void* workspace,
+                                                            size_t workspaceSize);
+
+/** @brief Reduce products by index using the stream and workspace bound to the handle. */
+aclsparseStatus_t aclSparseScatterReduce_prod(aclsparseHandle_t handle, const aclsparseScatterReduceTensor* self, int64_t dim,
+                                              const aclsparseScatterReduceTensor* index, const aclsparseScatterReduceTensor* src,
+                                              bool include_self, const aclsparseScatterReduceTensor* output);
+
+/** @brief Query backward workspace bytes for prefix/suffix exclusion products without division. */
+aclsparseStatus_t aclSparseScatterReduce_prod_backward_bufferSize(
+    aclsparseHandle_t handle, const aclsparseScatterReduceTensor* gradOutput, const aclsparseScatterReduceTensor* self, int64_t dim,
+    const aclsparseScatterReduceTensor* index, const aclsparseScatterReduceTensor* src, bool include_self, bool needGradSelf,
+    bool needGradSrc, size_t* workspaceSize);
+
+/** @brief Execute backward using prefix/suffix exclusion products without out/in division. */
+aclsparseStatus_t aclSparseScatterReduce_prod_backward(aclsparseHandle_t handle, const aclsparseScatterReduceTensor* gradOutput,
+                                                       const aclsparseScatterReduceTensor* self, int64_t dim,
+                                                       const aclsparseScatterReduceTensor* index,
+                                                       const aclsparseScatterReduceTensor* src, bool include_self,
+                                                       const aclsparseScatterReduceTensor* gradSelf, const aclsparseScatterReduceTensor* gradSrc,
+                                                       void* workspace, size_t workspaceSize);
 
 /** Query workspace for the current handle's scatter reduction policy. */
 aclsparseStatus_t aclSparseScatterReduceGetWorkspaceSize(
@@ -3721,129 +3690,88 @@ aclsparseStatus_t aclSparseScatterReduceBackward(
 // Generic Strided Tensor Descriptor & ScatterReduce (amax / amin) APIs
 // ============================================================================
 
-struct aclSparseTensorDescr;
-typedef struct aclSparseTensorDescr* aclSparseTensorDescr_t;
-typedef struct aclSparseTensorDescr const* aclSparseConstTensorDescr_t;
-
 /**
- * @brief 创建通用 N 维 Strided Tensor 描述符。
+ * @brief Scatter maximum values along dim according to index (amax).
  *
- * 描述符仅借用调用方传入的设备指针，不持有设备内存所有权。
- *
- * @param descr         OUT, HOST, 输出的 Tensor 描述符，不可为 nullptr。
- * @param ndim          IN,  HOST, 维数（0 表示标量，范围 [0, 16]）。
- * @param shape         IN,  HOST, 各维长度数组（ndim > 0 时不可为 nullptr）。
- * @param stride        IN,  HOST, 各维元素步长数组（ndim > 0 时不可为 nullptr）。
- * @param dataType      IN,  HOST, 数据类型。
- * @param data          IN,  DEVICE, 设备数据基址（空张量时可为 nullptr）。
- * @param storageOffset IN,  HOST, 以元素计的起始存储偏移，须 >= 0。
- * @param deviceId      IN,  HOST, 所属 NPU 设备编号，须 >= 0。
- * @return aclsparseStatus_t
- */
-aclsparseStatus_t aclSparseCreateTensorDescr(
-    aclSparseTensorDescr_t* descr,
-    int32_t ndim,
-    const int64_t* shape,
-    const int64_t* stride,
-    aclDataType dataType,
-    void* data,
-    int64_t storageOffset,
-    int32_t deviceId);
-
-/** @brief 创建只读(const)通用 N 维 Strided Tensor 描述符。 */
-aclsparseStatus_t aclSparseCreateConstTensorDescr(
-    aclSparseConstTensorDescr_t* descr,
-    int32_t ndim,
-    const int64_t* shape,
-    const int64_t* stride,
-    aclDataType dataType,
-    const void* data,
-    int64_t storageOffset,
-    int32_t deviceId);
-
-/** @brief 销毁通用 Tensor 描述符；传 nullptr 时直接返回 ACL_SPARSE_STATUS_SUCCESS。 */
-aclsparseStatus_t aclSparseDestroyTensorDescr(aclSparseConstTensorDescr_t descr);
-
-/**
- * @brief 按 index 沿 dim 轴执行最大值散布归约（amax）。
- *
- * 支持函数式（output != self）与原地（output 与 self 完全同布局别名），
- * 支持 include_self=true/false、任意合法 strided 视图、空张量与 0-D 标量。
+ * Supports functional output (output != self) and in-place output (output aliases
+ * self with exactly the same layout), include_self=true/false, any valid strided
+ * views, empty tensors, and 0-D scalars.
  */
 aclsparseStatus_t aclSparseScatterReduce_amax(
     aclsparseHandle_t handle,
-    aclSparseConstTensorDescr_t self,
+    const aclsparseScatterReduceTensor* self,
     int64_t dim,
-    aclSparseConstTensorDescr_t index,
-    aclSparseConstTensorDescr_t src,
+    const aclsparseScatterReduceTensor* index,
+    const aclsparseScatterReduceTensor* src,
     bool include_self,
-    aclSparseTensorDescr_t output);
+    const aclsparseScatterReduceTensor* output);
 
 /**
- * @brief 按 index 沿 dim 轴执行最小值散布归约（amin）。
+ * @brief Scatter minimum values along dim according to index (amin).
  *
- * 参数与语义同 aclSparseScatterReduce_amax，归约运算为最小值。
+ * Uses the parameters and semantics of aclSparseScatterReduce_amax with minimum reduction.
  */
 aclsparseStatus_t aclSparseScatterReduce_amin(
     aclsparseHandle_t handle,
-    aclSparseConstTensorDescr_t self,
+    const aclsparseScatterReduceTensor* self,
     int64_t dim,
-    aclSparseConstTensorDescr_t index,
-    aclSparseConstTensorDescr_t src,
+    const aclsparseScatterReduceTensor* index,
+    const aclsparseScatterReduceTensor* src,
     bool include_self,
-    aclSparseTensorDescr_t output);
+    const aclsparseScatterReduceTensor* output);
 
-/** @brief 查询 aclSparseScatterReduce_{amax,amin} 所需工作区字节数（常规无重叠路径为 0）。 */
+/** @brief Query workspace bytes for aclSparseScatterReduce_{amax,amin} (zero for the regular non-overlapping path). */
 aclsparseStatus_t aclSparseScatterReduce_getWorkspaceSize(
     aclsparseHandle_t handle,
-    aclSparseConstTensorDescr_t self,
+    const aclsparseScatterReduceTensor* self,
     int64_t dim,
-    aclSparseConstTensorDescr_t index,
-    aclSparseConstTensorDescr_t src,
+    const aclsparseScatterReduceTensor* index,
+    const aclsparseScatterReduceTensor* src,
     bool include_self,
-    aclSparseConstTensorDescr_t output,
+    const aclsparseScatterReduceTensor* output,
     size_t* workspaceSize);
 
-/** @brief 查询一阶反向所需工作区字节数（UB 私有化路径返回 0）。 */
+/** @brief Query first-order backward workspace bytes (zero for the UB privatization path). */
 aclsparseStatus_t aclSparseScatterReduceBackward_getWorkspaceSize(
     aclsparseHandle_t handle,
-    aclSparseConstTensorDescr_t self,
+    const aclsparseScatterReduceTensor* self,
     int64_t dim,
-    aclSparseConstTensorDescr_t index,
-    aclSparseConstTensorDescr_t src,
+    const aclsparseScatterReduceTensor* index,
+    const aclsparseScatterReduceTensor* src,
     bool include_self,
     size_t* workspaceSize);
 
 /**
- * @brief 一阶反向（amax）：严格对齐 PyTorch 2.10 并列极值分摊与 include_self=false 掩码语义。
- * grad_self 与 grad_src 允许分别传 nullptr 表示不求对应输入梯度；workspace 可按查询结果传入。
+ * @brief Compute first-order amax gradients with PyTorch 2.10 tie splitting and include_self=false masking semantics.
+ * grad_self and grad_src may each be nullptr to skip the corresponding input
+ * gradient; workspace may be provided according to the size query result.
  */
 aclsparseStatus_t aclSparseScatterReduceBackward_amax(
     aclsparseHandle_t handle,
-    aclSparseConstTensorDescr_t grad_output,
-    aclSparseConstTensorDescr_t self,
+    const aclsparseScatterReduceTensor* grad_output,
+    const aclsparseScatterReduceTensor* self,
     int64_t dim,
-    aclSparseConstTensorDescr_t index,
-    aclSparseConstTensorDescr_t src,
-    aclSparseConstTensorDescr_t output,
+    const aclsparseScatterReduceTensor* index,
+    const aclsparseScatterReduceTensor* src,
+    const aclsparseScatterReduceTensor* output,
     bool include_self,
-    aclSparseTensorDescr_t grad_self,
-    aclSparseTensorDescr_t grad_src,
+    const aclsparseScatterReduceTensor* grad_self,
+    const aclsparseScatterReduceTensor* grad_src,
     void* workspace,
     size_t workspaceSize);
 
-/** @brief 一阶反向（amin）：语义与参数同 aclSparseScatterReduceBackward_amax。 */
+/** @brief Compute first-order amin gradients with the semantics and parameters of aclSparseScatterReduceBackward_amax. */
 aclsparseStatus_t aclSparseScatterReduceBackward_amin(
     aclsparseHandle_t handle,
-    aclSparseConstTensorDescr_t grad_output,
-    aclSparseConstTensorDescr_t self,
+    const aclsparseScatterReduceTensor* grad_output,
+    const aclsparseScatterReduceTensor* self,
     int64_t dim,
-    aclSparseConstTensorDescr_t index,
-    aclSparseConstTensorDescr_t src,
-    aclSparseConstTensorDescr_t output,
+    const aclsparseScatterReduceTensor* index,
+    const aclsparseScatterReduceTensor* src,
+    const aclsparseScatterReduceTensor* output,
     bool include_self,
-    aclSparseTensorDescr_t grad_self,
-    aclSparseTensorDescr_t grad_src,
+    const aclsparseScatterReduceTensor* grad_self,
+    const aclsparseScatterReduceTensor* grad_src,
     void* workspace,
     size_t workspaceSize);
 

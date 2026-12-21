@@ -84,6 +84,16 @@ def _check_single_dtype_ranks(dt):
         check(matched, f"3D strided {dt} inc={inc}")
 
 
+def test_empty_source_with_nonzero_offset():
+    x = torch.ones((2, 1), device="npu:0", requires_grad=True)
+    src = torch.empty((0, 2), device="npu:0")[:, 1:].requires_grad_()
+    idx = torch.empty((0, 2), device="npu:0", dtype=torch.long)[:, 1:]
+    y = torch.scatter_reduce(x, 0, idx, src, reduce="prod", include_self=False)
+    gx, gs = torch.autograd.grad(y, (x, src), torch.ones_like(y))
+    check(src.storage_offset() > 0 and torch.equal(y.cpu(), torch.ones(2, 1)), "empty slice forward")
+    check(torch.equal(gx.cpu(), torch.ones(2, 1)) and gs.shape == src.shape, "empty slice backward")
+
+
 def test_all_9_dtypes_and_ranks():
     """Verify all 9 dtypes across 0D and 3D strided views."""
     LOGGER.info("== 2. All 9 dtypes x ranks 0D-4D & strided views ==")
@@ -345,6 +355,7 @@ def main():
     importlib.import_module("_cann_ops_sparse_scatter_reduce_prod")
     test_registration()
     test_all_9_dtypes_and_ranks()
+    test_empty_source_with_nonzero_offset()
     test_zero_factor_and_partial_grad()
     nf_report = test_nonfinite_backward_classification()
     test_deterministic_and_autograd_contracts()

@@ -13,13 +13,18 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <random>
 #include <vector>
 
 #include <gtest/gtest.h>
 #include <acl/acl.h>
 #include "cann_ops_sparse.h"
 
+#include "../../scatter_reduce/scatter_reduce_test_view.h"
+
 namespace {
+using scatter_reduce_test::TestTensorView;
+using scatter_reduce_test::InitTensorView;
 
 class ScopedDevBuf {
 public:
@@ -74,26 +79,14 @@ private:
 
 class ScopedDescr {
 public:
-    ScopedDescr() = default;
-    ~ScopedDescr()
+    void Init(int32_t ndim, const int64_t* shape, const int64_t* strides, aclDataType dt, void* data)
     {
-        if (descr_ != nullptr) {
-            (void)aclsparseDestroyTensorDescr(descr_);
-        }
+        ASSERT_EQ(InitTensorView(&descr_, ndim, shape, strides, dt, 0, data), ACL_SPARSE_STATUS_SUCCESS);
     }
-    ScopedDescr(const ScopedDescr &) = delete;
-    ScopedDescr &operator=(const ScopedDescr &) = delete;
-
-    void Init(int32_t ndim, const int64_t *shape, const int64_t *strides, aclDataType dt, void *data)
-    {
-        EXPECT_EQ(aclsparseCreateTensorDescr(&descr_, ndim, shape, strides, dt, 0, data), ACL_SPARSE_STATUS_SUCCESS);
-    }
-
-    aclsparseTensorDescr_t mut() const { return descr_; }
-    aclsparseConstTensorDescr_t ro() const { return descr_; }
-
+    const aclsparseScatterReduceTensor* mut() const { return descr_; }
+    const aclsparseScatterReduceTensor* ro() const { return descr_; }
 private:
-    aclsparseTensorDescr_t descr_ = nullptr;
+    TestTensorView descr_;
 };
 
 void PackLittleEndian(std::vector<uint8_t> &buf, size_t elemIdx, size_t elemSz, uint64_t val)
@@ -357,6 +350,20 @@ TEST_F(ScatterReduceProdTest, QueryDeviceL2CacheSizeAttribute)
     EXPECT_GT(l2Bytes, 0);
 }
 
+TEST_F(ScatterReduceProdTest, EmptyViewDoesNotRequireStorage)
+{
+    int64_t shape[] = {0, 3};
+    int64_t strides[] = {1, INT64_MAX};
+    aclsparseScatterReduceTensor data{nullptr, shape, strides, 2, ACL_FLOAT, 0, 0};
+    auto indices = data;
+    indices.dtype = ACL_INT64;
+    size_t bytes = 0;
+    EXPECT_EQ(aclSparseScatterReduce_prod_bufferSize(handle_, &data, 0, &indices, &data, true, &data, &bytes),
+              ACL_SPARSE_STATUS_SUCCESS);
+    EXPECT_EQ(aclSparseScatterReduce_prod(handle_, &data, 0, &indices, &data, true, &data),
+              ACL_SPARSE_STATUS_SUCCESS);
+}
+
 TEST_F(ScatterReduceProdTest, InvalidParamsReturnErrors)
 {
     int64_t shape[1] = {4};
@@ -381,9 +388,268 @@ TEST_F(ScatterReduceProdTest, InvalidParamsReturnErrors)
     EXPECT_EQ(aclSparseScatterReduce_prod(handle_, selfD.ro(), 0, badIdxD.ro(), selfD.ro(), true, outD.mut()),
               ACL_SPARSE_STATUS_INVALID_VALUE);
     size_t dummyWs = 0U;
+    aclsparseScatterReduceTensor shortStorage = *selfD.ro();
+    shortStorage.storage_bytes = sizeof(float) * 4 - 1;
+    EXPECT_EQ(aclSparseScatterReduce_prod_bufferSize(handle_, &shortStorage, 0, idxD.ro(), selfD.ro(), true,
+                                                     outD.ro(), &dummyWs), ACL_SPARSE_STATUS_INVALID_VALUE);
     EXPECT_EQ(aclSparseScatterReduce_prod_backward_bufferSize(
                   handle_, intSelfD.ro(), intSelfD.ro(), 0, idxD.ro(), intSelfD.ro(), true, true, true, &dummyWs),
               ACL_SPARSE_STATUS_NOT_SUPPORTED);
 }
+
+// Repository regression cases, independent of external acceptance corpora.
+class ScatterReduceProdGeneratedTest : public ScatterReduceProdTest, public ::testing::WithParamInterface<int> {
+protected:
+    struct CaseConfig {
+        bool fixed;
+        int rank;
+        int outer;
+        int selfWidth;
+        int srcWidth;
+        int inner;
+        int gap;
+        int offset;
+        bool includeSelf;
+        int selfCount;
+        int srcCount;
+        int Position(int logical) const { return offset + logical * gap; }
+        int Capacity(int count) const { return offset + (count == 0 ? 1 : count * gap) + 1; }
+    };
+
+    static CaseConfig MakeConfig(int id, std::mt19937 &rng)
+    {
+        CaseConfig config;
+        config.fixed = id < 200;
+        config.rank = 1 + id % 3;
+        config.outer = config.rank == 3 ? (config.fixed ? 1 + id % 3 : 1 + rng() % 3) : 1;
+        config.selfWidth = config.fixed ? 1 + (id / 3) % 7 : 1 + rng() % 9;
+        config.srcWidth = config.fixed ? (id / 7) % 17 : rng() % 19;
+        config.inner = config.rank > 1 ? (config.fixed ? 1 + (id / 11) % 4 : 1 + rng() % 4) : 1;
+        config.gap = 1 + (id / 3) % 2;
+        config.offset = id % 3 == 0 ? 1 : 0;
+        config.includeSelf = id % 2 == 0;
+        config.selfCount = config.outer * config.selfWidth * config.inner;
+        config.srcCount = config.outer * config.srcWidth * config.inner;
+        return config;
+    }
+
+    template <typename T>
+    struct CaseData {
+        const T sentinel = static_cast<T>(-77);
+        std::vector<T> self;
+        std::vector<T> src;
+        std::vector<T> gradOutput;
+        std::vector<T> output;
+        std::vector<T> gradSelf;
+        std::vector<T> gradSrc;
+        std::vector<int64_t> index;
+        std::vector<T> expected;
+        std::vector<T> expectedGradSelf;
+        std::vector<T> expectedGradSrc;
+        explicit CaseData(const CaseConfig &config)
+            : self(config.Capacity(config.selfCount), sentinel), src(config.Capacity(config.srcCount), sentinel),
+              gradOutput(config.Capacity(config.selfCount), sentinel), output(config.Capacity(config.selfCount), sentinel),
+              gradSelf(config.Capacity(config.selfCount), sentinel), gradSrc(config.Capacity(config.srcCount), sentinel),
+              index(config.Capacity(config.srcCount), -1), expected(config.selfCount), expectedGradSelf(config.selfCount),
+              expectedGradSrc(config.srcCount) {}
+    };
+
+    template <typename T>
+    static void GenerateData(const CaseConfig &config, CaseData<T> &caseData, int id, std::mt19937 &rng)
+    {
+        const T values[] = {T(-1), T(-0.5), T(0), T(0.5), T(1), T(2)};
+        for (int i = 0; i < config.selfCount; ++i) {
+            caseData.self[config.Position(i)] = values[config.fixed ? (i + id) % (sizeof(values) / sizeof(values[0])) : rng() % (sizeof(values) / sizeof(values[0]))];
+            caseData.gradOutput[config.Position(i)] = static_cast<T>(1 + i % 3);
+        }
+        for (int i = 0; i < config.srcCount; ++i) {
+            caseData.src[config.Position(i)] = values[config.fixed ? (i * 3 + id / 5) % (sizeof(values) / sizeof(values[0])) : rng() % (sizeof(values) / sizeof(values[0]))];
+            caseData.index[config.Position(i)] = config.fixed ? (id % 5 == 0 ? 0 : (i / config.inner + id) % config.selfWidth) : rng() % config.selfWidth;
+        }
+    }
+
+    template <typename T>
+    static void ReferenceSourceGradients(const CaseConfig &config, CaseData<T> &caseData,
+        const std::vector<int> &hits, int target, T initial)
+    {
+        for (int hit : hits) {
+            T derivative = config.includeSelf ? initial : T(1);
+            for (int other : hits) {
+                if (other != hit) { derivative *= caseData.src[config.Position(other)]; }
+            }
+            caseData.expectedGradSrc[hit] = caseData.gradOutput[config.Position(target)] * derivative;
+        }
+    }
+
+    template <typename T>
+    static void ReferenceTarget(const CaseConfig &config, CaseData<T> &caseData, int o, int b, int s)
+    {
+        const int target = (o * config.selfWidth + b) * config.inner + s;
+        std::vector<int> hits;
+        for (int j = 0; j < config.srcWidth; ++j) {
+            const int source = (o * config.srcWidth + j) * config.inner + s;
+            if (caseData.index[config.Position(source)] == b) { hits.push_back(source); }
+        }
+        const T initial = caseData.self[config.Position(target)];
+        T result = config.includeSelf || hits.empty() ? initial : T(1);
+        T selfDerivative = T(1);
+        for (int hit : hits) {
+            result *= caseData.src[config.Position(hit)];
+            selfDerivative *= caseData.src[config.Position(hit)];
+        }
+        caseData.expected[target] = result;
+        caseData.expectedGradSelf[target] = caseData.gradOutput[config.Position(target)] * (config.includeSelf ||
+            hits.empty() ? selfDerivative : T(0));
+        ReferenceSourceGradients(config, caseData, hits, target, initial);
+    }
+
+    template <typename T>
+    static void ComputeReference(const CaseConfig &config, CaseData<T> &caseData)
+    {
+        for (int o = 0; o < config.outer; ++o) {
+            for (int b = 0; b < config.selfWidth; ++b) {
+                for (int s = 0; s < config.inner; ++s) {
+                    ReferenceTarget(config, caseData, o, b, s);
+                }
+            }
+        }
+    }
+
+    struct DeviceData {
+        ScopedDevBuf selfBuffer;
+        ScopedDevBuf srcBuffer;
+        ScopedDevBuf indexBuffer;
+        ScopedDevBuf gradOutputBuffer;
+        ScopedDevBuf outputBuffer;
+        ScopedDevBuf gradSelfBuffer;
+        ScopedDevBuf gradSrcBuffer;
+        ScopedDescr selfDescr;
+        ScopedDescr srcDescr;
+        ScopedDescr indexDescr;
+        ScopedDescr gradOutputDescr;
+        ScopedDescr outputDescr;
+        ScopedDescr gradSelfDescr;
+        ScopedDescr gradSrcDescr;
+    };
+
+    template <typename T>
+    static void InitDevice(const CaseConfig &config, const CaseData<T> &caseData, DeviceData &device, aclDataType dtype)
+    {
+        device.selfBuffer.Upload(caseData.self);
+        device.srcBuffer.Upload(caseData.src);
+        device.indexBuffer.Upload(caseData.index);
+        device.gradOutputBuffer.Upload(caseData.gradOutput);
+        device.outputBuffer.Upload(caseData.output);
+        device.gradSelfBuffer.Upload(caseData.gradSelf);
+        device.gradSrcBuffer.Upload(caseData.gradSrc);
+        int64_t selfShape[] = {config.outer, config.selfWidth, config.inner};
+        int64_t srcShape[] = {config.outer, config.srcWidth, config.inner};
+        int64_t selfStrides[] = {config.selfWidth * config.inner * config.gap, config.inner * config.gap, config.gap};
+        int64_t srcStrides[] = {config.srcWidth * config.inner * config.gap, config.inner * config.gap, config.gap};
+        const int begin = config.rank == 3 ? 0 : 1;
+        if (config.rank == 1) {
+            selfShape[1] = config.selfWidth;
+            srcShape[1] = config.srcWidth;
+            selfStrides[1] = config.gap;
+            srcStrides[1] = config.gap;
+        }
+        device.selfDescr.Init(config.rank, selfShape + begin, selfStrides + begin, dtype,
+            static_cast<T*>(device.selfBuffer.get()) + config.offset);
+        device.srcDescr.Init(config.rank, srcShape + begin, srcStrides + begin, dtype,
+            static_cast<T*>(device.srcBuffer.get()) + config.offset);
+        device.indexDescr.Init(config.rank, srcShape + begin, srcStrides + begin, ACL_INT64,
+            static_cast<int64_t*>(device.indexBuffer.get()) + config.offset);
+        device.gradOutputDescr.Init(config.rank, selfShape + begin, selfStrides + begin, dtype,
+            static_cast<T*>(device.gradOutputBuffer.get()) + config.offset);
+        device.outputDescr.Init(config.rank, selfShape + begin, selfStrides + begin, dtype,
+            static_cast<T*>(device.outputBuffer.get()) + config.offset);
+        device.gradSelfDescr.Init(config.rank, selfShape + begin, selfStrides + begin, dtype,
+            static_cast<T*>(device.gradSelfBuffer.get()) + config.offset);
+        device.gradSrcDescr.Init(config.rank, srcShape + begin, srcStrides + begin, dtype,
+            static_cast<T*>(device.gradSrcBuffer.get()) + config.offset);
+    }
+
+    template <typename T>
+    void ExecuteDevice(const CaseConfig &config, CaseData<T> &caseData, DeviceData &device)
+    {
+        const int dim = config.rank == 3 ? 1 : 0;
+        size_t forwardBytes = 0;
+        size_t backwardBytes = 0;
+        ASSERT_EQ(aclSparseScatterReduce_prod_bufferSize(handle_, device.selfDescr.ro(), dim, device.indexDescr.ro(),
+            device.srcDescr.ro(), config.includeSelf,
+            device.outputDescr.ro(), &forwardBytes), ACL_SPARSE_STATUS_SUCCESS);
+        ScopedDevBuf forwardWorkspace;
+        ScopedDevBuf backwardWorkspace;
+        forwardWorkspace.Alloc(forwardBytes);
+        ASSERT_EQ(aclSparseScatterReduce_prod_withWorkspace(handle_, device.selfDescr.ro(), dim, device.indexDescr.ro(),
+            device.srcDescr.ro(), config.includeSelf,
+            device.outputDescr.mut(), forwardWorkspace.get(),
+            forwardBytes), ACL_SPARSE_STATUS_SUCCESS);
+        ASSERT_EQ(aclSparseScatterReduce_prod_backward_bufferSize(handle_, device.gradOutputDescr.ro(), device.selfDescr.ro(),
+            dim, device.indexDescr.ro(), device.srcDescr.ro(),
+            config.includeSelf, true, true, &backwardBytes),
+                  ACL_SPARSE_STATUS_SUCCESS);
+        backwardWorkspace.Alloc(backwardBytes);
+        ASSERT_EQ(aclSparseScatterReduce_prod_backward(handle_, device.gradOutputDescr.ro(), device.selfDescr.ro(), dim,
+            device.indexDescr.ro(), device.srcDescr.ro(), config.includeSelf,
+            device.gradSelfDescr.mut(), device.gradSrcDescr.mut(),
+            backwardWorkspace.get(), backwardBytes),
+                  ACL_SPARSE_STATUS_SUCCESS);
+        ASSERT_EQ(aclrtSynchronizeStream(stream_), ACL_SUCCESS);
+        device.outputBuffer.Download(caseData.output);
+        device.gradSelfBuffer.Download(caseData.gradSelf);
+        device.gradSrcBuffer.Download(caseData.gradSrc);
+    }
+
+    template <typename T>
+    static void CheckResults(const CaseConfig &config, const CaseData<T> &caseData)
+    {
+        for (int i = 0; i < config.selfCount; ++i) {
+            EXPECT_EQ(caseData.output[config.Position(i)], caseData.expected[i]) << "output " << i;
+            EXPECT_EQ(caseData.gradSelf[config.Position(i)], caseData.expectedGradSelf[i]) << "gradSelf " << i;
+        }
+        for (int i = 0; i < config.srcCount; ++i) { EXPECT_EQ(caseData.gradSrc[config.Position(i)], caseData.expectedGradSrc[i]) << "gradSrc " << i; }
+        for (size_t i = 0; i < caseData.output.size(); ++i) {
+            if (i < static_cast<size_t>(config.offset) || (i - config.offset) % config.gap != 0 ||
+                i >= static_cast<size_t>(config.offset + config.selfCount * config.gap)) {
+                EXPECT_EQ(caseData.output[i], caseData.sentinel);
+                EXPECT_EQ(caseData.gradSelf[i], caseData.sentinel);
+            }
+        }
+        for (size_t i = 0; i < caseData.gradSrc.size(); ++i) {
+            if (i < static_cast<size_t>(config.offset) || (i - config.offset) % config.gap != 0 ||
+                i >= static_cast<size_t>(config.offset + config.srcCount * config.gap)) {
+                EXPECT_EQ(caseData.gradSrc[i], caseData.sentinel);
+            }
+        }
+    }
+
+    template <typename T>
+    void RunCase(aclDataType dtype)
+    {
+        const int id = GetParam();
+        std::mt19937 rng(744000U + static_cast<unsigned>(id));
+        const CaseConfig config = MakeConfig(id, rng);
+        CaseData<T> data(config);
+        GenerateData(config, data, id, rng);
+        ComputeReference(config, data);
+        DeviceData device;
+        ASSERT_NO_FATAL_FAILURE(InitDevice(config, data, device, dtype));
+        ASSERT_NO_FATAL_FAILURE(ExecuteDevice(config, data, device));
+        CheckResults(config, data);
+    }
+};
+
+TEST_P(ScatterReduceProdGeneratedTest, ForwardAndBackwardAgainstCpu)
+{
+    if ((GetParam() / 7) % 4 == 0) {
+        RunCase<double>(ACL_DOUBLE);
+    } else {
+        RunCase<float>(ACL_FLOAT);
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(Fixed200, ScatterReduceProdGeneratedTest, ::testing::Range(0, 200));
+INSTANTIATE_TEST_SUITE_P(SeededRandom800, ScatterReduceProdGeneratedTest, ::testing::Range(200, 1000));
 
 }  // namespace

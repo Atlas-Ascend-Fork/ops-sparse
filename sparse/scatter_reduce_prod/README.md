@@ -19,12 +19,20 @@
 
 | 接口名 | 功能简述 |
 |--------|---------|
-| `aclsparseCreateTensorDescr` / `aclsparseCreateConstTensorDescr` / `aclsparseDestroyTensorDescr` / `aclsparseGetTensorDescr` | 通用稠密/非连续多维张量描述符（0D–8D，显式 shape/stride/dtype/deviceId/data）管理 |
 | `aclSparseScatterReduce_prod` | 7 参公共前向接口（使用 handle 默认或用户绑定 workspace） |
 | `aclSparseScatterReduce_prod_bufferSize` | 查询前向所需 workspace 字节数 |
 | `aclSparseScatterReduce_prod_withWorkspace` | 显式外部 workspace 前向接口（避免隐式 HBM 分配） |
 | `aclSparseScatterReduce_prod_backward_bufferSize` | 查询一阶反向所需 workspace 字节数 |
 | `aclSparseScatterReduce_prod_backward` | 无除法前缀×后缀一阶反向接口（按需输出 `grad_self` / `grad_src`） |
+
+## 张量元数据
+
+使用与 sum/mean 相同的轻量结构体 `aclsparseScatterReduceTensor`，无需创建、查询或销毁描述符。各 Tensor 参数均为 `const aclsparseScatterReduceTensor*`，`const` 限定元数据，输出的 `data` 仍可写入。
+
+- `data` 指向视图首个逻辑元素，已计入存储偏移。
+- `shape` 和 `strides` 指向长度为 `rank` 的 Host 数组，步长以元素为单位且须非负。
+- `storage_bytes` 为从 `data` 起实际可访问的字节数。非连续视图需覆盖最大可访问元素及其完整字节，不能仅填写逻辑元素数乘元素大小。
+- 结构体及形状、步长数组须存活至接口返回。设备数据及工作区须存活至 handle stream 完成。接口不取得这些内存的所有权。
 
 ## 算子执行接口
 
@@ -40,41 +48,41 @@
 ```cpp
 aclsparseStatus_t aclSparseScatterReduce_prod(
     aclsparseHandle_t handle,
-    aclsparseConstTensorDescr_t self,
+    const aclsparseScatterReduceTensor* self,
     int64_t dim,
-    aclsparseConstTensorDescr_t index,
-    aclsparseConstTensorDescr_t src,
+    const aclsparseScatterReduceTensor* index,
+    const aclsparseScatterReduceTensor* src,
     bool include_self,
-    aclsparseTensorDescr_t output);
+    const aclsparseScatterReduceTensor* output);
 
 aclsparseStatus_t aclSparseScatterReduce_prod_bufferSize(
     aclsparseHandle_t handle,
-    aclsparseConstTensorDescr_t self,
+    const aclsparseScatterReduceTensor* self,
     int64_t dim,
-    aclsparseConstTensorDescr_t index,
-    aclsparseConstTensorDescr_t src,
+    const aclsparseScatterReduceTensor* index,
+    const aclsparseScatterReduceTensor* src,
     bool include_self,
-    aclsparseConstTensorDescr_t output,
+    const aclsparseScatterReduceTensor* output,
     size_t *workspaceSize);
 
 aclsparseStatus_t aclSparseScatterReduce_prod_withWorkspace(
     aclsparseHandle_t handle,
-    aclsparseConstTensorDescr_t self,
+    const aclsparseScatterReduceTensor* self,
     int64_t dim,
-    aclsparseConstTensorDescr_t index,
-    aclsparseConstTensorDescr_t src,
+    const aclsparseScatterReduceTensor* index,
+    const aclsparseScatterReduceTensor* src,
     bool include_self,
-    aclsparseTensorDescr_t output,
+    const aclsparseScatterReduceTensor* output,
     void *workspace,
     size_t workspaceSize);
 
 aclsparseStatus_t aclSparseScatterReduce_prod_backward_bufferSize(
     aclsparseHandle_t handle,
-    aclsparseConstTensorDescr_t gradOutput,
-    aclsparseConstTensorDescr_t self,
+    const aclsparseScatterReduceTensor* gradOutput,
+    const aclsparseScatterReduceTensor* self,
     int64_t dim,
-    aclsparseConstTensorDescr_t index,
-    aclsparseConstTensorDescr_t src,
+    const aclsparseScatterReduceTensor* index,
+    const aclsparseScatterReduceTensor* src,
     bool include_self,
     bool needGradSelf,
     bool needGradSrc,
@@ -82,14 +90,14 @@ aclsparseStatus_t aclSparseScatterReduce_prod_backward_bufferSize(
 
 aclsparseStatus_t aclSparseScatterReduce_prod_backward(
     aclsparseHandle_t handle,
-    aclsparseConstTensorDescr_t gradOutput,
-    aclsparseConstTensorDescr_t self,
+    const aclsparseScatterReduceTensor* gradOutput,
+    const aclsparseScatterReduceTensor* self,
     int64_t dim,
-    aclsparseConstTensorDescr_t index,
-    aclsparseConstTensorDescr_t src,
+    const aclsparseScatterReduceTensor* index,
+    const aclsparseScatterReduceTensor* src,
     bool include_self,
-    aclsparseTensorDescr_t gradSelf,
-    aclsparseTensorDescr_t gradSrc,
+    const aclsparseScatterReduceTensor* gradSelf,
+    const aclsparseScatterReduceTensor* gradSrc,
     void *workspace,
     size_t workspaceSize);
 ```

@@ -19,12 +19,20 @@ Public C APIs declared in `include/cann_ops_sparse.h`:
 
 | API | Description |
 |-----|-------------|
-| `aclsparseCreateTensorDescr` / `aclsparseCreateConstTensorDescr` / `aclsparseDestroyTensorDescr` / `aclsparseGetTensorDescr` | General strided dense N-D tensor descriptor (0D–8D, explicit shape/stride/dtype/deviceId/data) management |
 | `aclSparseScatterReduce_prod` | 7-argument public forward API (using handle default or user-bound workspace) |
 | `aclSparseScatterReduce_prod_bufferSize` | Queries required forward workspace size in bytes |
 | `aclSparseScatterReduce_prod_withWorkspace` | Explicit external-workspace forward API (avoids implicit HBM allocation) |
 | `aclSparseScatterReduce_prod_backward_bufferSize` | Queries required first-order backward workspace size in bytes |
 | `aclSparseScatterReduce_prod_backward` | Division-free Prefix × Suffix first-order backward API (optional `grad_self` / `grad_src`) |
+
+## Tensor Metadata
+
+Use the same lightweight `aclsparseScatterReduceTensor` structure as sum/mean. No descriptor creation, query, or destruction is required. All tensor arguments use `const aclsparseScatterReduceTensor*`; const applies to metadata, while an output's `data` remains writable.
+
+- `data` points to the first logical element, including the storage offset.
+- `shape` and `strides` are Host arrays of `rank` entries. Strides are nonnegative and measured in elements.
+- `storage_bytes` is the accessible byte count starting at `data`. For non-contiguous views it must cover the highest accessed element, including its full byte width, rather than just the logical element count times element size.
+- The structure and shape/stride arrays must remain valid until the API returns. Device data and workspace must remain valid until the handle stream completes. The API takes no ownership of these allocations.
 
 ## Operator Interfaces
 

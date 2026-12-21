@@ -26,6 +26,53 @@ import torch_npu  # noqa: F401
 _ACL_FORMAT_FRACTAL_NZ = 29
 
 
+def _high_rank_raw(sizes, step):
+    sizes = sizes.copy()
+    sizes[-1] *= step
+    return torch.randint(-2, 3, sizes).float()
+
+
+def _high_rank_transfer(tensor, sizes, step, device):
+    return tensor.flatten().to(device)[::step].view(sizes)
+
+
+def _run_high_rank_case(device, raw_inputs, shapes, step, dim, reduce, include_self, inplace, grad):
+    self_raw, index_raw, src_raw = raw_inputs
+    shape, source_shape = shapes
+    a = _high_rank_transfer(self_raw, shape, step, device)
+    b = _high_rank_transfer(index_raw, source_shape, step, device)
+    c = _high_rank_transfer(src_raw, source_shape, step, device)
+    a.requires_grad_(not inplace)
+    c.requires_grad_()
+    if inplace:
+        # A contiguous self with src gradients requires the high-rank snapshot.
+        a = self_raw.flatten()[::step].contiguous().to(device).view(shape)
+        result = a.scatter_reduce_(dim, b, c, reduce=reduce, include_self=include_self)
+    else:
+        result = torch.scatter_reduce(a, dim, b, c, reduce=reduce, include_self=include_self)
+    g = grad.flatten().to(device).view(grad.shape)
+    targets = (c,) if inplace else (a, c)
+    outputs = (result, *torch.autograd.grad(result, targets, g))
+    return [tensor.detach().flatten().cpu() for tensor in outputs]
+
+
+def _run_high_rank_nonleaf_case(test, device, shape, reduce):
+    base = torch.tensor([1.0, 2.0, 3.0, 4.0], device=device, requires_grad=True)
+    flat_work = base * 1.0
+    work = flat_work.view(shape)
+    src_base = torch.tensor([5.0, 1.0, 2.0, 6.0], device=device, requires_grad=True)
+    src = src_base.view(shape)
+    index = torch.zeros(4, dtype=torch.int64, device=device).view(shape)
+    saved = flat_work.square().sum()
+    result = work.scatter_reduce_(0, index, src, reduce=reduce, include_self=True)
+    test.assertIs(result, work)
+    with test.assertRaisesRegex(RuntimeError, "modified by an inplace operation"):
+        torch.autograd.grad(saved, (base,))
+    grads = torch.autograd.grad(result.flatten().sum(), (base, src_base))
+    outputs = (result, *grads)
+    return [tensor.detach().flatten().cpu() for tensor in outputs]
+
+
 def _find_sum_mean_torch_adapter():
     env_path = os.environ.get("OPS_SPARSE_SCATTER_TORCH_LIB", "").strip()
     if env_path and os.path.isfile(env_path):
@@ -93,7 +140,7 @@ for mode in ("sum", "mean", "amax", "amin"):
 
 
 def _nz_to_cpu(base_nz, transposed):
-    cpu_base = base_nz.cpu()
+    cpu_base = torch_npu.npu_format_cast(base_nz, torch_npu.Format.ND).cpu()
     return cpu_base.transpose(-2, -1) if transposed else cpu_base
 
 
@@ -190,8 +237,15 @@ def _assert_oob_rejected(case, x_npu, s_npu, i_npu, dim, reduce):
 
 _BEFORE_AFTER_PROBE = """
 import json
+import os
 import torch
 import torch_npu
+
+# A standalone TorchNPU installation needs the same backend in this fresh
+# process as in the parent. Load it before collecting the reference results.
+adapter = os.environ.get("OPS_SPARSE_SCATTER_TORCH_LIB")
+if adapter:
+    torch.ops.load_library(adapter)
 
 c_mod = getattr(torch, "_C")
 has_kernel = getattr(c_mod, "_dispatch_has_kernel_for_dispatch_key")
@@ -374,6 +428,18 @@ class TestScatterReduceAmaxAminNpu(unittest.TestCase):
         for dtype in dtypes:
             for idx_dtype, reduce, include_self in combo_list:
                 _assert_all_entries_match(self, self.device, dtype, idx_dtype, reduce, include_self)
+
+    def test_empty_source_with_nonzero_offset(self):
+        for mode in ("amax", "amin"):
+            x = torch.ones((2, 1), device=self.device, requires_grad=True)
+            src = torch.empty((0, 2), device=self.device)[:, 1:].requires_grad_()
+            idx = torch.empty((0, 2), device=self.device, dtype=torch.long)[:, 1:]
+            self.assertGreater(src.storage_offset(), 0)
+            y = torch.scatter_reduce(x, 0, idx, src, reduce=mode, include_self=False)
+            gx, gs = torch.autograd.grad(y, (x, src), torch.ones_like(y))
+            torch.testing.assert_close(y.cpu(), torch.ones(2, 1))
+            torch.testing.assert_close(gx.cpu(), torch.ones(2, 1))
+            self.assertEqual(gs.shape, src.shape)
 
     def test_complex_rejected_and_scalar_empty(self):
         for cdt in (torch.complex64, torch.complex128):
@@ -651,6 +717,50 @@ class TestScatterReduceAmaxAminNpu(unittest.TestCase):
         (g_ok,) = torch.autograd.grad(cloned.sum(), (base_ok,))
         self.assertEqual(cloned.detach().cpu().tolist(), [9.0, 8.0, 3.0])
         self.assertEqual(g_ok.cpu().tolist(), [0.0, 0.0, 1.0])
+
+    def test_high_rank_forward_backward_and_inplace(self):
+        torch.manual_seed(979)
+        for rank, reduce, dim_kind, include_self, strided, inplace in itertools.product(
+            (9, 16), ("amax", "amin"), ("first", "middle", "last"), (False, True), (False, True), (False, True)
+        ):
+            with self.subTest(rank=rank, reduce=reduce, dim=dim_kind, include_self=include_self,
+                              strided=strided, inplace=inplace):
+                shape = [1] * rank
+                shape[0], shape[rank // 2], shape[-1] = 2, 3, 4
+                dim = {"first": 0, "middle": rank // 2, "last": rank - 1}[dim_kind]
+                source_shape = shape.copy()
+                source_shape[dim] = 5
+                step = 2 if strided else 1
+                self_raw = _high_rank_raw(shape, step)
+                src_raw = _high_rank_raw(source_shape, step)
+                index_raw = torch.randint(0, shape[dim], src_raw.shape)
+                grad = torch.randn(shape)
+                args = ((self_raw, index_raw, src_raw), (shape, source_shape), step,
+                        dim, reduce, include_self, inplace, grad)
+                actual_outputs = _run_high_rank_case(self.device, *args)
+                expected_outputs = _run_high_rank_case("cpu", *args)
+                for actual, expected in zip(actual_outputs, expected_outputs):
+                    torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-6)
+
+    def test_high_rank_nonleaf_inplace_self_and_src_gradients(self):
+        for rank, reduce in itertools.product((9, 16), ("amax", "amin")):
+            shape = [2] + [1] * (rank - 2) + [2]
+            with self.subTest(rank=rank, reduce=reduce):
+                actual_outputs = _run_high_rank_nonleaf_case(self, self.device, shape, reduce)
+                expected_outputs = _run_high_rank_nonleaf_case(self, "cpu", shape, reduce)
+                for actual, expected in zip(actual_outputs, expected_outputs):
+                    torch.testing.assert_close(actual, expected)
+
+    def test_high_rank_index_bounds(self):
+        for rank, reduce, bad in itertools.product((9, 16), ("amax", "amin"), (-1, 2)):
+            shape = [1] * rank
+            shape[0], shape[-1] = 2, 2
+            a = torch.ones(4, device=self.device).view(shape)
+            src = torch.ones(4, device=self.device).view(shape)
+            index = torch.full((4,), bad, dtype=torch.int64, device=self.device).view(shape)
+            with self.subTest(rank=rank, reduce=reduce, bad=bad):
+                with self.assertRaisesRegex(RuntimeError, "out of bounds"):
+                    torch.scatter_reduce(a, 0, index, src, reduce=reduce)
 
     def test_coexistence_with_sum_mean_real_both_load_orders(self):
         adapter_lib = _find_sum_mean_torch_adapter()

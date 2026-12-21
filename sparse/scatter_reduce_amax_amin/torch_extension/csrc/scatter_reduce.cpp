@@ -30,7 +30,11 @@
 #include <tuple>
 #include <vector>
 
+at::Tensor CloneStridedZeroWorkspaceNpu(const at::Tensor& self);
+
 namespace {
+
+constexpr int64_t MAX_NPU_DIRECT_RANK = 8;
 
 bool MapToAclFloatDtype(at::ScalarType t, aclDataType& out)
 {
@@ -170,61 +174,28 @@ void WriteBackPrivateFormatOutput(at::Tensor& out, const at::Tensor& result)
     at_npu::native::custom_ops::copy_memory_(dstBase, repacked, true);
 }
 
-class ScopedConstTensorDescr {
+class TensorView {
 public:
-    ScopedConstTensorDescr(const at::Tensor& t, aclDataType dt)
+    TensorView(const at::Tensor& t, aclDataType dt)
     {
-        TORCH_CHECK(HasBaseFormat(t), "scatter_reduce(): tensor descriptor requires a base NPU format");
-        const int32_t ndim = static_cast<int32_t>(t.dim());
-        const int64_t* shapePtr = (ndim > 0) ? t.sizes().data() : nullptr;
-        const int64_t* stridePtr = (ndim > 0) ? t.strides().data() : nullptr;
-        const void* dataPtr = (t.numel() > 0) ? t.const_data_ptr() : nullptr;
-        ACLSPARSE_CHECK(aclSparseCreateConstTensorDescr(&descr_, ndim, shapePtr, stridePtr, dt, dataPtr, 0,
-                                                        static_cast<int32_t>(t.device().index())));
-    }
-    ScopedConstTensorDescr(int32_t ndim, const int64_t* shapePtr, const int64_t* stridePtr, aclDataType dt,
-                           const void* dataPtr, int32_t deviceId)
-    {
-        ACLSPARSE_CHECK(aclSparseCreateConstTensorDescr(&descr_, ndim, shapePtr, stridePtr, dt, dataPtr, 0, deviceId));
-    }
-    ~ScopedConstTensorDescr()
-    {
-        if (descr_ != nullptr) {
-            (void)aclSparseDestroyTensorDescr(descr_);
+        TORCH_CHECK(HasBaseFormat(t), "scatter_reduce(): tensor view requires a base NPU format");
+        size_t available = 0;
+        if (t.numel() != 0) {
+            const size_t bytes = t.storage().nbytes();
+            const auto offset = static_cast<size_t>(t.storage_offset());
+            TORCH_CHECK(offset < bytes / t.element_size(), "scatter_reduce(): invalid storage offset");
+            available = bytes - offset * t.element_size();
         }
+        view_ = {t.numel() > 0 ? t.data_ptr() : nullptr, t.sizes().data(), t.strides().data(),
+                 t.dim(), dt, static_cast<int32_t>(t.device().index()), available};
     }
-    ScopedConstTensorDescr(const ScopedConstTensorDescr&) = delete;
-    ScopedConstTensorDescr& operator=(const ScopedConstTensorDescr&) = delete;
-    aclSparseConstTensorDescr_t get() const { return descr_; }
+    TensorView(int32_t ndim, const int64_t* shape, const int64_t* strides, aclDataType dt,
+               int32_t device)
+        : view_{nullptr, shape, strides, ndim, dt, device, 0} {}
+    const aclsparseScatterReduceTensor* get() const { return &view_; }
 
 private:
-    aclSparseConstTensorDescr_t descr_ = nullptr;
-};
-
-class ScopedTensorDescr {
-public:
-    ScopedTensorDescr(const at::Tensor& t, aclDataType dt)
-    {
-        TORCH_CHECK(HasBaseFormat(t), "scatter_reduce(): output tensor descriptor requires a base NPU format");
-        const int32_t ndim = static_cast<int32_t>(t.dim());
-        const int64_t* shapePtr = (ndim > 0) ? t.sizes().data() : nullptr;
-        const int64_t* stridePtr = (ndim > 0) ? t.strides().data() : nullptr;
-        void* dataPtr = (t.numel() > 0) ? t.data_ptr() : nullptr;
-        ACLSPARSE_CHECK(aclSparseCreateTensorDescr(&descr_, ndim, shapePtr, stridePtr, dt, dataPtr, 0,
-                                                   static_cast<int32_t>(t.device().index())));
-    }
-    ~ScopedTensorDescr()
-    {
-        if (descr_ != nullptr) {
-            (void)aclSparseDestroyTensorDescr(descr_);
-        }
-    }
-    ScopedTensorDescr(const ScopedTensorDescr&) = delete;
-    ScopedTensorDescr& operator=(const ScopedTensorDescr&) = delete;
-    aclSparseTensorDescr_t get() const { return descr_; }
-
-private:
-    aclSparseTensorDescr_t descr_ = nullptr;
+    aclsparseScatterReduceTensor view_{};
 };
 
 using IndexImplWeakPtr = c10::weak_intrusive_ptr<c10::TensorImpl, c10::UndefinedTensorImpl>;
@@ -281,7 +252,14 @@ void CheckIndexBounds(const at::Tensor& index, int64_t normDim, int64_t dimLimit
     if (cache.Matches(index, dimLimit)) {
         return;
     }
-    const at::Tensor idxBase = ToBaseFormatInput(index);
+    at::Tensor idxBase = ToBaseFormatInput(index);
+    if (idxBase.dim() > MAX_NPU_DIRECT_RANK) {
+        // NPU min/max only accept up to eight dimensions. Preserve the caller's view.
+        if (!idxBase.is_contiguous()) {
+            idxBase = CloneStridedZeroWorkspaceNpu(idxBase);
+        }
+        idxBase = idxBase.view({-1});
+    }
     int64_t minIdx = 0;
     int64_t maxIdx = 0;
     {
@@ -394,19 +372,19 @@ at::Tensor ExecuteForward(const at::Tensor& self, int64_t normDim, const at::Ten
     // Protect against output aliasing src or index in inplace mode without cloning disjoint strided storages.
     if (out.numel() > 0 && index.numel() > 0) {
         if (out.storage().is_alias_of(src.storage()) && at::get_overlap_status(out, src) != at::MemOverlapStatus::No) {
-            safeSrc = src.clone();
+            safeSrc = src.dim() > MAX_NPU_DIRECT_RANK ? CloneStridedZeroWorkspaceNpu(src) : src.clone();
         }
         if (out.storage().is_alias_of(index.storage()) &&
             at::get_overlap_status(out, index) != at::MemOverlapStatus::No) {
-            safeIndex = index.clone();
+            safeIndex = index.dim() > MAX_NPU_DIRECT_RANK ? CloneStridedZeroWorkspaceNpu(index) : index.clone();
         }
     }
 
     return cann_ops_sparse::RunAclSparse(self, [&](cann_ops_sparse::AclSparseContext& ctx) {
-        ScopedConstTensorDescr selfD(self, valDt);
-        ScopedConstTensorDescr idxD(safeIndex, idxDt);
-        ScopedConstTensorDescr srcD(safeSrc, valDt);
-        ScopedTensorDescr outD(out, valDt);
+        TensorView selfD(self, valDt);
+        TensorView idxD(safeIndex, idxDt);
+        TensorView srcD(safeSrc, valDt);
+        TensorView outD(out, valDt);
 
         if (reduce == "amax") {
             ACLSPARSE_CHECK(aclSparseScatterReduce_amax(ctx.handle(), selfD.get(), normDim, idxD.get(), srcD.get(),
@@ -511,22 +489,21 @@ void InvokeBackwardOnNpu(cann_ops_sparse::AclSparseContext& ctx, const at::Tenso
                          const std::string& reduce, bool includeSelf, aclDataType valDt, aclDataType idxDt,
                          const at::Tensor& gradSelf, const at::Tensor& gradSrc)
 {
-    ScopedConstTensorDescr gOutD(gradOutput, valDt);
-    ScopedConstTensorDescr selfD(self, valDt);
-    ScopedConstTensorDescr idxD(index, idxDt);
-    ScopedConstTensorDescr srcD(src, valDt);
-    ScopedConstTensorDescr outD(output, valDt);
+    TensorView gOutD(gradOutput, valDt);
+    TensorView selfD(self, valDt);
+    TensorView idxD(index, idxDt);
+    TensorView srcD(src, valDt);
+    TensorView outD(output, valDt);
 
     size_t wsSize = 0;
     ACLSPARSE_CHECK(aclSparseScatterReduceBackward_getWorkspaceSize(ctx.handle(), selfD.get(), normDim, idxD.get(),
                                                                     srcD.get(), includeSelf, &wsSize));
     cann_ops_sparse::AclSparseWorkspace ws(ctx, self, wsSize);
 
-    std::unique_ptr<ScopedTensorDescr> gSelfD = gradSelf.defined() ?
-                                                    std::make_unique<ScopedTensorDescr>(gradSelf, valDt) :
-                                                    nullptr;
-    std::unique_ptr<ScopedTensorDescr> gSrcD = gradSrc.defined() ? std::make_unique<ScopedTensorDescr>(gradSrc, valDt) :
-                                                                   nullptr;
+    std::optional<TensorView> gSelfD;
+    std::optional<TensorView> gSrcD;
+    if (gradSelf.defined()) { gSelfD.emplace(gradSelf, valDt); }
+    if (gradSrc.defined()) { gSrcD.emplace(gradSrc, valDt); }
 
     auto bwdFn = (reduce == "amax") ? aclSparseScatterReduceBackward_amax : aclSparseScatterReduceBackward_amin;
     ACLSPARSE_CHECK(bwdFn(ctx.handle(), gOutD.get(), selfD.get(), normDim, idxD.get(), srcD.get(), outD.get(),
@@ -622,6 +599,9 @@ at::Tensor CloneStridedZeroWorkspaceNpu(const at::Tensor& self)
         return ToBaseFormatInput(self.detach());
     }
     if (self.is_contiguous()) {
+        if (self.dim() > MAX_NPU_DIRECT_RANK) {
+            return self.detach().view({-1}).clone().view(self.sizes());
+        }
         return self.detach().clone();
     }
     aclDataType valDt = ACL_FLOAT;
@@ -638,10 +618,10 @@ at::Tensor CloneStridedZeroWorkspaceNpu(const at::Tensor& self)
     std::vector<int64_t> emptyStride(static_cast<size_t>(ndim), 1);
     return cann_ops_sparse::RunAclSparse(self, [&](cann_ops_sparse::AclSparseContext& ctx) {
         const int32_t devId = static_cast<int32_t>(self.device().index());
-        ScopedConstTensorDescr selfD(self, valDt);
-        ScopedTensorDescr outD(out, valDt);
-        ScopedConstTensorDescr emptyIdxD(ndim, emptyShape.data(), emptyStride.data(), ACL_INT64, nullptr, devId);
-        ScopedConstTensorDescr emptySrcD(ndim, emptyShape.data(), emptyStride.data(), valDt, nullptr, devId);
+        TensorView selfD(self, valDt);
+        TensorView outD(out, valDt);
+        TensorView emptyIdxD(ndim, emptyShape.data(), emptyStride.data(), ACL_INT64, devId);
+        TensorView emptySrcD(ndim, emptyShape.data(), emptyStride.data(), valDt, devId);
         ACLSPARSE_CHECK(aclSparseScatterReduce_amax(ctx.handle(), selfD.get(), 0, emptyIdxD.get(), emptySrcD.get(),
                                                     true, outD.get()));
         ctx.RecordTensors(self, out);

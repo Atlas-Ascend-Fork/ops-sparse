@@ -22,15 +22,21 @@
 #include "log/log.h"
 #include "cann_ops_sparse.h"
 #include "aclsparse_handle_internal.h"
-#include "aclsparse_tensor_descr_internal.h"
 #include "aclsparse_host_utils.h"
+#include "scatter_reduce_tensor_log.h"
 #include "scatter_reduce.h"
 #include "scatter_reduce_tiling_data.h"
 #include "scatter_reduce_kernel.h"
 
 namespace {
+using scatter_reduce_common::TensorMeta;
 
 static constexpr const char* kTag = "aclSparseScatterReduce";
+
+static bool InitTensorMeta(TensorMeta& meta, const aclsparseScatterReduceTensor* view, const char* name, const char* api)
+{
+    return scatter_reduce_common::InitTensorMetaWithLog(meta, view, kScatterReduceMaxRank, api, name);
+}
 
 static bool MapFloatDtype(aclDataType dt, int32_t& code, int64_t& elemBytes)
 {
@@ -91,44 +97,22 @@ static bool MapValueDtype(aclDataType dt, int32_t& code, int64_t& elemBytes)
     }
 }
 
-static bool MapIndexDtype(aclDataType dt, int32_t& code, int64_t& elemBytes)
+static bool MapIndexDtype(aclDataType dt, int32_t& code)
 {
     if (dt == ACL_INT64) {
         code = SR_IDX_I64;
-        elemBytes = 8;
         return true;
     }
     if (dt == ACL_INT32) {
         code = SR_IDX_I32;
-        elemBytes = 4;
         return true;
     }
     return false;
 }
 
-static GM_ADDR EffectivePtr(const aclSparseTensorDescr* d, int64_t elemBytes)
+static GM_ADDR TensorData(const TensorMeta* d)
 {
-    if (d == nullptr || d->data == nullptr) {
-        return nullptr;
-    }
-    return static_cast<uint8_t*>(d->data) + d->storageOffset * elemBytes;
-}
-
-static bool ValidateDescr(const aclSparseTensorDescr* d, const char* name)
-{
-    if (d == nullptr || d->signature != kTensorDescrSignature) {
-        OP_LOGE(kTag, "%s descriptor is null or invalid", name);
-        return false;
-    }
-    if (d->ndim < 0 || d->ndim > kScatterReduceMaxRank) {
-        OP_LOGE(kTag, "%s ndim=%d out of supported range", name, d->ndim);
-        return false;
-    }
-    if (d->numel > 0 && d->data == nullptr) {
-        OP_LOGE(kTag, "%s data is nullptr for non-empty tensor", name);
-        return false;
-    }
-    return true;
+    return d == nullptr ? nullptr : static_cast<uint8_t*>(d->data);
 }
 
 static bool NormalizeDim(int32_t ndim, int64_t dim, int32_t& normDim)
@@ -148,28 +132,28 @@ static bool NormalizeDim(int32_t ndim, int64_t dim, int32_t& normDim)
     return true;
 }
 
-static int32_t EffectiveRank(const aclSparseTensorDescr* d) { return (d->ndim == 0) ? 1 : d->ndim; }
+static int32_t EffectiveRank(const TensorMeta* d) { return (d->ndim == 0) ? 1 : d->ndim; }
 
-static aclSparseTensorDescr PromoteScalarTo1D(const aclSparseTensorDescr* d)
+static TensorMeta PromoteScalarTo1D(const TensorMeta* d)
 {
-    aclSparseTensorDescr out = *d;
+    TensorMeta out = *d;
     if (out.ndim == 0) {
         out.ndim = 1;
         out.shape[0] = 1;
-        out.stride[0] = 1;
+        out.strides[0] = 1;
     }
     return out;
 }
 
 struct PromotedFwdDescrs {
-    aclSparseTensorDescr self;
-    aclSparseTensorDescr out;
-    aclSparseTensorDescr idx;
-    aclSparseTensorDescr src;
+    TensorMeta self;
+    TensorMeta out;
+    TensorMeta idx;
+    TensorMeta src;
 };
 
-static PromotedFwdDescrs PromoteFwdDescrs(const aclSparseTensorDescr* self, const aclSparseTensorDescr* out,
-                                          const aclSparseTensorDescr* idx, const aclSparseTensorDescr* src)
+static PromotedFwdDescrs PromoteFwdDescrs(const TensorMeta* self, const TensorMeta* out,
+                                          const TensorMeta* idx, const TensorMeta* src)
 {
     return PromotedFwdDescrs{PromoteScalarTo1D(self), PromoteScalarTo1D(out), PromoteScalarTo1D(idx),
                              PromoteScalarTo1D(src)};
@@ -218,23 +202,23 @@ static bool HasProductAtLeast(int64_t a, int64_t b, int64_t threshold)
     return prod >= static_cast<size_t>(threshold);
 }
 
-static bool IsExactSameLayout(const aclSparseTensorDescr* a, const aclSparseTensorDescr* b, int64_t elemBytes)
+static bool IsExactSameLayout(const TensorMeta* a, const TensorMeta* b)
 {
-    if (EffectivePtr(a, elemBytes) != EffectivePtr(b, elemBytes) || a->ndim != b->ndim) {
+    if (a->data != b->data || a->ndim != b->ndim) {
         return false;
     }
     for (int32_t i = 0; i < a->ndim; ++i) {
         if (a->shape[i] != b->shape[i]) {
             return false;
         }
-        if (a->shape[i] > 1 && a->stride[i] != b->stride[i]) {
+        if (a->shape[i] > 1 && a->strides[i] != b->strides[i]) {
             return false;
         }
     }
     return true;
 }
 
-static bool CheckFoldableShapes(const aclSparseTensorDescr* self, const aclSparseTensorDescr* idx, int32_t normDim)
+static bool CheckFoldableShapes(const TensorMeta* self, const TensorMeta* idx, int32_t normDim)
 {
     if (self->ndim <= 0) {
         return false;
@@ -247,7 +231,7 @@ static bool CheckFoldableShapes(const aclSparseTensorDescr* self, const aclSpars
     return true;
 }
 
-static bool FoldTensorRange(const aclSparseTensorDescr* const* descrs, int32_t count, const int64_t* shape,
+static bool FoldTensorRange(const TensorMeta* const* descrs, int32_t count, const int64_t* shape,
                             int32_t begin, int32_t end, int64_t& sizeOut, int64_t* stridesOut)
 {
     sizeOut = 1;
@@ -262,14 +246,14 @@ static bool FoldTensorRange(const aclSparseTensorDescr* const* descrs, int32_t c
         }
         if (!hasActive) {
             for (int32_t i = 0; i < count; ++i) {
-                stridesOut[i] = (descrs[i] != nullptr) ? descrs[i]->stride[d] : 0;
+                stridesOut[i] = (descrs[i] != nullptr) ? descrs[i]->strides[d] : 0;
             }
             sizeOut = sz;
             hasActive = true;
             continue;
         }
         for (int32_t i = 0; i < count; ++i) {
-            if (descrs[i] != nullptr && descrs[i]->stride[d] != sizeOut * stridesOut[i]) {
+            if (descrs[i] != nullptr && descrs[i]->strides[d] != sizeOut * stridesOut[i]) {
                 return false;
             }
         }
@@ -278,14 +262,14 @@ static bool FoldTensorRange(const aclSparseTensorDescr* const* descrs, int32_t c
     return true;
 }
 
-static bool TryFold3D(const aclSparseTensorDescr* self, const aclSparseTensorDescr* out,
-                      const aclSparseTensorDescr* idx, const aclSparseTensorDescr* src, int32_t normDim,
+static bool TryFold3D(const TensorMeta* self, const TensorMeta* out,
+                      const TensorMeta* idx, const TensorMeta* src, int32_t normDim,
                       ScatterReduceTilingData& t)
 {
     if (!CheckFoldableShapes(self, idx, normDim)) {
         return false;
     }
-    const aclSparseTensorDescr* descrs[4] = {self, out, src, idx};
+    const TensorMeta* descrs[4] = {self, out, src, idx};
     int64_t outerStr[4] = {};
     int64_t innerStr[4] = {};
     if (!FoldTensorRange(descrs, 4, self->shape, 0, normDim, t.outerSize, outerStr) ||
@@ -302,22 +286,22 @@ static bool TryFold3D(const aclSparseTensorDescr* self, const aclSparseTensorDes
     t.idxInnerStride = innerStr[3];
     t.selfDim = self->shape[normDim];
     t.idxDim = idx->shape[normDim];
-    t.selfDimStride = self->stride[normDim];
-    t.outDimStride = out->stride[normDim];
-    t.srcDimStride = src->stride[normDim];
-    t.idxDimStride = idx->stride[normDim];
+    t.selfDimStride = self->strides[normDim];
+    t.outDimStride = out->strides[normDim];
+    t.srcDimStride = src->strides[normDim];
+    t.idxDimStride = idx->strides[normDim];
     return true;
 }
 
-static bool TryFoldBwd3D(const aclSparseTensorDescr* gOut, const aclSparseTensorDescr* self,
-                         const aclSparseTensorDescr* out, const aclSparseTensorDescr* idx,
-                         const aclSparseTensorDescr* src, const aclSparseTensorDescr* gSelf,
-                         const aclSparseTensorDescr* gSrc, int32_t normDim, ScatterReduceBwdTilingData& t)
+static bool TryFoldBwd3D(const TensorMeta* gOut, const TensorMeta* self,
+                         const TensorMeta* out, const TensorMeta* idx,
+                         const TensorMeta* src, const TensorMeta* gSelf,
+                         const TensorMeta* gSrc, int32_t normDim, ScatterReduceBwdTilingData& t)
 {
     if (!CheckFoldableShapes(self, idx, normDim)) {
         return false;
     }
-    const aclSparseTensorDescr* descrs[7] = {gOut, self, out, src, idx, gSelf, gSrc};
+    const TensorMeta* descrs[7] = {gOut, self, out, src, idx, gSelf, gSrc};
     int64_t outerStr[7] = {};
     int64_t innerStr[7] = {};
     if (!FoldTensorRange(descrs, 7, self->shape, 0, normDim, t.outerSize, outerStr) ||
@@ -340,13 +324,13 @@ static bool TryFoldBwd3D(const aclSparseTensorDescr* gOut, const aclSparseTensor
     t.gradSrcInnerStride = innerStr[6];
     t.selfDim = self->shape[normDim];
     t.idxDim = idx->shape[normDim];
-    t.gradOutDimStride = gOut->stride[normDim];
-    t.selfDimStride = self->stride[normDim];
-    t.outDimStride = out->stride[normDim];
-    t.srcDimStride = src->stride[normDim];
-    t.idxDimStride = idx->stride[normDim];
-    t.gradSelfDimStride = (gSelf != nullptr) ? gSelf->stride[normDim] : 0;
-    t.gradSrcDimStride = (gSrc != nullptr) ? gSrc->stride[normDim] : 0;
+    t.gradOutDimStride = gOut->strides[normDim];
+    t.selfDimStride = self->strides[normDim];
+    t.outDimStride = out->strides[normDim];
+    t.srcDimStride = src->strides[normDim];
+    t.idxDimStride = idx->strides[normDim];
+    t.gradSelfDimStride = (gSelf != nullptr) ? gSelf->strides[normDim] : 0;
+    t.gradSrcDimStride = (gSrc != nullptr) ? gSrc->strides[normDim] : 0;
     return true;
 }
 
@@ -364,8 +348,8 @@ static aclsparseStatus_t ValidateHandleAndStream(aclsparseHandle_t handle)
     return ACL_SPARSE_STATUS_SUCCESS;
 }
 
-static aclsparseStatus_t ValidateForwardShapes(const aclSparseTensorDescr* self, const aclSparseTensorDescr* idx,
-                                               const aclSparseTensorDescr* src, const aclSparseTensorDescr* out,
+static aclsparseStatus_t ValidateForwardShapes(const TensorMeta* self, const TensorMeta* idx,
+                                               const TensorMeta* src, const TensorMeta* out,
                                                int64_t dim, int32_t& normDim)
 {
     const int32_t effRank = EffectiveRank(self);
@@ -388,24 +372,16 @@ static aclsparseStatus_t ValidateForwardShapes(const aclSparseTensorDescr* self,
     return ACL_SPARSE_STATUS_SUCCESS;
 }
 
-static aclsparseStatus_t ValidateForwardArgs(aclsparseHandle_t handle, aclSparseConstTensorDescr_t selfDesc,
-                                             int64_t dim, aclSparseConstTensorDescr_t idxDesc,
-                                             aclSparseConstTensorDescr_t srcDesc, aclSparseConstTensorDescr_t outDesc,
-                                             int32_t& valCode, int64_t& valBytes, int32_t& idxCode, int64_t& idxBytes,
+static aclsparseStatus_t ValidateForwardArgs(const TensorMeta* selfDesc,
+                                             int64_t dim, const TensorMeta* idxDesc,
+                                             const TensorMeta* srcDesc, const TensorMeta* outDesc,
+                                             int32_t& valCode, int64_t& valBytes, int32_t& idxCode,
                                              int32_t& normDim)
 {
-    aclsparseStatus_t hSt = ValidateHandleAndStream(handle);
-    if (hSt != ACL_SPARSE_STATUS_SUCCESS) {
-        return hSt;
-    }
-    const auto* self = ScatterReduceToConstTensor(selfDesc);
-    const auto* idx = ScatterReduceToConstTensor(idxDesc);
-    const auto* src = ScatterReduceToConstTensor(srcDesc);
-    const auto* out = ScatterReduceToConstTensor(outDesc);
-    if (!ValidateDescr(self, "self") || !ValidateDescr(idx, "index") || !ValidateDescr(src, "src") ||
-        !ValidateDescr(out, "output")) {
-        return ACL_SPARSE_STATUS_INVALID_VALUE;
-    }
+    const auto* self = selfDesc;
+    const auto* idx = idxDesc;
+    const auto* src = srcDesc;
+    const auto* out = outDesc;
     if (self->deviceId != idx->deviceId || self->deviceId != src->deviceId || self->deviceId != out->deviceId) {
         OP_LOGE(kTag, "device mismatch across self/index/src/output");
         return ACL_SPARSE_STATUS_INVALID_VALUE;
@@ -415,7 +391,7 @@ static aclsparseStatus_t ValidateForwardArgs(aclsparseHandle_t handle, aclSparse
         return ACL_SPARSE_STATUS_NOT_SUPPORTED;
     }
     if (src->dataType != self->dataType || out->dataType != self->dataType ||
-        !MapIndexDtype(idx->dataType, idxCode, idxBytes)) {
+        !MapIndexDtype(idx->dataType, idxCode)) {
         OP_LOGE(kTag, "dtype mismatch or unsupported index dtype");
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
@@ -444,19 +420,19 @@ static uint32_t ChooseThreads(int64_t work)
     return kScatterReduceMaxThreads;
 }
 
-static void FillNdMeta(const aclSparseTensorDescr* self, const aclSparseTensorDescr* out,
-                       const aclSparseTensorDescr* idx, const aclSparseTensorDescr* src, int32_t normDim,
+static void FillNdMeta(const TensorMeta* self, const TensorMeta* out,
+                       const TensorMeta* idx, const TensorMeta* src, int32_t normDim,
                        ScatterReduceTilingData& t)
 {
     t.ndim = self->ndim;
     t.dim = normDim;
     for (int32_t d = 0; d < self->ndim; ++d) {
         t.selfShape[d] = self->shape[d];
-        t.selfStride[d] = self->stride[d];
-        t.outStride[d] = out->stride[d];
+        t.selfStride[d] = self->strides[d];
+        t.outStride[d] = out->strides[d];
         t.idxShape[d] = idx->shape[d];
-        t.idxStride[d] = idx->stride[d];
-        t.srcStride[d] = src->stride[d];
+        t.idxStride[d] = idx->strides[d];
+        t.srcStride[d] = src->strides[d];
     }
 }
 
@@ -473,12 +449,12 @@ static uint32_t ClampBlocks(int64_t work, uint32_t aivCores)
     return (b == 0U) ? 1U : b;
 }
 
-static bool IsDenseContiguous(const aclSparseTensorDescr* d)
+static bool IsDenseContiguous(const TensorMeta* d)
 {
     int64_t expectedStride = 1;
     for (int32_t i = d->ndim - 1; i >= 0; --i) {
         if (d->shape[i] > 1) {
-            if (d->stride[i] != expectedStride) {
+            if (d->strides[i] != expectedStride) {
                 return false;
             }
             expectedStride *= d->shape[i];
@@ -487,7 +463,7 @@ static bool IsDenseContiguous(const aclSparseTensorDescr* d)
     return true;
 }
 
-static bool IsSubWordGmDirectSafe(const aclSparseTensorDescr* out, GM_ADDR outPtr, int64_t valBytes)
+static bool IsSubWordGmDirectSafe(const TensorMeta* out, GM_ADDR outPtr, int64_t valBytes)
 {
     if (valBytes >= 4) {
         return true;
@@ -521,10 +497,9 @@ static bool TryComputeStagedFwdBytes(int64_t selfNumel, int64_t valBytes, size_t
     return true;
 }
 
-static aclSparseTensorDescr MakeContiguousDescr(const aclSparseTensorDescr* ref)
+static TensorMeta MakeContiguousDescr(const TensorMeta* ref)
 {
-    aclSparseTensorDescr d{};
-    d.signature = kTensorDescrSignature;
+    TensorMeta d{};
     d.ndim = ref->ndim;
     d.dataType = ref->dataType;
     d.deviceId = ref->deviceId;
@@ -532,7 +507,7 @@ static aclSparseTensorDescr MakeContiguousDescr(const aclSparseTensorDescr* ref)
     int64_t stride = 1;
     for (int32_t i = ref->ndim - 1; i >= 0; --i) {
         d.shape[i] = ref->shape[i];
-        d.stride[i] = stride;
+        d.strides[i] = stride;
         stride *= (ref->shape[i] > 0) ? ref->shape[i] : 1;
     }
     return d;
@@ -605,9 +580,9 @@ static aclsparseStatus_t LaunchForwardGm(GM_ADDR selfPtr, GM_ADDR idxPtr, GM_ADD
     return PeekAclLaunchStatus();
 }
 
-static aclsparseStatus_t LaunchForwardGmStaged(aclsparseContext* h, const aclSparseTensorDescr* self,
-                                               const aclSparseTensorDescr* out, const aclSparseTensorDescr* idx,
-                                               const aclSparseTensorDescr* src, int32_t normDim, int64_t valBytes,
+static aclsparseStatus_t LaunchForwardGmStaged(aclsparseContext* h, const TensorMeta* self,
+                                               const TensorMeta* out, const TensorMeta* idx,
+                                               const TensorMeta* src, int32_t normDim, int64_t valBytes,
                                                GM_ADDR selfPtr, GM_ADDR idxPtr, GM_ADDR srcPtr, GM_ADDR outPtr,
                                                const ScatterReduceTilingData& baseTiling, bool includeSelf,
                                                uint32_t aivCores)
@@ -628,7 +603,7 @@ static aclsparseStatus_t LaunchForwardGmStaged(aclsparseContext* h, const aclSpa
     const uintptr_t alignedWs =
         (reinterpret_cast<uintptr_t>(wsBase) + static_cast<uintptr_t>(3U)) & ~static_cast<uintptr_t>(3U);
     GM_ADDR tmpOutPtr = reinterpret_cast<GM_ADDR>(alignedWs);
-    aclSparseTensorDescr tmpDescr = MakeContiguousDescr(self);
+    TensorMeta tmpDescr = MakeContiguousDescr(self);
 
     ScatterReduceTilingData tTmp = baseTiling;
     tTmp.isInplace = 0;
@@ -648,8 +623,8 @@ static aclsparseStatus_t LaunchForwardGmStaged(aclsparseContext* h, const aclSpa
     tCopyBack.pathMode = SR_PATH_COPY_ONLY_ND;
     for (int32_t d = 0; d < self->ndim; ++d) {
         tCopyBack.selfShape[d] = self->shape[d];
-        tCopyBack.selfStride[d] = tmpDescr.stride[d];
-        tCopyBack.outStride[d] = out->stride[d];
+        tCopyBack.selfStride[d] = tmpDescr.strides[d];
+        tCopyBack.outStride[d] = out->strides[d];
     }
     tCopyBack.threadsPerBlock = ChooseThreads(self->numel);
     tCopyBack.numBlocks = ComputeGridBlocks(self->numel, tCopyBack.threadsPerBlock, aivCores);
@@ -657,8 +632,8 @@ static aclsparseStatus_t LaunchForwardGmStaged(aclsparseContext* h, const aclSpa
     return PeekAclLaunchStatus();
 }
 
-static void InitForwardTiling(const aclSparseTensorDescr* self, const aclSparseTensorDescr* out,
-                              const aclSparseTensorDescr* idx, const aclSparseTensorDescr* src, int32_t reduceOp,
+static void InitForwardTiling(const TensorMeta* self, const TensorMeta* out,
+                              const TensorMeta* idx, const TensorMeta* src, int32_t reduceOp,
                               int32_t valCode, int32_t idxCode, bool includeSelf, bool isInplace, int32_t normDim,
                               ScatterReduceTilingData& t)
 {
@@ -672,7 +647,7 @@ static void InitForwardTiling(const aclSparseTensorDescr* self, const aclSparseT
     FillNdMeta(self, out, idx, src, normDim, t);
 }
 
-static bool TryLaunchForwardTrivial(const aclSparseTensorDescr* self, const aclSparseTensorDescr* idx, bool isInplace,
+static bool TryLaunchForwardTrivial(const TensorMeta* self, const TensorMeta* idx, bool isInplace,
                                     GM_ADDR selfPtr, GM_ADDR outPtr, ScatterReduceTilingData& t, uint32_t aivCores,
                                     aclrtStream stream, aclsparseStatus_t& outStatus)
 {
@@ -691,23 +666,57 @@ static bool TryLaunchForwardTrivial(const aclSparseTensorDescr* self, const aclS
     return true;
 }
 
-static aclsparseStatus_t LaunchScatterReduceForward(aclsparseHandle_t handle, int32_t reduceOp,
-                                                    aclSparseConstTensorDescr_t selfDesc, int64_t dim,
-                                                    aclSparseConstTensorDescr_t idxDesc,
-                                                    aclSparseConstTensorDescr_t srcDesc, bool includeSelf,
-                                                    aclSparseTensorDescr_t outDesc)
-{
+struct PreparedForwardViews {
+    TensorMeta self;
+    TensorMeta idx;
+    TensorMeta src;
+    TensorMeta out;
     int32_t valCode = 0;
-    int64_t valBytes = 0;
     int32_t idxCode = 0;
-    int64_t idxBytes = 0;
     int32_t normDim = 0;
-    aclsparseStatus_t st = ValidateForwardArgs(handle, selfDesc, dim, idxDesc, srcDesc, outDesc, valCode, valBytes,
-                                               idxCode, idxBytes, normDim);
+    int64_t valBytes = 0;
+};
+
+static bool InitInputViews(TensorMeta& self, TensorMeta& idx, TensorMeta& src,
+                           const aclsparseScatterReduceTensor* selfView,
+                           const aclsparseScatterReduceTensor* idxView,
+                           const aclsparseScatterReduceTensor* srcView, const char* api)
+{
+    return InitTensorMeta(self, selfView, "self", api) &&
+           InitTensorMeta(idx, idxView, "index", api) && InitTensorMeta(src, srcView, "src", api);
+}
+
+static aclsparseStatus_t PrepareForwardViews(const aclsparseScatterReduceTensor* selfView, int64_t dim,
+                                             const aclsparseScatterReduceTensor* idxView,
+                                             const aclsparseScatterReduceTensor* srcView,
+                                             const aclsparseScatterReduceTensor* outView, const char* api,
+                                             PreparedForwardViews& v)
+{
+    if (!InitInputViews(v.self, v.idx, v.src, selfView, idxView, srcView, api) ||
+        !InitTensorMeta(v.out, outView, "output", api)) {
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    return ValidateForwardArgs(&v.self, dim, &v.idx, &v.src, &v.out, v.valCode, v.valBytes,
+                               v.idxCode, v.normDim);
+}
+
+static aclsparseStatus_t LaunchScatterReduceForward(aclsparseHandle_t handle, int32_t reduceOp,
+                                                    const aclsparseScatterReduceTensor* selfDescView, int64_t dim,
+                                                    const aclsparseScatterReduceTensor* idxDescView,
+                                                    const aclsparseScatterReduceTensor* srcDescView, bool includeSelf,
+                                                    const aclsparseScatterReduceTensor* outDescView)
+{
+    aclsparseStatus_t hSt = ValidateHandleAndStream(handle);
+    if (hSt != ACL_SPARSE_STATUS_SUCCESS) {
+        return hSt;
+    }
+    const char* api = reduceOp == SCATTER_REDUCE_AMAX ? "aclSparseScatterReduce_amax" : "aclSparseScatterReduce_amin";
+    PreparedForwardViews views{};
+    aclsparseStatus_t st = PrepareForwardViews(selfDescView, dim, idxDescView, srcDescView, outDescView, api, views);
     if (st != ACL_SPARSE_STATUS_SUCCESS) {
         return st;
     }
-    const auto* self = ScatterReduceToConstTensor(selfDesc);
+    const auto* self = &views.self;
     if (self->numel == 0) {
         return ACL_SPARSE_STATUS_SUCCESS;
     }
@@ -716,31 +725,29 @@ static aclsparseStatus_t LaunchScatterReduceForward(aclsparseHandle_t handle, in
         OP_LOGE(kTag, "GetAivCoreCount returned 0");
         return ACL_SPARSE_STATUS_INTERNAL_ERROR;
     }
-    const PromotedFwdDescrs d = PromoteFwdDescrs(self, ScatterReduceToTensor(outDesc),
-                                                 ScatterReduceToConstTensor(idxDesc),
-                                                 ScatterReduceToConstTensor(srcDesc));
-    const bool isInplace = IsExactSameLayout(&d.self, &d.out, valBytes);
-    GM_ADDR selfPtr = EffectivePtr(&d.self, valBytes);
-    GM_ADDR idxPtr = EffectivePtr(&d.idx, idxBytes);
-    GM_ADDR srcPtr = EffectivePtr(&d.src, valBytes);
-    GM_ADDR outPtr = EffectivePtr(&d.out, valBytes);
+    const PromotedFwdDescrs d = PromoteFwdDescrs(self, &views.out, &views.idx, &views.src);
+    const bool isInplace = IsExactSameLayout(&d.self, &d.out);
+    GM_ADDR selfPtr = TensorData(&d.self);
+    GM_ADDR idxPtr = TensorData(&d.idx);
+    GM_ADDR srcPtr = TensorData(&d.src);
+    GM_ADDR outPtr = TensorData(&d.out);
     aclrtStream stream = ScatterReduceToInternalHandle(handle)->stream;
 
     ScatterReduceTilingData t{};
-    InitForwardTiling(&d.self, &d.out, &d.idx, &d.src, reduceOp, valCode, idxCode, includeSelf, isInplace, normDim, t);
+    InitForwardTiling(&d.self, &d.out, &d.idx, &d.src, reduceOp, views.valCode, views.idxCode, includeSelf, isInplace, views.normDim, t);
     (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 
     aclsparseStatus_t fastStatus = ACL_SPARSE_STATUS_SUCCESS;
     if (TryLaunchForwardTrivial(&d.self, &d.idx, isInplace, selfPtr, outPtr, t, aivCores, stream, fastStatus)) {
         return fastStatus;
     }
-    const bool folded3d = TryFold3D(&d.self, &d.out, &d.idx, &d.src, normDim, t);
-    if (TryLaunchForwardUb(selfPtr, idxPtr, srcPtr, outPtr, t, folded3d, valCode, aivCores, stream, fastStatus)) {
+    const bool folded3d = TryFold3D(&d.self, &d.out, &d.idx, &d.src, views.normDim, t);
+    if (TryLaunchForwardUb(selfPtr, idxPtr, srcPtr, outPtr, t, folded3d, views.valCode, aivCores, stream, fastStatus)) {
         return fastStatus;
     }
-    if (!IsSubWordGmDirectSafe(&d.out, outPtr, valBytes)) {
-        return LaunchForwardGmStaged(ScatterReduceToInternalHandle(handle), &d.self, &d.out, &d.idx, &d.src, normDim,
-                                     valBytes, selfPtr, idxPtr, srcPtr, outPtr, t, includeSelf, aivCores);
+    if (!IsSubWordGmDirectSafe(&d.out, outPtr, views.valBytes)) {
+        return LaunchForwardGmStaged(ScatterReduceToInternalHandle(handle), &d.self, &d.out, &d.idx, &d.src, views.normDim,
+                                     views.valBytes, selfPtr, idxPtr, srcPtr, outPtr, t, includeSelf, aivCores);
     }
     return LaunchForwardGm(selfPtr, idxPtr, srcPtr, outPtr, t, folded3d, isInplace, includeSelf, aivCores, stream);
 }
@@ -796,21 +803,20 @@ static bool TryComputeBwdGmWorkspaceBytes(int64_t selfNumel, bool includeSelf, s
 }
 
 struct BwdValidatedArgs {
-    const aclSparseTensorDescr* gOut;
-    const aclSparseTensorDescr* self;
-    const aclSparseTensorDescr* idx;
-    const aclSparseTensorDescr* src;
-    const aclSparseTensorDescr* out;
-    const aclSparseTensorDescr* gSelf;
-    const aclSparseTensorDescr* gSrc;
+    const TensorMeta* gOut;
+    const TensorMeta* self;
+    const TensorMeta* idx;
+    const TensorMeta* src;
+    const TensorMeta* out;
+    const TensorMeta* gSelf;
+    const TensorMeta* gSrc;
     int32_t valCode;
     int64_t valBytes;
     int32_t idxCode;
-    int64_t idxBytes;
     int32_t normDim;
 };
 
-static bool HasSameShape(const aclSparseTensorDescr* a, const aclSparseTensorDescr* b)
+static bool HasSameShape(const TensorMeta* a, const TensorMeta* b)
 {
     if (a->ndim != b->ndim) {
         return false;
@@ -823,8 +829,8 @@ static bool HasSameShape(const aclSparseTensorDescr* a, const aclSparseTensorDes
     return true;
 }
 
-static aclsparseStatus_t ValidateBwdIndexAndSrcShape(const aclSparseTensorDescr* self, const aclSparseTensorDescr* idx,
-                                                     const aclSparseTensorDescr* src, int64_t dim, int32_t& normDim)
+static aclsparseStatus_t ValidateBwdIndexAndSrcShape(const TensorMeta* self, const TensorMeta* idx,
+                                                     const TensorMeta* src, int64_t dim, int32_t& normDim)
 {
     if (!NormalizeDim(self->ndim, dim, normDim)) {
         OP_LOGE(kTag, "backward dim=%lld out of range for ndim=%d", static_cast<long long>(dim), self->ndim);
@@ -834,8 +840,8 @@ static aclsparseStatus_t ValidateBwdIndexAndSrcShape(const aclSparseTensorDescr*
         OP_LOGE(kTag, "backward index/src rank or shape mismatch");
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
-    const aclSparseTensorDescr sEff = PromoteScalarTo1D(self);
-    const aclSparseTensorDescr iEff = PromoteScalarTo1D(idx);
+    const TensorMeta sEff = PromoteScalarTo1D(self);
+    const TensorMeta iEff = PromoteScalarTo1D(idx);
     for (int32_t d = 0; d < sEff.ndim; ++d) {
         if (d != normDim && iEff.shape[d] > sEff.shape[d]) {
             OP_LOGE(kTag, "backward index shape exceeds self at dim %d", d);
@@ -868,38 +874,26 @@ static aclsparseStatus_t ValidateBwdDevicesAndDtypes(BwdValidatedArgs& v)
     const aclDataType dt = v.self->dataType;
     if (v.gOut->dataType != dt || v.src->dataType != dt || v.out->dataType != dt ||
         (v.gSelf != nullptr && v.gSelf->dataType != dt) || (v.gSrc != nullptr && v.gSrc->dataType != dt) ||
-        !MapIndexDtype(v.idx->dataType, v.idxCode, v.idxBytes)) {
+        !MapIndexDtype(v.idx->dataType, v.idxCode)) {
         OP_LOGE(kTag, "backward dtype mismatch or unsupported index dtype");
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
     return ACL_SPARSE_STATUS_SUCCESS;
 }
 
-static aclsparseStatus_t ValidateBackwardArgs(aclsparseHandle_t handle, aclSparseConstTensorDescr_t gradOutDesc,
-                                              aclSparseConstTensorDescr_t selfDesc, int64_t dim,
-                                              aclSparseConstTensorDescr_t idxDesc, aclSparseConstTensorDescr_t srcDesc,
-                                              aclSparseConstTensorDescr_t outDesc, aclSparseTensorDescr_t gradSelfDesc,
-                                              aclSparseTensorDescr_t gradSrcDesc, BwdValidatedArgs& v)
+static aclsparseStatus_t ValidateBackwardArgs(const TensorMeta* gradOutDesc,
+                                              const TensorMeta* selfDesc, int64_t dim,
+                                              const TensorMeta* idxDesc, const TensorMeta* srcDesc,
+                                              const TensorMeta* outDesc, const TensorMeta* gradSelfDesc,
+                                              const TensorMeta* gradSrcDesc, BwdValidatedArgs& v)
 {
-    aclsparseStatus_t hSt = ValidateHandleAndStream(handle);
-    if (hSt != ACL_SPARSE_STATUS_SUCCESS) {
-        return hSt;
-    }
-    v.gOut = ScatterReduceToConstTensor(gradOutDesc);
-    v.self = ScatterReduceToConstTensor(selfDesc);
-    v.idx = ScatterReduceToConstTensor(idxDesc);
-    v.src = ScatterReduceToConstTensor(srcDesc);
-    v.out = ScatterReduceToConstTensor(outDesc);
-    v.gSelf = (gradSelfDesc != nullptr) ? ScatterReduceToTensor(gradSelfDesc) : nullptr;
-    v.gSrc = (gradSrcDesc != nullptr) ? ScatterReduceToTensor(gradSrcDesc) : nullptr;
-    if (!ValidateDescr(v.gOut, "grad_output") || !ValidateDescr(v.self, "self") || !ValidateDescr(v.idx, "index") ||
-        !ValidateDescr(v.src, "src") || !ValidateDescr(v.out, "output")) {
-        return ACL_SPARSE_STATUS_INVALID_VALUE;
-    }
-    if ((v.gSelf != nullptr && !ValidateDescr(v.gSelf, "grad_self")) ||
-        (v.gSrc != nullptr && !ValidateDescr(v.gSrc, "grad_src"))) {
-        return ACL_SPARSE_STATUS_INVALID_VALUE;
-    }
+    v.gOut = gradOutDesc;
+    v.self = selfDesc;
+    v.idx = idxDesc;
+    v.src = srcDesc;
+    v.out = outDesc;
+    v.gSelf = gradSelfDesc;
+    v.gSrc = gradSrcDesc;
     aclsparseStatus_t dtSt = ValidateBwdDevicesAndDtypes(v);
     if (dtSt != ACL_SPARSE_STATUS_SUCCESS) {
         return dtSt;
@@ -927,14 +921,14 @@ static void FillBwdTilingBase(const BwdValidatedArgs& v, int32_t reduceOp, bool 
     t.dim = v.normDim;
     for (int32_t d = 0; d < v.self->ndim; ++d) {
         t.selfShape[d] = v.self->shape[d];
-        t.gradOutStride[d] = v.gOut->stride[d];
-        t.selfStride[d] = v.self->stride[d];
-        t.outStride[d] = v.out->stride[d];
+        t.gradOutStride[d] = v.gOut->strides[d];
+        t.selfStride[d] = v.self->strides[d];
+        t.outStride[d] = v.out->strides[d];
         t.idxShape[d] = v.idx->shape[d];
-        t.idxStride[d] = v.idx->stride[d];
-        t.srcStride[d] = v.src->stride[d];
-        t.gradSelfStride[d] = (v.gSelf != nullptr) ? v.gSelf->stride[d] : 0;
-        t.gradSrcStride[d] = (v.gSrc != nullptr) ? v.gSrc->stride[d] : 0;
+        t.idxStride[d] = v.idx->strides[d];
+        t.srcStride[d] = v.src->strides[d];
+        t.gradSelfStride[d] = (v.gSelf != nullptr) ? v.gSelf->strides[d] : 0;
+        t.gradSrcStride[d] = (v.gSrc != nullptr) ? v.gSrc->strides[d] : 0;
     }
 }
 
@@ -1017,20 +1011,20 @@ static aclsparseStatus_t LaunchBackwardGmPath(GM_ADDR gOutPtr, GM_ADDR selfPtr, 
 
 static BwdDevPtrs ResolveBwdPtrs(const BwdValidatedArgs& v)
 {
-    return BwdDevPtrs{EffectivePtr(v.gOut, v.valBytes), EffectivePtr(v.self, v.valBytes),
-                      EffectivePtr(v.idx, v.idxBytes),  EffectivePtr(v.src, v.valBytes),
-                      EffectivePtr(v.out, v.valBytes),  EffectivePtr(v.gSelf, v.valBytes),
-                      EffectivePtr(v.gSrc, v.valBytes)};
+    return BwdDevPtrs{TensorData(v.gOut), TensorData(v.self),
+                      TensorData(v.idx),  TensorData(v.src),
+                      TensorData(v.out),  TensorData(v.gSelf),
+                      TensorData(v.gSrc)};
 }
 
 struct BwdPromotedDescrs {
-    aclSparseTensorDescr gOut;
-    aclSparseTensorDescr self;
-    aclSparseTensorDescr idx;
-    aclSparseTensorDescr src;
-    aclSparseTensorDescr out;
-    aclSparseTensorDescr gSelf;
-    aclSparseTensorDescr gSrc;
+    TensorMeta gOut;
+    TensorMeta self;
+    TensorMeta idx;
+    TensorMeta src;
+    TensorMeta out;
+    TensorMeta gSelf;
+    TensorMeta gSrc;
 };
 
 static void PromoteBwdDescrs(BwdValidatedArgs& v, BwdPromotedDescrs& d)
@@ -1055,15 +1049,45 @@ static void PromoteBwdDescrs(BwdValidatedArgs& v, BwdPromotedDescrs& d)
     }
 }
 
-static aclsparseStatus_t LaunchScatterReduceBackward(
-    aclsparseHandle_t handle, int32_t reduceOp, aclSparseConstTensorDescr_t gradOutDesc,
-    aclSparseConstTensorDescr_t selfDesc, int64_t dim, aclSparseConstTensorDescr_t idxDesc,
-    aclSparseConstTensorDescr_t srcDesc, aclSparseConstTensorDescr_t outDesc, bool includeSelf,
-    aclSparseTensorDescr_t gradSelfDesc, aclSparseTensorDescr_t gradSrcDesc, void* workspace, size_t workspaceSize)
+static aclsparseStatus_t PrepareBackwardViews(
+    const aclsparseScatterReduceTensor* gradOutDescView, const aclsparseScatterReduceTensor* selfDescView,
+    int64_t dim, const aclsparseScatterReduceTensor* idxDescView, const aclsparseScatterReduceTensor* srcDescView,
+    const aclsparseScatterReduceTensor* outDescView, const aclsparseScatterReduceTensor* gradSelfDescView,
+    const aclsparseScatterReduceTensor* gradSrcDescView, const char* api, BwdPromotedDescrs& d, BwdValidatedArgs& v)
 {
-    BwdValidatedArgs v{};
-    aclsparseStatus_t st = ValidateBackwardArgs(handle, gradOutDesc, selfDesc, dim, idxDesc, srcDesc, outDesc,
+    if (!InitTensorMeta(d.gOut, gradOutDescView, "grad_output", api) ||
+        !InitInputViews(d.self, d.idx, d.src, selfDescView, idxDescView, srcDescView, api) ||
+        !InitTensorMeta(d.out, outDescView, "output", api) ||
+        (gradSelfDescView != nullptr && !InitTensorMeta(d.gSelf, gradSelfDescView, "grad_self", api)) ||
+        (gradSrcDescView != nullptr && !InitTensorMeta(d.gSrc, gradSrcDescView, "grad_src", api))) {
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    const auto* gradOutDesc = &d.gOut;
+    const auto* selfDesc = &d.self;
+    const auto* idxDesc = &d.idx;
+    const auto* srcDesc = &d.src;
+    const auto* outDesc = &d.out;
+    const auto* gradSelfDesc = gradSelfDescView == nullptr ? nullptr : &d.gSelf;
+    const auto* gradSrcDesc = gradSrcDescView == nullptr ? nullptr : &d.gSrc;
+    return ValidateBackwardArgs(gradOutDesc, selfDesc, dim, idxDesc, srcDesc, outDesc,
                                                 gradSelfDesc, gradSrcDesc, v);
+}
+
+static aclsparseStatus_t LaunchScatterReduceBackward(
+    aclsparseHandle_t handle, int32_t reduceOp, const aclsparseScatterReduceTensor* gradOutDescView,
+    const aclsparseScatterReduceTensor* selfDescView, int64_t dim, const aclsparseScatterReduceTensor* idxDescView,
+    const aclsparseScatterReduceTensor* srcDescView, const aclsparseScatterReduceTensor* outDescView, bool includeSelf,
+    const aclsparseScatterReduceTensor* gradSelfDescView, const aclsparseScatterReduceTensor* gradSrcDescView, void* workspace, size_t workspaceSize)
+{
+    aclsparseStatus_t hSt = ValidateHandleAndStream(handle);
+    if (hSt != ACL_SPARSE_STATUS_SUCCESS) {
+        return hSt;
+    }
+    const char* api = reduceOp == SCATTER_REDUCE_AMAX ? "aclSparseScatterReduceBackward_amax" : "aclSparseScatterReduceBackward_amin";
+    BwdPromotedDescrs views{};
+    BwdValidatedArgs v{};
+    aclsparseStatus_t st = PrepareBackwardViews(gradOutDescView, selfDescView, dim, idxDescView, srcDescView,
+                                                outDescView, gradSelfDescView, gradSrcDescView, api, views, v);
     if (st != ACL_SPARSE_STATUS_SUCCESS) {
         return st;
     }
@@ -1104,25 +1128,14 @@ static aclsparseStatus_t LaunchScatterReduceBackward(
                                 aivCores, h->stream);
 }
 
-static aclsparseStatus_t ValidateBwdWsQueryArgs(aclsparseHandle_t handle, aclSparseConstTensorDescr_t selfDesc,
-                                                int64_t dim, aclSparseConstTensorDescr_t idxDesc,
-                                                aclSparseConstTensorDescr_t srcDesc, size_t* workspaceSize,
+static aclsparseStatus_t ValidateBwdWsQueryArgs(const TensorMeta* selfDesc,
+                                                int64_t dim, const TensorMeta* idxDesc,
+                                                const TensorMeta* srcDesc,
                                                 int32_t& normDim)
 {
-    aclsparseStatus_t hSt = ValidateHandleAndStream(handle);
-    if (hSt != ACL_SPARSE_STATUS_SUCCESS) {
-        return hSt;
-    }
-    if (workspaceSize == nullptr) {
-        return ACL_SPARSE_STATUS_INVALID_VALUE;
-    }
-    *workspaceSize = 0U;
-    const auto* self = ScatterReduceToConstTensor(selfDesc);
-    const auto* idx = ScatterReduceToConstTensor(idxDesc);
-    const auto* src = ScatterReduceToConstTensor(srcDesc);
-    if (!ValidateDescr(self, "self") || !ValidateDescr(idx, "index") || !ValidateDescr(src, "src")) {
-        return ACL_SPARSE_STATUS_INVALID_VALUE;
-    }
+    const auto* self = selfDesc;
+    const auto* idx = idxDesc;
+    const auto* src = srcDesc;
     if (self->deviceId != idx->deviceId || self->deviceId != src->deviceId) {
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
@@ -1132,8 +1145,7 @@ static aclsparseStatus_t ValidateBwdWsQueryArgs(aclsparseHandle_t handle, aclSpa
         return ACL_SPARSE_STATUS_NOT_SUPPORTED;
     }
     int32_t idxCode = 0;
-    int64_t idxBytes = 0;
-    if (src->dataType != self->dataType || !MapIndexDtype(idx->dataType, idxCode, idxBytes)) {
+    if (src->dataType != self->dataType || !MapIndexDtype(idx->dataType, idxCode)) {
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
     return ValidateBwdIndexAndSrcShape(self, idx, src, dim, normDim);
@@ -1143,54 +1155,53 @@ static aclsparseStatus_t ValidateBwdWsQueryArgs(aclsparseHandle_t handle, aclSpa
 
 extern "C" {
 
-aclsparseStatus_t aclSparseScatterReduce_amax(aclsparseHandle_t handle, aclSparseConstTensorDescr_t self, int64_t dim,
-                                              aclSparseConstTensorDescr_t index, aclSparseConstTensorDescr_t src,
-                                              bool include_self, aclSparseTensorDescr_t output)
+aclsparseStatus_t aclSparseScatterReduce_amax(aclsparseHandle_t handle, const aclsparseScatterReduceTensor* self, int64_t dim,
+                                              const aclsparseScatterReduceTensor* index, const aclsparseScatterReduceTensor* src,
+                                              bool include_self, const aclsparseScatterReduceTensor* output)
 {
     return LaunchScatterReduceForward(handle, SCATTER_REDUCE_AMAX, self, dim, index, src, include_self, output);
 }
 
-aclsparseStatus_t aclSparseScatterReduce_amin(aclsparseHandle_t handle, aclSparseConstTensorDescr_t self, int64_t dim,
-                                              aclSparseConstTensorDescr_t index, aclSparseConstTensorDescr_t src,
-                                              bool include_self, aclSparseTensorDescr_t output)
+aclsparseStatus_t aclSparseScatterReduce_amin(aclsparseHandle_t handle, const aclsparseScatterReduceTensor* self, int64_t dim,
+                                              const aclsparseScatterReduceTensor* index, const aclsparseScatterReduceTensor* src,
+                                              bool include_self, const aclsparseScatterReduceTensor* output)
 {
     return LaunchScatterReduceForward(handle, SCATTER_REDUCE_AMIN, self, dim, index, src, include_self, output);
 }
 
-aclsparseStatus_t aclSparseScatterReduce_getWorkspaceSize(aclsparseHandle_t handle, aclSparseConstTensorDescr_t self,
-                                                          int64_t dim, aclSparseConstTensorDescr_t index,
-                                                          aclSparseConstTensorDescr_t src, bool include_self,
-                                                          aclSparseConstTensorDescr_t output, size_t* workspaceSize)
+aclsparseStatus_t aclSparseScatterReduce_getWorkspaceSize(aclsparseHandle_t handle, const aclsparseScatterReduceTensor* selfView,
+                                                          int64_t dim, const aclsparseScatterReduceTensor* indexView,
+                                                          const aclsparseScatterReduceTensor* srcView, bool include_self,
+                                                          const aclsparseScatterReduceTensor* outputView, size_t* workspaceSize)
 {
-    (void)include_self;
     if (workspaceSize == nullptr) {
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
     *workspaceSize = 0U;
-    int32_t valCode = 0;
-    int64_t valBytes = 0;
-    int32_t idxCode = 0;
-    int64_t idxBytes = 0;
-    int32_t normDim = 0;
-    aclsparseStatus_t st = ValidateForwardArgs(handle, self, dim, index, src, output, valCode, valBytes, idxCode,
-                                               idxBytes, normDim);
+    aclsparseStatus_t hSt = ValidateHandleAndStream(handle);
+    if (hSt != ACL_SPARSE_STATUS_SUCCESS) {
+        return hSt;
+    }
+    const char* api = "aclSparseScatterReduce_getWorkspaceSize";
+    (void)include_self;
+    PreparedForwardViews views{};
+    aclsparseStatus_t st = PrepareForwardViews(selfView, dim, indexView, srcView, outputView, api, views);
     if (st != ACL_SPARSE_STATUS_SUCCESS) {
         return st;
     }
-    const PromotedFwdDescrs d = PromoteFwdDescrs(ScatterReduceToConstTensor(self), ScatterReduceToConstTensor(output),
-                                                 ScatterReduceToConstTensor(index), ScatterReduceToConstTensor(src));
-    GM_ADDR outEff = EffectivePtr(&d.out, valBytes);
-    if (d.self.numel == 0 || d.idx.numel == 0 || IsSubWordGmDirectSafe(&d.out, outEff, valBytes)) {
+    const PromotedFwdDescrs d = PromoteFwdDescrs(&views.self, &views.out, &views.idx, &views.src);
+    GM_ADDR outEff = TensorData(&d.out);
+    if (d.self.numel == 0 || d.idx.numel == 0 || IsSubWordGmDirectSafe(&d.out, outEff, views.valBytes)) {
         return ACL_SPARSE_STATUS_SUCCESS;
     }
     ScatterReduceTilingData dummy{};
-    const bool folded3d = TryFold3D(&d.self, &d.out, &d.idx, &d.src, normDim, dummy);
+    const bool folded3d = TryFold3D(&d.self, &d.out, &d.idx, &d.src, views.normDim, dummy);
     bool use2D = false;
-    if (CanUseForwardUb(folded3d, valCode, dummy, use2D)) {
+    if (CanUseForwardUb(folded3d, views.valCode, dummy, use2D)) {
         return ACL_SPARSE_STATUS_SUCCESS;
     }
     size_t needWs = 0U;
-    if (!TryComputeStagedFwdBytes(d.self.numel, valBytes, needWs)) {
+    if (!TryComputeStagedFwdBytes(d.self.numel, views.valBytes, needWs)) {
         OP_LOGE(kTag, "staged workspace size overflow");
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
@@ -1199,19 +1210,35 @@ aclsparseStatus_t aclSparseScatterReduce_getWorkspaceSize(aclsparseHandle_t hand
 }
 
 aclsparseStatus_t aclSparseScatterReduceBackward_getWorkspaceSize(aclsparseHandle_t handle,
-                                                                  aclSparseConstTensorDescr_t selfDesc, int64_t dim,
-                                                                  aclSparseConstTensorDescr_t idxDesc,
-                                                                  aclSparseConstTensorDescr_t srcDesc,
+                                                                  const aclsparseScatterReduceTensor* selfDescView, int64_t dim,
+                                                                  const aclsparseScatterReduceTensor* idxDescView,
+                                                                  const aclsparseScatterReduceTensor* srcDescView,
                                                                   bool include_self, size_t* workspaceSize)
 {
+    aclsparseStatus_t hSt = ValidateHandleAndStream(handle);
+    if (hSt != ACL_SPARSE_STATUS_SUCCESS) {
+        return hSt;
+    }
+    if (workspaceSize == nullptr) {
+        OP_LOGE_WITH_INVALID_INPUT("aclSparseScatterReduceBackward_getWorkspaceSize", "workspaceSize");
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    *workspaceSize = 0U;
+    const char* api = "aclSparseScatterReduceBackward_getWorkspaceSize";
+    TensorMeta selfDescMeta;
+    TensorMeta idxDescMeta;
+    TensorMeta srcDescMeta;
+    if (!InitInputViews(selfDescMeta, idxDescMeta, srcDescMeta, selfDescView, idxDescView, srcDescView, api)) {
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
     int32_t normDim = 0;
-    aclsparseStatus_t st = ValidateBwdWsQueryArgs(handle, selfDesc, dim, idxDesc, srcDesc, workspaceSize, normDim);
+    aclsparseStatus_t st = ValidateBwdWsQueryArgs(&selfDescMeta, dim, &idxDescMeta, &srcDescMeta, normDim);
     if (st != ACL_SPARSE_STATUS_SUCCESS) {
         return st;
     }
-    const auto* self = ScatterReduceToConstTensor(selfDesc);
-    const auto* idx = ScatterReduceToConstTensor(idxDesc);
-    const auto* src = ScatterReduceToConstTensor(srcDesc);
+    const auto* self = &selfDescMeta;
+    const auto* idx = &idxDescMeta;
+    const auto* src = &srcDescMeta;
     if (self->numel == 0 || idx->numel == 0) {
         return ACL_SPARSE_STATUS_SUCCESS;
     }
@@ -1231,24 +1258,24 @@ aclsparseStatus_t aclSparseScatterReduceBackward_getWorkspaceSize(aclsparseHandl
     return ACL_SPARSE_STATUS_SUCCESS;
 }
 
-aclsparseStatus_t aclSparseScatterReduceBackward_amax(aclsparseHandle_t handle, aclSparseConstTensorDescr_t grad_output,
-                                                      aclSparseConstTensorDescr_t self, int64_t dim,
-                                                      aclSparseConstTensorDescr_t index,
-                                                      aclSparseConstTensorDescr_t src,
-                                                      aclSparseConstTensorDescr_t output, bool include_self,
-                                                      aclSparseTensorDescr_t grad_self, aclSparseTensorDescr_t grad_src,
+aclsparseStatus_t aclSparseScatterReduceBackward_amax(aclsparseHandle_t handle, const aclsparseScatterReduceTensor* grad_output,
+                                                      const aclsparseScatterReduceTensor* self, int64_t dim,
+                                                      const aclsparseScatterReduceTensor* index,
+                                                      const aclsparseScatterReduceTensor* src,
+                                                      const aclsparseScatterReduceTensor* output, bool include_self,
+                                                      const aclsparseScatterReduceTensor* grad_self, const aclsparseScatterReduceTensor* grad_src,
                                                       void* workspace, size_t workspaceSize)
 {
     return LaunchScatterReduceBackward(handle, SCATTER_REDUCE_AMAX, grad_output, self, dim, index, src, output,
                                        include_self, grad_self, grad_src, workspace, workspaceSize);
 }
 
-aclsparseStatus_t aclSparseScatterReduceBackward_amin(aclsparseHandle_t handle, aclSparseConstTensorDescr_t grad_output,
-                                                      aclSparseConstTensorDescr_t self, int64_t dim,
-                                                      aclSparseConstTensorDescr_t index,
-                                                      aclSparseConstTensorDescr_t src,
-                                                      aclSparseConstTensorDescr_t output, bool include_self,
-                                                      aclSparseTensorDescr_t grad_self, aclSparseTensorDescr_t grad_src,
+aclsparseStatus_t aclSparseScatterReduceBackward_amin(aclsparseHandle_t handle, const aclsparseScatterReduceTensor* grad_output,
+                                                      const aclsparseScatterReduceTensor* self, int64_t dim,
+                                                      const aclsparseScatterReduceTensor* index,
+                                                      const aclsparseScatterReduceTensor* src,
+                                                      const aclsparseScatterReduceTensor* output, bool include_self,
+                                                      const aclsparseScatterReduceTensor* grad_self, const aclsparseScatterReduceTensor* grad_src,
                                                       void* workspace, size_t workspaceSize)
 {
     return LaunchScatterReduceBackward(handle, SCATTER_REDUCE_AMIN, grad_output, self, dim, index, src, output,
