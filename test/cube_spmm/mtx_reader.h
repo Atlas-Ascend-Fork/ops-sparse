@@ -46,7 +46,9 @@ inline bool ParseMtxType(std::string line, MtxHeader& header)
     }
     std::string banner, object, format;
     std::istringstream types(line);
-    types >> banner >> object >> format >> header.field >> header.symmetry;
+    if (!(types >> banner >> object >> format >> header.field >> header.symmetry) || !(types >> std::ws).eof()) {
+        return false;
+    }
     return banner == "%%matrixmarket" && object == "matrix" && format == "coordinate" &&
            (header.field == "real" || header.field == "integer" || header.field == "pattern") &&
            (header.symmetry == "general" || header.symmetry == "symmetric");
@@ -68,8 +70,12 @@ inline bool ReadMtxHeader(std::istream& file, MtxHeader& header)
             continue;
         }
         std::istringstream dims(line);
-        return (dims >> header.rows >> header.cols >> header.stored) && header.rows > 0 && header.cols > 0 &&
-               header.stored >= 0 && (header.symmetry != "symmetric" || header.rows == header.cols);
+        if (!(dims >> header.rows) || !std::isspace(dims.peek()) || !(dims >> header.cols) ||
+            !std::isspace(dims.peek()) || !(dims >> header.stored) || !(dims >> std::ws).eof()) {
+            return false;
+        }
+        return header.rows > 0 && header.cols > 0 && header.stored >= 0 &&
+               (header.symmetry != "symmetric" || header.rows == header.cols);
     }
     return false;
 }

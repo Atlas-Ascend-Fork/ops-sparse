@@ -96,6 +96,17 @@ static void CheckSupportedInputs(const Check& check)
 }
 
 template <typename Check>
+static void CheckHeaderFields(const Check& check)
+{
+    check("fractional count", "2 2 1.5\n1 1 3\n", 0, 0, {}, false);
+    check("joined dimensions", "2+2 1\n1 1 3\n", 0, 0, {}, false);
+    check("extra size field", "2 2 1 2\n1 1 3\n", 0, 0, {}, false);
+    check("extra type field", "%%MatrixMarket matrix coordinate real general extra\n2 2 1\n1 1 3\n", 0, 0, {}, false);
+    check("header spacing", "%%MatrixMarket matrix coordinate real general  \r\n2\t2  1\r\n1 1 3\r\n", 2, 2,
+          {{0, 0, 3}});
+}
+
+template <typename Check>
 static void CheckEntryCountsAndInvalidInputs(const Check& check)
 {
     check("fractional column", "2 2 1\n1 1.5\n", 0, 0, {}, false);
@@ -161,6 +172,7 @@ int main(int argc, char** argv)
         failures += !CheckMtx(path, name, contents, rows, cols, expected, supported);
     };
     CheckSupportedInputs(check);
+    CheckHeaderFields(check);
     CheckEntryCountsAndInvalidInputs(check);
     std::cout << "Checks: " << checks << ", failures: " << failures << '\n';
     return failures == 0 ? 0 : 1;
