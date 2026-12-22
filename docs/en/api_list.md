@@ -3047,7 +3047,7 @@ Storage direction enumeration:
 
 ### aclsparseAction_t
 
-Conversion operation enumeration (format conversion interfaces such as CSR→GEBSC):
+Conversion operation enumeration (format conversion interfaces such as CSR→CSC and GEBSR→GEBSC):
 
 | Enumeration Value | Description |
 |--------|------|

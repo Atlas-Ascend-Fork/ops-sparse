@@ -3051,7 +3051,7 @@ aclsparseStatus_t aclsparseXcscsort(
 
 ### aclsparseAction_t
 
-转换操作枚举（CSR→GEBSC 等格式转换接口）：
+转换操作枚举（CSR→CSC、GEBSR→GEBSC 等格式转换接口）：
 
 | 枚举值 | 说明 |
 |--------|------|
