@@ -347,6 +347,12 @@ def main():
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
+    failed = [name for name in ("all_workspace_l2_pass", "all_rep_extra_peak_pass") if not out.get(name)]
+    if not lifecycle.get("pass"):
+        failed.append("multi_stream_lifecycle.pass")
+    if failed:
+        LOGGER.error("MEMORY & L2 VERIFICATION FAILED: %s -> %s", ", ".join(failed), args.output)
+        raise SystemExit(1)
     LOGGER.info("MEMORY & L2 VERIFICATION COMPLETE -> %s", args.output)
 
 
