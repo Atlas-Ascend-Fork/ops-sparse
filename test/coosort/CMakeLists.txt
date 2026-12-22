@@ -47,5 +47,8 @@ target_link_libraries(${_target} PRIVATE
     "${_ops_sparse_ascendcl_lib}"
 )
 
-find_package(GTest REQUIRED)
-target_link_libraries(${_target} PRIVATE GTest::gtest)
+ops_sparse_find_gtest(_gtest_target)
+if(NOT _gtest_target)
+    message(FATAL_ERROR "${_target} requires GTest")
+endif()
+target_link_libraries(${_target} PRIVATE ${_gtest_target})

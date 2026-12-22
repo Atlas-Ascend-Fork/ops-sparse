@@ -83,13 +83,23 @@ bool CheckSparseAndRepeatability()
 bool CheckHintAndConversions()
 {
     sparse_test::SparseFillGenerator generator(42);
-    const auto sparseHint = generator.generateCsr(8, 20, 3);
-    const auto unevenHint = generator.generateCsr(8, 20, 13);
-    const auto lowHint = generator.generateCsr(8, 20, 8);
-    const auto highHint = generator.generateCsr(8, 20, 152);
-    const auto coo = generator.generateCoo(8, 20, 160);
-    const auto csc = generator.generateCsc(8, 20, 160);
-    const bool passed = ValidCsr(sparseHint) && sparseHint.nnz == 3 && ValidCsr(unevenHint) && unevenHint.nnz == 13 &&
+    constexpr int32_t rows = 8;
+    constexpr int32_t cols = 20;
+    const auto emptyCsr = generator.generateCsr(rows, cols, 0);
+    const auto emptyCoo = generator.generateCoo(rows, cols, 0);
+    const auto emptyCsc = generator.generateCsc(rows, cols, 0);
+    const auto sparseHint = generator.generateCsr(rows, cols, 3);
+    const auto unevenHint = generator.generateCsr(rows, cols, 13);
+    const auto lowHint = generator.generateCsr(rows, cols, 8);
+    const auto highHint = generator.generateCsr(rows, cols, 152);
+    const auto coo = generator.generateCoo(rows, cols, 160);
+    const auto csc = generator.generateCsc(rows, cols, 160);
+    const bool passed = ValidCsr(emptyCsr) && emptyCsr.nnz == 0 && emptyCoo.nnz == 0 && emptyCsc.nnz == 0 &&
+                        emptyCsr.rowOffsets == std::vector<int32_t>(rows + 1, 0) &&
+                        emptyCoo.rowIndices.empty() && emptyCoo.colIndices.empty() && emptyCoo.values.empty() &&
+                        emptyCsc.rowIndices.empty() && emptyCsc.values.empty() &&
+                        emptyCsc.colOffsets == std::vector<int32_t>(cols + 1, 0) &&
+                        ValidCsr(sparseHint) && sparseHint.nnz == 3 && ValidCsr(unevenHint) && unevenHint.nnz == 13 &&
                         ValidCsr(lowHint) && lowHint.nnz == 8 && ValidCsr(highHint) && highHint.nnz == 152 &&
                         coo.nnz == 160 && coo.rowIndices.size() == 160 && coo.colIndices.size() == 160 &&
                         csc.nnz == 160 && csc.colOffsets.front() == 0 && csc.colOffsets.back() == 160 &&

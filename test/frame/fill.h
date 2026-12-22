@@ -84,7 +84,7 @@ public:
         for (int64_t i = 0; i < rows; i++) {
             out.rowOffsets[i] = static_cast<int32_t>(currentNnz);
             if (emptyRowProb_ > 0.0 && emptyDist(rng_) < static_cast<float>(emptyRowProb_)) continue;
-            const int64_t requested = (nnzHint > 0) ? hint.perRow + (i < hint.remainder) : nnzDist(rng_);
+            const int64_t requested = (nnzHint >= 0) ? hint.perRow + (i < hint.remainder) : nnzDist(rng_);
             const int targetNnz = static_cast<int>(std::min(requested, cols));
             if (targetNnz <= 0) continue;
             int attempt = 0;

@@ -57,21 +57,12 @@ if(NOT _test_src)
 endif()
 
 # ---- Locate GTest (main() is provided by test/frame/test_main.cpp) ----
-find_package(GTest QUIET)
-if(NOT GTest_FOUND)
-    find_package(PkgConfig QUIET)
-    if(PkgConfig_FOUND)
-        pkg_check_modules(GTEST QUIET gtest)
-    endif()
-    if(NOT GTEST_FOUND)
-        message(WARNING "[test/prune_check] GTest not found, skipping ${_target}")
-        file(APPEND ${CMAKE_BINARY_DIR}/test/skipped_tests.list
-            "prune_check|GTest not found\n")
-        return()
-    endif()
-else()
-    set(GTEST_LIBRARIES GTest::gtest)
-    set(GTEST_INCLUDE_DIRS "")
+ops_sparse_find_gtest(_gtest_target)
+if(NOT _gtest_target)
+    message(WARNING "[test/prune_check] GTest not found, skipping ${_target}")
+    file(APPEND ${CMAKE_BINARY_DIR}/test/skipped_tests.list
+        "prune_check|GTest not found\n")
+    return()
 endif()
 
 add_executable(${_target} ${_test_src} ${CMAKE_SOURCE_DIR}/test/frame/test_main.cpp)
@@ -93,21 +84,14 @@ target_include_directories(${_target} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/${_src_arch}
     $ENV{LINUX_INCLUDE_PATH}
-    ${GTEST_INCLUDE_DIRS}
 )
 
 target_link_libraries(${_target} PRIVATE
     ${OPS_SPARSELT}
     ${_ops_sparse_ascendcl_lib}
-    ${GTEST_LIBRARIES}
+    ${_gtest_target}
     pthread
 )
 
 # ---- Copy CSV next to the binary so the test loads it by relative path ----
-set(_csv_file "${CMAKE_CURRENT_SOURCE_DIR}/${_src_arch}/prune_check_test.csv")
-if(EXISTS ${_csv_file} AND TARGET ${_target})
-    add_custom_command(TARGET ${_target} POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy ${_csv_file} $<TARGET_FILE_DIR:${_target}>/prune_check_test.csv
-        COMMENT "Copying prune_check_test.csv to build dir"
-    )
-endif()
+ops_sparse_copy_test_csv(${_target} "${CMAKE_CURRENT_SOURCE_DIR}/${_src_arch}/prune_check_test.csv")

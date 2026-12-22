@@ -54,21 +54,12 @@ if(NOT _test_src)
     return()
 endif()
 
-find_package(GTest QUIET)
-if(NOT GTest_FOUND)
-    find_package(PkgConfig QUIET)
-    if(PkgConfig_FOUND)
-        pkg_check_modules(GTEST QUIET gtest)
-    endif()
-    if(NOT GTEST_FOUND)
-        message(WARNING "[test/ltmatmul] GTest not found, skipping ${_target}")
-        file(APPEND ${CMAKE_BINARY_DIR}/test/skipped_tests.list
-            "ltmatmul|GTest not found\n")
-        return()
-    endif()
-else()
-    set(GTEST_LIBRARIES GTest::gtest)
-    set(GTEST_INCLUDE_DIRS "")
+ops_sparse_find_gtest(_gtest_target)
+if(NOT _gtest_target)
+    message(WARNING "[test/ltmatmul] GTest not found, skipping ${_target}")
+    file(APPEND ${CMAKE_BINARY_DIR}/test/skipped_tests.list
+        "ltmatmul|GTest not found\n")
+    return()
 endif()
 
 add_executable(${_target} ${_test_src} ${CMAKE_SOURCE_DIR}/test/frame/test_main.cpp)
@@ -125,25 +116,18 @@ target_include_directories(${_target} PRIVATE
     ${ASCEND_CANN_PACKAGE_PATH}/${CMAKE_SYSTEM_PROCESSOR}-linux/include/op_common
     ${ASCEND_CANN_PACKAGE_PATH}/${CMAKE_SYSTEM_PROCESSOR}-linux/include
     $ENV{LINUX_INCLUDE_PATH}
-    ${GTEST_INCLUDE_DIRS}
 )
 
 target_link_libraries(${_target} PRIVATE
     ${OPS_SPARSELT}
     ${_ops_sparse_ascendcl_lib}
     $ENV{ASCEND_HOME_PATH}/lib64/libunified_dlog.so
-    ${GTEST_LIBRARIES}
+    ${_gtest_target}
     pthread
 )
 
 # ---- Copy CSV file next to the binary so tests load it by relative path ----
-set(_csv_ltmatmul "${CMAKE_CURRENT_SOURCE_DIR}/${_src_arch}/ltmatmul_test.csv")
-if(EXISTS ${_csv_ltmatmul} AND TARGET ${_target})
-    add_custom_command(TARGET ${_target} POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy ${_csv_ltmatmul} $<TARGET_FILE_DIR:${_target}>/ltmatmul_test.csv
-        COMMENT "Copying ltmatmul_test.csv to build dir"
-    )
-endif()
+ops_sparse_copy_test_csv(${_target} "${CMAKE_CURRENT_SOURCE_DIR}/${_src_arch}/ltmatmul_test.csv")
 
 # =============================================================================
 # Performance baseline benchmark (standalone, no GTest).

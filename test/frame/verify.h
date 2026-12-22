@@ -390,26 +390,12 @@ public:
         if (cfg.mode == PrecisionMode::MIXED_TOLERANCE_ANCHOR) {
             return verifyVector(std::vector<float>{output}, std::vector<double>{golden}, cfg, caseId);
         }
-        std::cout << "[" << caseId << "] Output: " << output << " Golden: " << golden << std::endl;
-        if (output == golden) return true;
-        if (std::isnan(output) && std::isnan(golden)) return true;
-        if (cfg.mode == PrecisionMode::MIXED_TOLERANCE) {
-            if (std::isnan(output) || std::isnan(golden) || std::isinf(output) || std::isinf(golden)) {
-                std::cout << "[" << caseId << "] FAILED (special value mismatch)" << std::endl;
-                return false;
-            }
-            double diff = std::abs(static_cast<double>(output) - static_cast<double>(golden));
-            double goldAbs = std::abs(static_cast<double>(golden));
-            double tolLimit = cfg.mixedAtol + cfg.mixedRtol * goldAbs;
-            double ulpLimit = std::max(cfg.mixedMaxAbsErrorLimit,
-                                       32.0 * getUlpsAt(goldAbs, cfg.mixedMantissaBits, cfg.mixedEmin));
-            bool pass = (diff <= tolLimit) && (diff <= ulpLimit);
-            std::cout << "[" << caseId << "] " << (pass ? "PASSED" : "FAILED")
-                      << " (mixed tolerance, diff=" << diff << ", tolLimit=" << tolLimit
-                      << ", ulpLimit=" << ulpLimit << ")" << std::endl;
-            return pass;
-        }
-        return std::abs(output - golden) < cfg.absTol;
+        // Route the scalar check through the same per-mode strategy as the
+        // vector path.  A bare absTol compare ignored the configured mode
+        // (EXACT/INTEGER/REL/MERE_MARE all degenerated to one absolute
+        // tolerance) and used a stricter boundary than the strategies.
+        auto strategy = createStrategy(cfg);
+        return strategy->verify(&output, &golden, 1, 1, caseId);
     }
 
     template <typename T>

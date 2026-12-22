@@ -7,14 +7,7 @@ ops_sparse_add_gtest_tests(densetosparse ${OPS_SPARSE} EIGEN
 )
 
 if(TARGET densetosparse_test AND SOC_ARCH_DIRS MATCHES "arch35")
-    set_property(TARGET densetosparse_test APPEND PROPERTY LINK_DEPENDS
-        "${CMAKE_CURRENT_SOURCE_DIR}/arch35/densetosparse_l2_cases.csv")
-    add_custom_command(TARGET densetosparse_test POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy
-            ${CMAKE_CURRENT_SOURCE_DIR}/arch35/densetosparse_l2_cases.csv
-            $<TARGET_FILE_DIR:densetosparse_test>/densetosparse_l2_cases.csv
-        COMMENT "Copying DenseToSparse L2 CSV to build dir"
-    )
+    ops_sparse_copy_test_csv(densetosparse_test "${CMAKE_CURRENT_SOURCE_DIR}/arch35/densetosparse_l2_cases.csv")
 endif()
 
 if(TARGET densetosparse_test AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/arch22/densetosparse_perf.cpp)
