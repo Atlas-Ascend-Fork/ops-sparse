@@ -371,6 +371,17 @@ static aclsparseStatus_t ValidateCsrSnapshotResults(
     return ACL_SPARSE_STATUS_SUCCESS;
 }
 
+// 流同步失败后，仅在流已结束或设备同步成功、确认排队 D2H 已落定时才释放
+// Host 缓冲；否则滞留缓冲，避免释放仍被在途 DMA 写入的内存（issue #725）。
+static bool IsStreamDoneAfterSyncFailure(aclrtStream stream)
+{
+    aclrtStreamStatus state = ACL_STREAM_STATUS_NOT_READY;
+    if (aclrtStreamQuery(stream, &state) == ACL_SUCCESS && state == ACL_STREAM_STATUS_COMPLETE) {
+        return true;
+    }
+    return aclrtSynchronizeDevice() == ACL_SUCCESS;
+}
+
 static aclsparseStatus_t ValidateCsrMatrices(const aclsparseSpMatDescr *a,
                                              const aclsparseSpMatDescr *b, aclrtStream stream,
                                              bool *bHasDuplicateColumns = nullptr)
@@ -401,10 +412,16 @@ static aclsparseStatus_t ValidateCsrMatrices(const aclsparseSpMatDescr *a,
     // Also drain successfully queued copies when a later submission fails,
     // before releasing their host destinations. A/B share this single wait.
     const aclError syncRet = aclrtSynchronizeStream(stream);
-    aclsparseStatus_t status = ACL_SPARSE_STATUS_EXECUTION_FAILED;
-    if (copyRet == ACL_SUCCESS && syncRet == ACL_SUCCESS) {
-        status = ValidateCsrSnapshotResults(snapshots);
+    if (syncRet != ACL_SUCCESS) {
+        // 同步失败时排队中的 D2H 可能仍在写 Host 缓冲；仅在确认流/设备已完成
+        // 后释放，否则保留缓冲，避免释放活跃 DMA 目标（issue #725）。
+        if (IsStreamDoneAfterSyncFailure(stream)) {
+            (void)aclrtFreeHost(storage);
+        }
+        return ACL_SPARSE_STATUS_EXECUTION_FAILED;
     }
+    aclsparseStatus_t status =
+        (copyRet == ACL_SUCCESS) ? ValidateCsrSnapshotResults(snapshots) : ACL_SPARSE_STATUS_EXECUTION_FAILED;
     if (aclrtFreeHost(storage) != ACL_SUCCESS && status == ACL_SPARSE_STATUS_SUCCESS) {
         status = ACL_SPARSE_STATUS_EXECUTION_FAILED;
     }
