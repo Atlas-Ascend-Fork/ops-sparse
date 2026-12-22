@@ -353,9 +353,9 @@ aclsparseStatus_t aclsparseCreateDnVec(
 
 **Parameter Description**:
 
-- `dnVecDescr` (IN/OUT): HOST. The sparse vector descriptor.
-- `size` (IN): HOST. The size of the vector.
-- `values` (IN): DEVICE. The values of the vector.
+- `dnVecDescr` (OUT): HOST. A non-null output pointer for the dense vector descriptor.
+- `size` (IN): HOST. The nonnegative vector length.
+- `values` (IN): DEVICE. The data pointer may be `nullptr` at creation so that workspace size can be queried before allocation.
 - `valueType` (IN): HOST. The data type of the values.
 
 **Return Values**:

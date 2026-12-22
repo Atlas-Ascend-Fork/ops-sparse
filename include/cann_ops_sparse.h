@@ -309,9 +309,9 @@ typedef enum aclsparseFormat_t {
 /**
  * @brief 创建一个稠密向量。
  *
- * @param dnVecDescr IN/OUT, HOST, 稀疏向量描述符。
- * @param size IN, HOST, 向量的大小。
- * @param values IN, DEVICE, 向量的值。
+ * @param dnVecDescr OUT, HOST, 稠密向量描述符的输出指针，不可为空。
+ * @param size IN, HOST, 向量大小，必须非负。
+ * @param values IN, DEVICE, 向量数据指针。创建时可为 nullptr，便于先查询工作区大小。
  * @param valueType IN, HOST, 值的数据类型。
  * @return aclsparseStatus_t 返回稀疏操作的状态。
  */
