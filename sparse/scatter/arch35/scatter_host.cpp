@@ -35,14 +35,70 @@ static constexpr const char *kTag = "aclsparseScatter";
 
 namespace {
 
-static aclsparseStatus_t ValidateSpVecDescr(aclsparseConstSpVecDescr_t vecX,
-                                            const aclsparseSpVecDescr *&xInner)
+static bool ByteRangesOverlap(
+    const void *lhs, uint64_t lhsBytes, const void *rhs, uint64_t rhsBytes)
 {
-    if (vecX == nullptr) {
-        OP_LOGE(kTag, "vecX is nullptr");
-        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    if (lhs == nullptr || rhs == nullptr || lhsBytes == 0 || rhsBytes == 0) {
+        return false;
     }
-    xInner = ScatterToSpVecInner(vecX);
+    const uintptr_t lhsBegin = reinterpret_cast<uintptr_t>(lhs);
+    const uintptr_t rhsBegin = reinterpret_cast<uintptr_t>(rhs);
+    if (lhsBegin <= rhsBegin) {
+        return rhsBegin - lhsBegin < lhsBytes;
+    }
+    return lhsBegin - rhsBegin < rhsBytes;
+}
+
+static bool HasUndeclaredAlias(
+    const aclsparseSpVecDescr *xInner, const aclsparseDnVecDescr *yInner)
+{
+    if (xInner->nnz == 0 || yInner->values == nullptr) {
+        return false;
+    }
+    if (xInner->values == yInner->values || xInner->indices == yInner->values) {
+        return true;
+    }
+    // nnz 超过 UINT32_MAX 的输入由 BuildScatterTiling 返回 NOT_SUPPORTED；
+    // 不按超大逻辑长度做区间判断，避免把彼此独立的指针误判为 alias。
+    if (xInner->nnz > static_cast<uint64_t>(std::numeric_limits<uint32_t>::max())) {
+        return false;
+    }
+    const size_t elementBytes = aclDataTypeSize(yInner->valueType);
+    const uint64_t maxBytes = static_cast<uint64_t>(std::numeric_limits<size_t>::max());
+    if (elementBytes == 0 || xInner->nnz > maxBytes / elementBytes) {
+        return false;
+    }
+    const uint64_t valueBytes = xInner->nnz * elementBytes;
+    const uint64_t indexBytesPer = (xInner->idxType == ACL_SPARSE_INDEX_64I)
+                                       ? sizeof(int64_t) : sizeof(int32_t);
+    if (xInner->nnz > maxBytes / indexBytesPer) {
+        return false;
+    }
+    const uint64_t indexBytes = xInner->nnz * indexBytesPer;
+
+    uint64_t denseBytes = 0;
+    if (yInner->nums == 1) {
+        denseBytes = elementBytes;
+    } else if (yInner->nums > 1) {
+        const uint64_t stride = static_cast<uint64_t>(yInner->stride);
+        if (stride > (maxBytes - 1) / (yInner->nums - 1)) {
+            return false;
+        }
+        const uint64_t denseElems = (yInner->nums - 1) * stride + 1;
+        if (denseElems > maxBytes / elementBytes) {
+            return false;
+        }
+        denseBytes = denseElems * elementBytes;
+    }
+    if (denseBytes == 0) {
+        return false;
+    }
+    return ByteRangesOverlap(yInner->values, denseBytes, xInner->values, valueBytes) ||
+           ByteRangesOverlap(yInner->values, denseBytes, xInner->indices, indexBytes);
+}
+
+static aclsparseStatus_t ValidateSpVecTypes(const aclsparseSpVecDescr *xInner)
+{
     if (xInner->valueType != ACL_FLOAT &&
         xInner->valueType != ACL_FLOAT16 &&
         xInner->valueType != ACL_BF16 &&
@@ -63,6 +119,25 @@ static aclsparseStatus_t ValidateSpVecDescr(aclsparseConstSpVecDescr_t vecX,
         OP_LOGE(kTag, "unsupported vecX.idxBase %d",
                 static_cast<int>(xInner->idxBase));
         return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    return ACL_SPARSE_STATUS_SUCCESS;
+}
+
+static aclsparseStatus_t ValidateSpVecDescr(aclsparseConstSpVecDescr_t vecX,
+                                            const aclsparseSpVecDescr *&xInner)
+{
+    if (vecX == nullptr) {
+        OP_LOGE(kTag, "vecX is nullptr");
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    xInner = ScatterToSpVecInner(vecX);
+    if (xInner->signature != kSpVecSignature) {
+        OP_LOGE(kTag, "vecX descriptor signature mismatch, not a SpVec descriptor");
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    aclsparseStatus_t st = ValidateSpVecTypes(xInner);
+    if (st != ACL_SPARSE_STATUS_SUCCESS) {
+        return st;
     }
     if (xInner->nnz > xInner->size) {
         OP_LOGE(kTag, "vecX.nnz=%llu > vecX.size=%llu",
@@ -94,6 +169,14 @@ static aclsparseStatus_t ValidateDnVecAndCompatibility(
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
     const aclsparseDnVecDescr *yInner = ScatterToDnVecInner(vecY);
+    if (yInner->signature != kDnVecSignature) {
+        OP_LOGE(kTag, "vecY descriptor signature mismatch, not a DnVec descriptor");
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    if (yInner->stride <= 0) {
+        OP_LOGE(kTag, "vecY.stride=%lld must be positive", static_cast<long long>(yInner->stride));
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
     if (yInner->valueType != xInner->valueType) {
         OP_LOGE(kTag, "valueType mismatch: vecX=%d, vecY=%d",
                 static_cast<int>(xInner->valueType),
@@ -111,12 +194,10 @@ static aclsparseStatus_t ValidateDnVecAndCompatibility(
                 static_cast<unsigned long long>(xInner->nnz));
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
-    // 任务书 §2.4：未声明的输入输出 alias 返回参数错误
-    if (xInner->nnz > 0 && yInner->values != nullptr) {
-        if (xInner->values == yInner->values || xInner->indices == yInner->values) {
-            OP_LOGE(kTag, "undeclared Device pointer alias between vecX and vecY.values");
-            return ACL_SPARSE_STATUS_INVALID_VALUE;
-        }
+    // 任务书 §2.4：未声明的输入输出 alias 返回参数错误（含内存区间部分重叠）
+    if (xInner->nnz > 0 && HasUndeclaredAlias(xInner, yInner)) {
+        OP_LOGE(kTag, "undeclared Device buffer alias between vecX and vecY.values");
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
     return ACL_SPARSE_STATUS_SUCCESS;
 }
@@ -253,6 +334,10 @@ extern "C" aclsparseStatus_t aclsparseScatter(
     if (handle == nullptr) {
         OP_LOGE(kTag, "handle is nullptr");
         return ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR;
+    }
+    if (ScatterToInternalHandle(handle)->signature != kAclSparseHandleSignature) {
+        OP_LOGE(kTag, "invalid handle signature; expected an aclsparse handle");
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
     aclsparseStatus_t st = ValidateScatterParams(vecX, vecY);
     if (st != ACL_SPARSE_STATUS_SUCCESS) {

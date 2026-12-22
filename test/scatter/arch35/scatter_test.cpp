@@ -37,10 +37,12 @@
 #include "scatter_golden.h"
 #include "scatter_npu_wrapper.h"
 #include "scatter_param.h"
+#include "aclsparse_descr_internal.h"  // 白盒：stride <= 0 负例需直接修改描述符内部字段
 
 using sparse_test::AclEnvScope;
 using sparse_test::ComputeScatterGolden;
 using sparse_test::DeviceBuffer;
+using sparse_test::DnMatManager;
 using sparse_test::DnVecManager;
 using sparse_test::GetCasesFromCsv;
 using sparse_test::HandleManager;
@@ -1238,6 +1240,117 @@ TEST_F(ScatterExceptionTest, DenseStridePreservesPadding) {
             dY.copyToHost(storage.data(), bytes);
             EXPECT_EQ(storage, expected);
         }
+    }
+}
+
+// E18: wrong-type handle signature (dense matrix descriptor reinterpreted as handle)
+TEST_F(ScatterExceptionTest, WrongTypeHandleSignature) {
+    auto dIndices = DeviceBuffer::copyFrom(indicesHost_.data(), kNnz * sizeof(int32_t));
+    auto dValues = DeviceBuffer::copyFrom(valuesHost_.data(), kNnz * sizeof(float));
+    auto dY = DeviceBuffer::copyFrom(yInitHost_.data(), kDn * sizeof(float));
+    auto fakeHandle = DnMatManager::create(1, 1, 1, dY.get(), ACL_FLOAT, ACL_SPARSE_ORDER_ROW);
+    auto vecX = SpVecManager::createConst(kSize, kNnz,
+        dIndices.get(), dValues.get(), ACL_SPARSE_INDEX_32I,
+        ACL_SPARSE_INDEX_BASE_ZERO, ACL_FLOAT);
+    auto vecY = DnVecManager::create(kDn, dY.get(), ACL_FLOAT);
+
+    auto st = aclsparseScatter(reinterpret_cast<aclsparseHandle_t>(fakeHandle.get()),
+                               vecX.cget(), vecY.get());
+    EXPECT_EQ(st, ACL_SPARSE_STATUS_INVALID_VALUE)
+        << "wrong-type handle signature should return INVALID_VALUE";
+}
+
+// E19: wrong-type vecX descriptor (DnVec reinterpreted as SpVec)
+TEST_F(ScatterExceptionTest, WrongTypeSpVecDescr) {
+    auto dY1 = DeviceBuffer::copyFrom(yInitHost_.data(), kDn * sizeof(float));
+    auto dY2 = DeviceBuffer::copyFrom(yInitHost_.data(), kDn * sizeof(float));
+    auto dnVec = DnVecManager::create(kDn, dY1.get(), ACL_FLOAT);
+    auto vecY = DnVecManager::create(kDn, dY2.get(), ACL_FLOAT);
+
+    auto st = aclsparseScatter(handle_->get(),
+        reinterpret_cast<aclsparseConstSpVecDescr_t>(dnVec.get()), vecY.get());
+    EXPECT_EQ(st, ACL_SPARSE_STATUS_INVALID_VALUE)
+        << "wrong-type vecX descriptor signature should return INVALID_VALUE";
+}
+
+// E20: wrong-type vecY descriptor (SpVec reinterpreted as DnVec)
+TEST_F(ScatterExceptionTest, WrongTypeDnVecDescr) {
+    auto dIndices = DeviceBuffer::copyFrom(indicesHost_.data(), kNnz * sizeof(int32_t));
+    auto dValues = DeviceBuffer::copyFrom(valuesHost_.data(), kNnz * sizeof(float));
+    auto vecX = SpVecManager::createConst(kSize, kNnz,
+        dIndices.get(), dValues.get(), ACL_SPARSE_INDEX_32I,
+        ACL_SPARSE_INDEX_BASE_ZERO, ACL_FLOAT);
+
+    auto st = aclsparseScatter(handle_->get(), vecX.cget(),
+        reinterpret_cast<aclsparseDnVecDescr_t>(vecX.get()));
+    EXPECT_EQ(st, ACL_SPARSE_STATUS_INVALID_VALUE)
+        << "wrong-type vecY descriptor signature should return INVALID_VALUE";
+}
+
+// E21: partial overlap between vecX.values and vecY.values (range alias)
+TEST_F(ScatterExceptionTest, PartialValuesAliasY) {
+    const std::vector<int32_t> indices = {0, 2};
+    const std::vector<float> sharedHost(8, 0.0f);
+    auto dIndices = DeviceBuffer::copyFrom(indices.data(), indices.size() * sizeof(int32_t));
+    auto dShared = DeviceBuffer::copyFrom(sharedHost.data(), sharedHost.size() * sizeof(float));
+    auto vecX = SpVecManager::createConst(4, 2, dIndices.get(), dShared.get(),
+        ACL_SPARSE_INDEX_32I, ACL_SPARSE_INDEX_BASE_ZERO, ACL_FLOAT);
+    auto vecY = DnVecManager::create(4, static_cast<float*>(dShared.get()) + 1, ACL_FLOAT);
+
+    auto st = aclsparseScatter(handle_->get(), vecX.cget(), vecY.get());
+    EXPECT_EQ(st, ACL_SPARSE_STATUS_INVALID_VALUE)
+        << "partial range overlap between vecX.values and vecY.values should return INVALID_VALUE";
+}
+
+// E22: partial overlap between vecX.indices and vecY.values (range alias)
+TEST_F(ScatterExceptionTest, PartialIndicesAliasY) {
+    const std::vector<float> sharedHost(8, 0.0f);
+    auto dValues = DeviceBuffer::copyFrom(valuesHost_.data(), kNnz * sizeof(float));
+    auto dShared = DeviceBuffer::copyFrom(sharedHost.data(), sharedHost.size() * sizeof(float));
+    auto vecX = SpVecManager::createConst(4, 2, dShared.get(), dValues.get(),
+        ACL_SPARSE_INDEX_32I, ACL_SPARSE_INDEX_BASE_ZERO, ACL_FLOAT);
+    auto vecY = DnVecManager::create(4, static_cast<float*>(dShared.get()) + 1, ACL_FLOAT);
+
+    auto st = aclsparseScatter(handle_->get(), vecX.cget(), vecY.get());
+    EXPECT_EQ(st, ACL_SPARSE_STATUS_INVALID_VALUE)
+        << "partial range overlap between vecX.indices and vecY.values should return INVALID_VALUE";
+}
+
+// E23: adjacent non-overlapping value ranges (end == next begin) must succeed
+TEST_F(ScatterExceptionTest, AdjacentValueRangesNoAlias) {
+    const std::vector<int32_t> indices = {0, 1, 2, 3};
+    std::vector<float> sharedHost(8, 0.0f);
+    for (int i = 0; i < 4; ++i) {
+        sharedHost[static_cast<size_t>(i)] = static_cast<float>(i + 1);
+    }
+    auto dIndices = DeviceBuffer::copyFrom(indices.data(), indices.size() * sizeof(int32_t));
+    auto dShared = DeviceBuffer::copyFrom(sharedHost.data(), sharedHost.size() * sizeof(float));
+    auto vecX = SpVecManager::createConst(4, 4, dIndices.get(), dShared.get(),
+        ACL_SPARSE_INDEX_32I, ACL_SPARSE_INDEX_BASE_ZERO, ACL_FLOAT);
+    auto vecY = DnVecManager::create(4, static_cast<float*>(dShared.get()) + 4, ACL_FLOAT);
+
+    ASSERT_EQ(aclsparseScatter(handle_->get(), vecX.cget(), vecY.get()), ACL_SPARSE_STATUS_SUCCESS);
+    ASSERT_EQ(aclrtSynchronizeStream(stream_), ACL_SUCCESS);
+    std::vector<float> result(sharedHost.size(), 0.0f);
+    dShared.copyToHost(result.data(), result.size() * sizeof(float));
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_FLOAT_EQ(result[4 + i], static_cast<float>(i + 1));
+    }
+}
+
+// E24: stride <= 0 must be rejected before alias check/kernel (whitebox negative cases)
+TEST_F(ScatterExceptionTest, NonPositiveDenseStride) {
+    auto dIndices = DeviceBuffer::copyFrom(indicesHost_.data(), kNnz * sizeof(int32_t));
+    auto dValues = DeviceBuffer::copyFrom(valuesHost_.data(), kNnz * sizeof(float));
+    auto dY = DeviceBuffer::copyFrom(yInitHost_.data(), kDn * sizeof(float));
+    auto vecX = SpVecManager::createConst(kSize, kNnz, dIndices.get(), dValues.get(),
+        ACL_SPARSE_INDEX_32I, ACL_SPARSE_INDEX_BASE_ZERO, ACL_FLOAT);
+    for (int64_t badStride : {int64_t{0}, int64_t{-1}}) {
+        SCOPED_TRACE(badStride);
+        auto vecY = DnVecManager::create(kDn, dY.get(), ACL_FLOAT);
+        vecY.get()->stride = badStride;
+        EXPECT_EQ(aclsparseScatter(handle_->get(), vecX.cget(), vecY.get()),
+                  ACL_SPARSE_STATUS_INVALID_VALUE);
     }
 }
 

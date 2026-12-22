@@ -55,7 +55,7 @@ aclsparseStatus_t aclsparseScatter(aclsparseHandle_t handle, aclsparseConstSpVec
 > vecX 的 `indices` 与 `values` 为 Device 内存指针，由描述符创建时（`aclsparseCreateConstSpVec` / `aclsparseCreateSpVec`）传入；vecY 的 `values` 同理由 `aclsparseCreateDnVec` 传入。
 
 #### Atlas A2系列产品、Atlas A3系列产品参数说明
- 	 
+
 | 参数名 | 输入/输出 | 参数类型 | 说明 |
 |--------|----------|---------|------|
 | handle | 输入 | aclsparseHandle_t | ops-sparse 库上下文句柄，携带执行 stream，Host 内存 |
@@ -104,7 +104,7 @@ aclsparseStatus_t aclsparseScatter(aclsparseHandle_t handle, aclsparseConstSpVec
 > `vecX.valueType` 必须与 `vecY.valueType` 一致，否则返回 `ACL_SPARSE_STATUS_NOT_SUPPORTED`。
 
 #### Atlas A2系列产品、Atlas A3系列产品约束说明
- 	 
+
 - `handle` 不可为 nullptr，否则返回 `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR`；`vecX`、`vecY` 不可为 nullptr，否则返回 `ACL_SPARSE_STATUS_INVALID_VALUE`
  	 - handle 须先调用 `aclsparseSetStream` 设置 stream
  	 - nnz == 0 时直接返回 `ACL_SPARSE_STATUS_SUCCESS`，vecY 保持不变；nnz > 0 时 vecX 的 indices/values 与 vecY 的 values 不可为 nullptr
@@ -138,9 +138,11 @@ aclsparseStatus_t aclsparseScatter(aclsparseHandle_t handle, aclsparseConstSpVec
 
 **指针约束**：
 
-- `handle` 不可为 nullptr，否则返回 `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR`；且须先调用 `aclsparseSetStream` 绑定 stream，否则返回 `ACL_SPARSE_STATUS_INVALID_VALUE`。
-- `vecX`、`vecY` 描述符不可为 nullptr，否则返回 `ACL_SPARSE_STATUS_INVALID_VALUE`。
+- `handle` 不可为 nullptr，否则返回 `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR`；且须先调用 `aclsparseSetStream` 绑定 stream，否则返回 `ACL_SPARSE_STATUS_INVALID_VALUE`。传入错型句柄（非本库 `aclsparseCreate` 创建的句柄，内部签名不匹配）返回 `ACL_SPARSE_STATUS_INVALID_VALUE`。
+- `vecX`、`vecY` 描述符不可为 nullptr，否则返回 `ACL_SPARSE_STATUS_INVALID_VALUE`；且须分别为 `aclsparseCreateSpVec` / `aclsparseCreateConstSpVec` 与 `aclsparseCreateDnVec` 创建的对应类型描述符，错型描述符（内部签名不匹配）返回 `ACL_SPARSE_STATUS_INVALID_VALUE`。
+- `vecY.stride` 必须大于 0（默认 1），否则返回 `ACL_SPARSE_STATUS_INVALID_VALUE`；该检查先于 alias 区间计算，`stride <= 0` 不会静默跳过 alias 检测。
 - `nnz > 0` 时，`vecX.indices`、`vecX.values`、`vecY.values` 均不可为 nullptr，否则返回 `ACL_SPARSE_STATUS_INVALID_VALUE`。
+- `nnz > 0` 时，`vecX.values` / `vecX.indices` 的字节区间不得与 `vecY.values` 的有效字节区间（按 `vecY.nums`、`vecY.stride` 与元素字节数计算）重叠；不仅指针完全相等，区间部分重叠的未声明 alias 也返回 `ACL_SPARSE_STATUS_INVALID_VALUE`。
 - `nnz == 0` 时，不访问数据指针，快速返回成功。
 
 **对齐约束**：`vecX.indices`、`vecX.values`、`vecY.values` 需对齐到 16 字节（对标 cuSPARSE），由描述符创建侧保证，kernel 侧不校验。
@@ -161,7 +163,7 @@ aclsparseStatus_t aclsparseScatter(aclsparseHandle_t handle, aclsparseConstSpVec
 |--------|------|
 | ACL_SPARSE_STATUS_SUCCESS | 执行成功（含 `nnz == 0` 快速返回路径） |
 | ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR | `handle` 为 nullptr |
-| ACL_SPARSE_STATUS_INVALID_VALUE | `vecX` / `vecY` 为 nullptr；`idxBase` 枚举非法；`vecX.size > vecY.nums`；`vecX.nnz > vecX.size`；`nnz > 0` 时 `indices` / `values` / `vecY.values` 为 nullptr；stream 未绑定 |
+| ACL_SPARSE_STATUS_INVALID_VALUE | `vecX` / `vecY` 为 nullptr；`handle` / `vecX` / `vecY` 错型签名；`vecY.stride <= 0`；`idxBase` 枚举非法；`vecX.size > vecY.nums`；`vecX.nnz > vecX.size`；`nnz > 0` 时 `indices` / `values` / `vecY.values` 为 nullptr 或输入输出区间 alias；stream 未绑定 |
 | ACL_SPARSE_STATUS_NOT_SUPPORTED | `valueType` 不在 {FP32, FP16, BF16} 范围；`idxType` 不在 {I32, I64} 范围；`vecX.valueType != vecY.valueType`；`nnz > UINT32_MAX` |
 | ACL_SPARSE_STATUS_INTERNAL_ERROR | `GetAivCoreCount()` 返回 0（设备异常） |
 | ACL_SPARSE_STATUS_EXECUTION_FAILED | Kernel 入队失败（`aclrtPeekAtLastError` 非 `ACL_SUCCESS`） |
@@ -373,7 +375,7 @@ int main()
 
 ```
 Result Y after scatter:
-  1.0 10.0 2.0 10.0 10.0 3.0 10.0 4.0 
+  1.0 10.0 2.0 10.0 10.0 3.0 10.0 4.0
 ```
 
 > 输出展示了 scatter 语义：`indices=[0,2,5,7]` 指定的位置被 `values=[1,2,3,4]` 覆盖，其余位置保持初始值 `10.0` 不变。

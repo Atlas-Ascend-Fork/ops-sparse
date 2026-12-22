@@ -138,9 +138,11 @@ aclsparseStatus_t aclsparseScatter(aclsparseHandle_t handle, aclsparseConstSpVec
 
 **pointer constraints**:
 
-- `handle` cannot be nullptr; otherwise, `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR` is returned. The caller must call `aclsparseSetStream` first to bind the stream; otherwise, `ACL_SPARSE_STATUS_INVALID_VALUE` is returned.
-- The `vecX` and `vecY` descriptors cannot be nullptr; otherwise, `ACL_SPARSE_STATUS_INVALID_VALUE` is returned.
+- `handle` cannot be nullptr; otherwise, `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR` is returned. The caller must call `aclsparseSetStream` first to bind the stream; otherwise, `ACL_SPARSE_STATUS_INVALID_VALUE` is returned. A wrong-type handle (not created by this library's `aclsparseCreate`, internal signature mismatch) returns `ACL_SPARSE_STATUS_INVALID_VALUE`.
+- The `vecX` and `vecY` descriptors cannot be nullptr; otherwise, `ACL_SPARSE_STATUS_INVALID_VALUE` is returned. They must be descriptors of the corresponding type created by `aclsparseCreateSpVec` / `aclsparseCreateConstSpVec` and `aclsparseCreateDnVec`; a wrong-type descriptor (internal signature mismatch) returns `ACL_SPARSE_STATUS_INVALID_VALUE`.
+- `vecY.stride` must be greater than 0 (default 1); otherwise, `ACL_SPARSE_STATUS_INVALID_VALUE` is returned. This check runs before alias range computation, so `stride <= 0` never silently skips alias detection.
 - When `nnz > 0`, none of `vecX.indices`, `vecX.values`, or `vecY.values` can be nullptr; otherwise, `ACL_SPARSE_STATUS_INVALID_VALUE` is returned.
+- When `nnz > 0`, the byte range of `vecX.values` / `vecX.indices` must not overlap the effective byte range of `vecY.values` (computed from `vecY.nums`, `vecY.stride`, and the element byte size). Any undeclared alias, including partial range overlap rather than only identical pointers, returns `ACL_SPARSE_STATUS_INVALID_VALUE`.
 - When `nnz == 0`, the data pointers are not accessed, and the API quickly returns success.
 
 **Alignment constraints**: `vecX.indices`, `vecX.values`, and `vecY.values` must be aligned to 16 bytes (aligned with cuSPARSE). This is guaranteed by the descriptor creation side, and the kernel side does not verify it.
@@ -161,7 +163,7 @@ aclsparseStatus_t aclsparseScatter(aclsparseHandle_t handle, aclsparseConstSpVec
 |--------|------|
 | ACL_SPARSE_STATUS_SUCCESS | Execution succeeds (including the `nnz == 0` quick return path) |
 | ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR | `handle` is nullptr |
-| ACL_SPARSE_STATUS_INVALID_VALUE | `vecX` / `vecY` is nullptr; the `idxBase` enum is invalid; `vecX.size > vecY.nums`; `vecX.nnz > vecX.size`; `indices` / `values` / `vecY.values` is nullptr when `nnz > 0`; the stream is not bound |
+| ACL_SPARSE_STATUS_INVALID_VALUE | `vecX` / `vecY` is nullptr; wrong-type `handle` / `vecX` / `vecY` signature; `vecY.stride <= 0`; the `idxBase` enum is invalid; `vecX.size > vecY.nums`; `vecX.nnz > vecX.size`; `indices` / `values` / `vecY.values` is nullptr when `nnz > 0`, or input/output range alias exists; the stream is not bound |
 | ACL_SPARSE_STATUS_NOT_SUPPORTED | `valueType` is out of {FP32, FP16, BF16}; `idxType` is out of {I32, I64}; `vecX.valueType != vecY.valueType`; `nnz > UINT32_MAX` |
 | ACL_SPARSE_STATUS_INTERNAL_ERROR | `GetAivCoreCount()` returns 0 (device exception) |
 | ACL_SPARSE_STATUS_EXECUTION_FAILED | Kernel enqueue fails (`aclrtPeekAtLastError` is not `ACL_SUCCESS`) |
@@ -373,7 +375,7 @@ The expected output is as follows (example values on arch35):
 
 ```
 Result Y after scatter:
-  1.0 10.0 2.0 10.0 10.0 3.0 10.0 4.0 
+  1.0 10.0 2.0 10.0 10.0 3.0 10.0 4.0
 ```
 
 > The output demonstrates the scatter semantics: the positions specified by `indices=[0,2,5,7]` are overwritten by `values=[1,2,3,4]`, and other positions keep the initial value `10.0` unchanged.
