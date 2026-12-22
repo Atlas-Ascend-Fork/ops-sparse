@@ -31,8 +31,16 @@ def load_export(directory, backend, profile, index):
         result = torch.load(path, map_location="cpu", weights_only=True)
     except (EOFError, pickle.UnpicklingError, zipfile.BadZipFile, RuntimeError) as exc:
         raise ValueError(f"{backend}/{path.name}: cannot read export ({type(exc).__name__})") from exc
-    if result["profile"] != profile or result["case_index"] != index or len(result["output"]) != 4:
-        raise ValueError(f"{path.name}: unexpected export metadata")
+    if not isinstance(result, dict):
+        raise ValueError(f"{backend}/{path.name}: expected an export dictionary")
+    if result.get("profile") != profile or result.get("case_index") != index:
+        raise ValueError(f"{backend}/{path.name}: unexpected export metadata")
+    outputs = result.get("output")
+    if not isinstance(outputs, (tuple, list)) or len(outputs) != 4 or not all(torch.is_tensor(x) for x in outputs):
+        raise ValueError(f"{backend}/{path.name}: expected four output tensors")
+    digest = result.get("input_sha256")
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise ValueError(f"{backend}/{path.name}: invalid input SHA256")
     return result
 
 
@@ -51,8 +59,6 @@ def check_case(case, exports):
     profile = config["profile"]
     golden = load_export(exports, "cpu", profile, index)
     dut = load_export(exports, "npu", profile, index)
-    if not re.fullmatch(r"[0-9a-f]{64}", golden["input_sha256"] or ""):
-        raise ValueError("invalid CPU input SHA256")
     if golden["input_sha256"] != dut["input_sha256"]:
         raise ValueError("CPU/NPU input SHA256 mismatch")
     flags, failures = [], []
