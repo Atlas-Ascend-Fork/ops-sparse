@@ -43,6 +43,7 @@ struct aclsparseSpSMDescr
     aclsparsePointerMode_t pointerMode = ACL_SPARSE_POINTER_MODE_HOST;
     bool analyzed = false;
     void* buffer = nullptr;
+    uint64_t workspaceGeneration = 0;
     aclsparseOperation_t opA = ACL_SPARSE_OP_NON_TRANSPOSE;
     aclsparseOperation_t opB = ACL_SPARSE_OP_NON_TRANSPOSE;
     int64_t cachedBufferSize = 0;

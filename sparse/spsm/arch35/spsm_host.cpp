@@ -15,6 +15,7 @@
 #include <new>
 #include <unordered_set>
 #include "aclsparse_descr_internal.h"
+#include "aclsparse_handle_internal.h"
 #include "aclsparse_host_utils.h"
 #include "spsm.h"
 #include "spsm_plan_kernel.h"
@@ -453,6 +454,7 @@ void BindPlan(aclsparseSpSMDescr_t d, aclsparseHandle_t h, aclsparseConstSpMatDe
     d->analyzed = false;
     d->sized = true;
     d->buffer = nullptr;
+    d->workspaceGeneration = 0;
     d->signature = Signature(a, b, c, opA, opB);
     d->owner = h;
     d->inputA = a;
@@ -502,39 +504,31 @@ aclsparseStatus_t EnsureDefaultWorkspace(aclsparseHandle_t handle, size_t requir
     return ACL_SPARSE_STATUS_SUCCESS;
 }
 
-void* GetEffectiveWorkspace(aclsparseHandle_t handle)
-{
-    void* workspace = nullptr;
-    size_t available = 0;
-    if (aclsparseGetWorkspace(handle, &workspace, &available) != ACL_SPARSE_STATUS_SUCCESS)
-    {
-        return nullptr;
-    }
-    return workspace;
-}
-
 aclsparseStatus_t ResolveWorkspace(
-    aclsparseHandle_t handle, aclsparseSpSMDescr_t d, void* requested, void*& workspace)
+    aclsparseHandle_t handle, aclsparseSpSMDescr_t d, void* requested, void*& workspace, WorkspaceLease& lease)
 {
     workspace = requested;
     if (workspace != nullptr)
     {
-        return ACL_SPARSE_STATUS_SUCCESS;
+        const auto *ctx = reinterpret_cast<const aclsparseContext*>(handle);
+        if (workspace != ctx->default_workspace) return ACL_SPARSE_STATUS_SUCCESS;
+        workspace = lease.Get(ctx, 0, true);
+        return workspace == nullptr ? lease.Finish(ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES) : ACL_SPARSE_STATUS_SUCCESS;
     }
     const aclsparseStatus_t status = EnsureDefaultWorkspace(handle, static_cast<size_t>(d->cachedBufferSize));
     if (status != ACL_SPARSE_STATUS_SUCCESS)
     {
         return status;
     }
-    workspace = static_cast<uint8_t*>(GetEffectiveWorkspace(handle));
-    return workspace == nullptr ? ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES : ACL_SPARSE_STATUS_SUCCESS;
+    workspace = lease.Get(reinterpret_cast<const aclsparseContext*>(handle));
+    return workspace == nullptr ? lease.Finish(ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES) : ACL_SPARSE_STATUS_SUCCESS;
 }
 
 aclsparseStatus_t BindWorkspaceAndValidateStorage(
     aclsparseSpSMDescr_t d, aclsparseConstSpMatDescr_t a, void* buffer)
 {
     // Prefer the caller-owned BufferSize allocation. If Analysis received a
-    // null buffer, GetEffectiveWorkspace selected the handle workspace.
+    // null buffer, ResolveWorkspace selected the handle workspace.
     if (Address(buffer) % 64 != 0 || !DeviceSpan(buffer, d->cachedBufferSize, d->device))
     {
         return ReportFailure(INVALID, __func__, __LINE__);
@@ -550,11 +544,31 @@ aclsparseStatus_t BindWorkspaceAndValidateStorage(
     {
         return ReportFailure(INVALID, __func__, __LINE__);
     }
+    void* previousBuffer = d->buffer;
     d->buffer = buffer;
-    d->analyzed = false;
     if (OverlapsWorkspace(a->ptrs, ptrCount * 4, d) || OverlapsWorkspace(a->idxs, a->nnz * 4, d)
         || OverlapsWorkspace(a->values, a->nnz * 4 * d->plan.components, d))
     {
+        d->buffer = previousBuffer;
+        return ReportFailure(INVALID, __func__, __LINE__);
+    }
+    d->analyzed = false;
+    return OK;
+}
+
+aclsparseStatus_t CheckWorkspaceGeneration(
+    aclsparseStatus_t priorStatus, aclsparseHandle_t h, aclsparseSpSMDescr_t d, WorkspaceLease& lease)
+{
+    if (priorStatus != OK)
+    {
+        return priorStatus;
+    }
+    if (d->workspaceGeneration != 0
+        && lease.Get(reinterpret_cast<const aclsparseContext*>(h), d->workspaceGeneration) != d->buffer)
+    {
+        if (lease.Status() != ACL_SPARSE_STATUS_INVALID_VALUE) return lease.Status();
+        d->analyzed = false;
+        OP_LOGE("SpSM", "default workspace changed; run Analysis again");
         return ReportFailure(INVALID, __func__, __LINE__);
     }
     return OK;
@@ -732,8 +746,9 @@ aclsparseStatus_t aclsparseSpSMAnalysis(aclsparseHandle_t h, aclsparseOperation_
     {
         return status;
     }
+    WorkspaceLease lease;
     void* workspace = nullptr;
-    status = ResolveWorkspace(h, d, buffer, workspace);
+    status = ResolveWorkspace(h, d, buffer, workspace, lease);
     if (status != ACL_SPARSE_STATUS_SUCCESS)
     {
         return status;
@@ -748,6 +763,7 @@ aclsparseStatus_t aclsparseSpSMAnalysis(aclsparseHandle_t h, aclsparseOperation_
     // 陈旧错误（先前已正确处理翻译为状态码的校验失败会留下粘滞 last error，如
     // AlphaPointer 对 host 指针查询属性失败），只归因本路径下发（issue #357）。
     (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
+    lease.MarkSubmitted();
     BuildPlan(d, a);
     if (aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL) != ACL_SUCCESS)
     {
@@ -759,11 +775,14 @@ aclsparseStatus_t aclsparseSpSMAnalysis(aclsparseHandle_t h, aclsparseOperation_
     {
         return status;
     }
+    lease.MarkCompleted();
     SetAnalysisMetadata(d, summary);
     d->boundB = b->values;
     d->boundC = c->values;
-    d->analyzed = true;
-    return OK;
+    d->workspaceGeneration = lease.Generation();
+    status = lease.Finish();
+    d->analyzed = status == OK;
+    return status;
 }
 
 aclsparseStatus_t aclsparseSpSM(aclsparseHandle_t h, aclsparseOperation_t opA, aclsparseOperation_t opB,
@@ -771,6 +790,8 @@ aclsparseStatus_t aclsparseSpSM(aclsparseHandle_t h, aclsparseOperation_t opA, a
     aclDataType type, aclsparseSpSMAlg_t alg, aclsparseSpSMDescr_t d)
 {
     auto status = CheckStage(h, d, true, alpha, a, b, c, opA, opB, type, alg);
+    WorkspaceLease lease;
+    status = CheckWorkspaceGeneration(status, h, d, lease);
     if (status != OK)
     {
         return status;
@@ -785,6 +806,7 @@ aclsparseStatus_t aclsparseSpSM(aclsparseHandle_t h, aclsparseOperation_t opA, a
     // enqueue 失败必须显式上报。clear-then-launch-then-peek 只归因本路径下发
     // （issue #357）。
     (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
+    lease.MarkSubmitted();
     if (d->plan.levels == 1)
     {
         SolveDiagonalPlan(d, b, c);
@@ -797,7 +819,7 @@ aclsparseStatus_t aclsparseSpSM(aclsparseHandle_t h, aclsparseOperation_t opA, a
     {
         return ReportFailure(ACL_SPARSE_STATUS_EXECUTION_FAILED, __func__, __LINE__);
     }
-    return OK;
+    return lease.Finish();
 }
 
 // Update 入口的句柄/描述符/部件校验与绑定匹配（评审响应：压函数行数至 50 内）。
@@ -826,6 +848,8 @@ aclsparseStatus_t aclsparseSpSMUpdateMatrix(
 {
     bool general = false;
     auto status = ValidateUpdateCall(h, d, newValues, part, general);
+    WorkspaceLease lease;
+    status = CheckWorkspaceGeneration(status, h, d, lease);
     if (status != OK)
     {
         return status;
@@ -845,11 +869,13 @@ aclsparseStatus_t aclsparseSpSMUpdateMatrix(
     {
         if (general)
         {
-            return LaunchChecked(d, SpsmPhase::COMMIT_GENERAL, newValues, nullptr, 0, 0);
+            lease.MarkSubmitted();
+            return lease.Finish(LaunchChecked(d, SpsmPhase::COMMIT_GENERAL, newValues, nullptr, 0, 0));
         }
-        return OK;
+        return lease.Finish();
     }
     SpsmDeviceSummary summary { };
+    lease.MarkSubmitted();
     status = LaunchCheckAndReadSummary(
         d, general ? SpsmPhase::CHECK_GENERAL : SpsmPhase::CHECK_DIAGONAL,
         newValues, nullptr, 0, 1, summary);
@@ -857,7 +883,7 @@ aclsparseStatus_t aclsparseSpSMUpdateMatrix(
     {
         return status;
     }
-    return LaunchChecked(
+    return lease.Finish(LaunchChecked(
         d, general ? SpsmPhase::COMMIT_GENERAL : SpsmPhase::COMMIT_DIAGONAL,
-        newValues, nullptr, 0, 0);
+        newValues, nullptr, 0, 0));
 }

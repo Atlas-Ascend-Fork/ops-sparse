@@ -483,7 +483,7 @@ namespace {
      * 再用 aclsparseGetEffectiveWorkspace 取出实际使用的缓冲区。
      */
     aclsparseStatus_t SelectSpmvWorkspace(aclsparseContext *h, void *externalBuffer,
-                                          size_t requiredBytes, void **outWorkspace) {
+                                          size_t requiredBytes, void **outWorkspace, WorkspaceLease &lease) {
         if (externalBuffer != nullptr) {
             CHECK_RET(spmv_stride::SpanFits(externalBuffer, requiredBytes, 1, 1),
                       return ACL_SPARSE_STATUS_INVALID_VALUE);
@@ -499,10 +499,10 @@ namespace {
                             requiredBytes, aclsparseGetEffectiveWorkspaceSize(h));
                   return status);
 
-        auto *workspace = static_cast<uint8_t *>(aclsparseGetEffectiveWorkspace(h));
+        auto *workspace = static_cast<uint8_t *>(lease.Get(h));
         CHECK_RET(workspace != nullptr,
                   LOG_PRINT("[ERROR] aclsparseSpMV: handle has no workspace\n");
-                  return ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES);
+                  return lease.Finish(ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES));
 
         CHECK_RET(spmv_stride::SpanFits(workspace, requiredBytes, 1, 1),
                   return ACL_SPARSE_STATUS_INVALID_VALUE);
@@ -512,10 +512,10 @@ namespace {
 
     aclsparseStatus_t PrepareSpmvVectorWorkspace(aclsparseContext *h, void *externalBuffer,
                                                  const SpmvStridePlan &plan, void *&vectorWorkspace,
-                                                 void *&strideWorkspace, void **mapped[5]) {
+                                                 void *&strideWorkspace, void **mapped[5], WorkspaceLease &lease) {
         const size_t wsSize = static_cast<size_t>(plan.totalBytes);
         if (wsSize > 0) {
-            const aclsparseStatus_t status = SelectSpmvWorkspace(h, externalBuffer, wsSize, &vectorWorkspace);
+            const aclsparseStatus_t status = SelectSpmvWorkspace(h, externalBuffer, wsSize, &vectorWorkspace, lease);
             CHECK_RET(status == ACL_SPARSE_STATUS_SUCCESS, return status);
         }
         if (!plan.active) {
@@ -697,6 +697,7 @@ extern "C" {
         void *csrValDevice = matInner->values;
         void *xVecDevice = xInner->values;
         void *yVecDevice = yInner->values;
+        WorkspaceLease lease;
         void *strideWorkspace = nullptr;
 
         // ==================== 算法分发：cube 版 tiling / workspace ====================
@@ -716,7 +717,7 @@ extern "C" {
                                           static_cast<uint32_t>(nnz), alphaFloat, betaFloat,
                                           blockDim, &cubeTiling, &cubeBlocks)) {
                 void *workspace = nullptr;
-                st = SelectSpmvWorkspace(h, externalBuffer, layout.totalBytes, &workspace);
+                st = SelectSpmvWorkspace(h, externalBuffer, layout.totalBytes, &workspace, lease);
                 CHECK_RET(st == ACL_SPARSE_STATUS_SUCCESS, return st);
 
                 // gather 只写前 nnz 个乘积，尾部补零以免 cube 扫描到未初始化数据。
@@ -724,6 +725,7 @@ extern "C" {
                 const size_t usedBytes = static_cast<size_t>(nnz) * layout.valElemSize;
                 const size_t tailBytes = layout.productsBytes - usedBytes;
                 if (tailBytes > 0) {
+                    lease.MarkSubmitted();
                     aclError ret = aclrtMemsetAsync(
                         static_cast<uint8_t *>(workspace) + usedBytes,
                         tailBytes, 0, tailBytes, stream);
@@ -767,7 +769,7 @@ extern "C" {
             void **mapped[5] = {&csrRowPtrDevice, &csrColIndDevice, &csrValDevice,
                                  &xVecDevice, &yVecDevice};
             aclsparseStatus_t wsSt = PrepareSpmvVectorWorkspace(h, externalBuffer, args.stridePlan,
-                                                               vectorWorkspace, strideWorkspace, mapped);
+                                                               vectorWorkspace, strideWorkspace, mapped, lease);
             CHECK_RET(wsSt == ACL_SPARSE_STATUS_SUCCESS, return wsSt);
             // 向量版 kernel 在 UB 内按 SPMV_TILE_ELEMS 固定分块循环处理整行，
             // 行长不受 UB 容量限制，无需 rowPtr 回读与同步。
@@ -807,6 +809,7 @@ extern "C" {
                                   static_cast<const void *>(&betaInt) :
                                   static_cast<const void *>(&betaC64);
 
+        lease.MarkSubmitted();
         if (args.stridePlan.active) {
             spmv_stride_pack_do(static_cast<GM_ADDR>(matInner->ptrs), static_cast<GM_ADDR>(matInner->idxs),
                 static_cast<GM_ADDR>(matInner->values), static_cast<GM_ADDR>(xInner->values),
@@ -827,7 +830,7 @@ extern "C" {
                 args.stridePlan.copies[4], blockDim, stream);
         }
 
-        return ACL_SPARSE_STATUS_SUCCESS;
+        return lease.Finish();
     }
 
 } // extern "C"

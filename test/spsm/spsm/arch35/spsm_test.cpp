@@ -505,6 +505,49 @@ protected:
     }
 };
 
+TEST_F(SpsmExceptionTest, DefaultPlanSurvivesUserWorkspaceSelection)
+{
+    auto d = MakeValidDescrs();
+    const auto h = handle_->get();
+    const auto plan = d->spsmDescr.get();
+    constexpr auto op = ACL_SPARSE_OP_NON_TRANSPOSE;
+    constexpr auto alg = ACL_SPARSE_SPSM_ALG_DEFAULT;
+    ASSERT_EQ(CallBufferSize(h, op, &alpha_, d->matA.cget(), d->matB.cget(), d->matC.get(), ACL_FLOAT, plan),
+        ACL_SPARSE_STATUS_SUCCESS);
+    ASSERT_EQ(aclsparseSpSMAnalysis(h, op, op, &alpha_, d->matA.cget(), d->matB.cget(), d->matC.get(), ACL_FLOAT,
+        alg, plan, nullptr), ACL_SPARSE_STATUS_SUCCESS);
+    void* borrowed = nullptr;
+    size_t borrowedSize = 0;
+    ASSERT_EQ(aclsparseGetWorkspace(h, &borrowed, &borrowedSize), ACL_SPARSE_STATUS_SUCCESS);
+    auto user = DeviceBuffer::alloc(4096);
+    ASSERT_EQ(aclsparseSetWorkspace(h, user.get(), 4096), ACL_SPARSE_STATUS_SUCCESS);
+    EXPECT_EQ(aclsparseSpSMUpdateMatrix(h, plan, nullptr, ACL_SPARSE_SPSM_UPDATE_GENERAL),
+        ACL_SPARSE_STATUS_INVALID_VALUE);
+    EXPECT_EQ(aclsparseSpSMUpdateMatrix(h, plan, dCsrVals_->get(), ACL_SPARSE_SPSM_UPDATE_GENERAL),
+        ACL_SPARSE_STATUS_SUCCESS);
+    EXPECT_EQ(aclsparseSpSM(h, op, op, &alpha_, d->matA.cget(), d->matB.cget(), d->matC.get(), ACL_FLOAT, alg, plan),
+        ACL_SPARSE_STATUS_SUCCESS);
+    EXPECT_EQ(aclrtSynchronizeStream(stream_), ACL_SUCCESS);
+    auto other = MakeValidDescrs();
+    const auto otherPlan = other->spsmDescr.get();
+    ASSERT_EQ(CallBufferSize(h, op, &alpha_, other->matA.cget(), other->matB.cget(), other->matC.get(),
+        ACL_FLOAT, otherPlan), ACL_SPARSE_STATUS_SUCCESS);
+    ASSERT_EQ(aclsparseSpSMAnalysis(h, op, op, &alpha_, other->matA.cget(), other->matB.cget(),
+        other->matC.get(), ACL_FLOAT, alg, otherPlan, borrowed), ACL_SPARSE_STATUS_SUCCESS);
+    EXPECT_EQ(aclsparseSpSM(h, op, op, &alpha_, d->matA.cget(), d->matB.cget(), d->matC.get(), ACL_FLOAT, alg, plan),
+        ACL_SPARSE_STATUS_INVALID_VALUE);
+    ASSERT_EQ(aclsparseSetWorkspace(h, nullptr, 0), ACL_SPARSE_STATUS_SUCCESS);
+    ASSERT_EQ(aclsparseSetWorkspace(h, borrowed, borrowedSize), ACL_SPARSE_STATUS_SUCCESS);
+    ASSERT_EQ(aclsparseSpSMAnalysis(h, op, op, &alpha_, d->matA.cget(), d->matB.cget(), d->matC.get(), ACL_FLOAT,
+        alg, plan, nullptr), ACL_SPARSE_STATUS_SUCCESS);
+    EXPECT_EQ(aclsparseSpSM(h, op, op, &alpha_, other->matA.cget(), other->matB.cget(), other->matC.get(),
+        ACL_FLOAT, alg, otherPlan), ACL_SPARSE_STATUS_INVALID_VALUE);
+    EXPECT_EQ(aclsparseSpSM(h, op, op, &alpha_, d->matA.cget(), d->matB.cget(), d->matC.get(), ACL_FLOAT, alg, plan),
+        ACL_SPARSE_STATUS_SUCCESS);
+    EXPECT_EQ(aclrtSynchronizeStream(stream_), ACL_SUCCESS);
+    EXPECT_EQ(aclsparseSetWorkspace(h, nullptr, 0), ACL_SPARSE_STATUS_SUCCESS);
+}
+
 // L2_X1: null handle -> ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR
 TEST_F(SpsmExceptionTest, NullHandle)
 {

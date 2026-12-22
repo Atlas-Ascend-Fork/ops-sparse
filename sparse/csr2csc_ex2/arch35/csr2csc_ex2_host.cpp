@@ -290,7 +290,7 @@ static aclsparseStatus_t HandleCsr2cscEx2NnzZero(
 
 static aclsparseStatus_t SetupCsr2cscEx2Workspace(
     aclsparseHandle_t handle, void *buffer,
-    size_t requiredSize, void **outWorkspace)
+    size_t requiredSize, void **outWorkspace, WorkspaceLease &lease)
 {
     auto *h = ToInternalHandle(handle);
     size_t workspaceSize = 0;
@@ -299,14 +299,7 @@ static aclsparseStatus_t SetupCsr2cscEx2Workspace(
         *outWorkspace = buffer;
         workspaceSize = requiredSize;
     } else {
-        *outWorkspace = aclsparseGetEffectiveWorkspace(h);
         workspaceSize = aclsparseGetEffectiveWorkspaceSize(h);
-    }
-
-    if (*outWorkspace == nullptr) {
-        OP_LOGE("aclsparseCsr2cscEx2",
-                "workspace is null (buffer=nullptr and handle has no workspace)");
-        return ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES;
     }
 
     if (buffer == nullptr && requiredSize > workspaceSize) {
@@ -317,6 +310,16 @@ static aclsparseStatus_t SetupCsr2cscEx2Workspace(
         return ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES;
     }
 
+    if (buffer == nullptr) {
+        *outWorkspace = lease.Get(h);
+    }
+    if (*outWorkspace == nullptr) {
+        OP_LOGE("aclsparseCsr2cscEx2",
+                "workspace is null (buffer=nullptr and handle has no workspace)");
+        return lease.Finish(ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES);
+    }
+
+    lease.MarkSubmitted();
     aclError aclRet = aclrtMemsetAsync(
         *outWorkspace, requiredSize, 0, requiredSize, h->stream);
     CHECK_RET(aclRet == ACL_ERROR_NONE,
@@ -517,9 +520,10 @@ static aclsparseStatus_t LaunchCsr2cscEx2Kernel(
 
     auto lp = ComputeCsr2cscEx2LaunchParams(nnz, n, valType, copyValues, aivCoreNum);
 
+    WorkspaceLease lease;
     void *workspace = nullptr;
     aclsparseStatus_t wsRet = SetupCsr2cscEx2Workspace(
-        handle, buffer, lp.requiredSize, &workspace);
+        handle, buffer, lp.requiredSize, &workspace, lease);
     if (wsRet != ACL_SPARSE_STATUS_SUCCESS) {
         return wsRet;
     }
@@ -530,11 +534,12 @@ static aclsparseStatus_t LaunchCsr2cscEx2Kernel(
             m, n, nnz, baseVal, lp.copyVal, lp.valSize, lp.numBlocks, lp.stripeSize,
             lp.requiredSize);
 
-    return LaunchCsr2cscEx2Kernels(
+    lease.MarkSubmitted();
+    return lease.Finish(LaunchCsr2cscEx2Kernels(
         m, n, nnz, csrVal, csrRowPtr, csrColInd,
         cscVal, cscColPtr, cscRowInd,
         workspace, lp.valSize, lp.copyVal, baseVal, lp.numBlocks, lp.stripeSize,
-        aivCoreNum, h->stream);
+        aivCoreNum, h->stream));
 }
 
 }  // namespace

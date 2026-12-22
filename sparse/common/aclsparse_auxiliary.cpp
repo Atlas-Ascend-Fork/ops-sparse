@@ -47,6 +47,13 @@ static aclsparseStatus_t ToInternalChecked(aclsparseHandle_t handle, aclsparseCo
     return ACL_SPARSE_STATUS_SUCCESS;
 }
 
+bool restoreContext(aclrtContext context)
+{
+    if (aclrtSetCurrentContext(context) == ACL_SUCCESS) return true;
+    (void)aclrtSetCurrentContext(context);
+    return false;
+}
+
 /**
  * @brief 释放默认 workspace 设备内存
  */
@@ -63,11 +70,12 @@ aclsparseStatus_t freeDefaultWorkspace(aclsparseContext *h)
     }
     const auto released = aclrtFree(h->default_workspace);
     if (released == ACL_SUCCESS) {
+        if (++h->workspaceGeneration == 0) ++h->workspaceGeneration;
         h->default_workspace = nullptr;
         h->default_workspace_size = 0;
         h->default_workspace_context = nullptr;
     }
-    const bool restored = !switched || aclrtSetCurrentContext(current) == ACL_SUCCESS;
+    const bool restored = !switched || restoreContext(current);
     return released == ACL_SUCCESS && restored ? ACL_SPARSE_STATUS_SUCCESS : ACL_SPARSE_STATUS_EXECUTION_FAILED;
 }
 
@@ -137,7 +145,7 @@ aclsparseStatus_t releaseSpvvResources(aclsparseContext *h)
         return ACL_SPARSE_STATUS_EXECUTION_FAILED;
     }
     const auto status = releaseSpvvInCurrentContext(h);
-    if (switched && aclrtSetCurrentContext(current) != ACL_SUCCESS) return ACL_SPARSE_STATUS_EXECUTION_FAILED;
+    if (switched && !restoreContext(current)) return ACL_SPARSE_STATUS_EXECUTION_FAILED;
     return status;
 }
 
@@ -211,7 +219,152 @@ aclsparseStatus_t synchronizeHandleStream(aclsparseContext *h, aclrtContext spvv
     return synchronizeHandleStreamInContexts(h, spvvContext, current);
 }
 
+// workspaceUseMutex is held and the workspace context is current.
+bool synchronizePendingWorkspaceUse(aclsparseContext *h)
+{
+    // Only destroy requires the currently bound explicit stream to be live.
+    const bool canRetry = h->workspaceStream == nullptr || (h->spvvDestroying &&
+        h->workspaceStream == h->stream && h->workspaceEpoch == h->stream_epoch);
+    bool complete = !h->workspaceUntracked && aclrtSynchronizeEvent(h->workspaceDone) == ACL_SUCCESS;
+    if (!complete && canRetry && (h->workspaceUntracked || h->spvvDestroying)) {
+        complete = aclrtSynchronizeStream(h->workspaceStream) == ACL_SUCCESS;
+        if (complete && h->workspaceStream != nullptr) markHandleStreamSynchronized(h);
+    }
+    if (complete) {
+        h->workspacePending = false;
+        h->workspaceUntracked = false;
+        h->workspaceStream = nullptr;
+    }
+    return complete;
+}
+
+// workspaceUseMutex is held. Completed work no longer needs its stream.
+aclsparseStatus_t synchronizeWorkspaceUses(aclsparseContext *h, bool destroying)
+{
+    if (h->workspaceDone == nullptr && !h->workspacePending) {
+        return ACL_SPARSE_STATUS_SUCCESS;
+    }
+    aclrtContext current = nullptr;
+    if (aclrtGetCurrentContext(&current) != ACL_SUCCESS) return ACL_SPARSE_STATUS_EXECUTION_FAILED;
+    const bool switched = current != h->workspaceContext;
+    if (switched && aclrtSetCurrentContext(h->workspaceContext) != ACL_SUCCESS)
+        return ACL_SPARSE_STATUS_EXECUTION_FAILED;
+    bool failed = h->workspacePending && !synchronizePendingWorkspaceUse(h);
+    if (!failed && h->workspaceDone != nullptr && (destroying || switched)) {
+        if (aclrtDestroyEvent(h->workspaceDone) == ACL_SUCCESS) {
+            h->workspaceDone = nullptr;
+            h->workspaceContext = nullptr;
+        } else {
+            failed = true;
+        }
+    }
+    if (switched && !restoreContext(current)) failed = true;
+    return failed ? ACL_SPARSE_STATUS_EXECUTION_FAILED : ACL_SPARSE_STATUS_SUCCESS;
+}
+
+// Graph replay can outlive the handle's current allocation.
+bool outsideWorkspaceCapture(aclrtStream stream)
+{
+    aclmdlRICaptureStatus capture;
+    aclmdlRI model = nullptr;
+    return (stream || aclrtCtxGetCurrentDefaultStream(&stream) == ACL_SUCCESS) &&
+        aclmdlRICaptureGetInfo(stream, &capture, &model) == ACL_SUCCESS &&
+        capture == ACL_MODEL_RI_CAPTURE_STATUS_NONE;
+}
+
+inline bool usesSeparateUserWorkspace(const aclsparseContext *h, uint64_t expected, bool forceDefault)
+{
+    return h->use_user_workspace && !expected && !forceDefault && h->user_workspace != h->default_workspace;
+}
+
 } // namespace
+
+void *WorkspaceLease::Get(const aclsparseContext *h, uint64_t expected, bool forceDefault)
+{
+    if (handle_ != nullptr || workspace_ != nullptr) return workspace_;
+    if (h == nullptr || status_ != ACL_SPARSE_STATUS_SUCCESS) return nullptr;
+    if (usesSeparateUserWorkspace(h, expected, forceDefault)) {
+        workspace_ = h->user_workspace;
+        return workspace_;
+    }
+    auto *ctx = const_cast<aclsparseContext *>(h);
+    lock_ = std::unique_lock<std::mutex>(ctx->workspaceUseMutex);
+    if (expected && (ctx->workspaceGeneration != expected || ctx->default_workspace == nullptr)) {
+        status_ = ACL_SPARSE_STATUS_INVALID_VALUE;
+        lock_.unlock();
+        return nullptr;
+    }
+    aclrtContext current = nullptr;
+    if (ctx->spvvDestroying || ctx->default_workspace == nullptr ||
+        aclrtGetCurrentContext(&current) != ACL_SUCCESS || current == nullptr ||
+        !outsideWorkspaceCapture(ctx->stream)) {
+        status_ = ACL_SPARSE_STATUS_EXECUTION_FAILED;
+        lock_.unlock();
+        return nullptr;
+    }
+    const bool changedContext = ctx->workspaceDone != nullptr && ctx->workspaceContext != current;
+    const bool changedBinding = ctx->workspacePending &&
+        (ctx->workspaceStream != ctx->stream || ctx->workspaceEpoch != ctx->stream_epoch);
+    if (changedContext || changedBinding || ctx->workspaceUntracked) {
+        status_ = synchronizeWorkspaceUses(ctx, changedContext);
+        if (status_ != ACL_SPARSE_STATUS_SUCCESS) {
+            lock_.unlock();
+            return nullptr;
+        }
+    }
+    context_ = current;
+    generation_ = ctx->workspaceGeneration;
+    preserve_ = expected != 0;
+    handle_ = ctx;
+    workspace_ = ctx->default_workspace;
+    return workspace_;
+}
+
+void WorkspaceLease::MarkSubmitted()
+{
+    if (handle_ == nullptr || submitted_) return;
+    auto *h = handle_;
+    submitted_ = true;
+    if (!preserve_ && ++h->workspaceGeneration == 0) ++h->workspaceGeneration;
+    generation_ = h->workspaceGeneration;
+    h->workspaceContext = context_;
+    h->workspaceStream = h->stream;
+    h->workspaceEpoch = h->stream_epoch;
+}
+
+aclsparseStatus_t WorkspaceLease::Finish(aclsparseStatus_t status)
+{
+    if (status_ != ACL_SPARSE_STATUS_SUCCESS) return status_;
+    if (handle_ == nullptr) return status;
+    auto *h = handle_;
+    if (submitted_) {
+        h->workspacePending = !completed_;
+        h->workspaceUntracked = false;
+        if (!completed_) {
+            aclrtEvent event = nullptr;
+            const bool created = h->workspaceDone != nullptr ||
+                aclrtCreateEventExWithFlag(&event, ACL_EVENT_CAPTURE_STREAM_PROGRESS) == ACL_SUCCESS;
+            if (h->workspaceDone == nullptr && created) h->workspaceDone = event;
+            if (!created || aclrtRecordEvent(h->workspaceDone, h->workspaceStream) != ACL_SUCCESS) {
+                h->workspaceUntracked = aclrtSynchronizeStream(h->workspaceStream) != ACL_SUCCESS;
+                h->workspacePending = h->workspaceUntracked;
+                // Still at the submission boundary: the stream is valid here.
+                // A recovered event permits later cleanup without retaining it.
+                if (h->workspaceUntracked && created &&
+                    aclrtRecordEvent(h->workspaceDone, h->workspaceStream) == ACL_SUCCESS) {
+                    h->workspaceUntracked = false;
+                }
+                if (h->workspacePending && status == ACL_SPARSE_STATUS_SUCCESS)
+                    status = ACL_SPARSE_STATUS_EXECUTION_FAILED;
+            }
+        }
+        if (!h->workspacePending) h->workspaceStream = nullptr;
+    }
+    handle_ = nullptr;
+    workspace_ = nullptr;
+    lock_.unlock();
+    return status;
+}
 
 aclsparseStatus_t aclsparseEnsureDefaultWorkspace(aclsparseContext *h, size_t size)
 {
@@ -223,7 +376,8 @@ aclsparseStatus_t aclsparseEnsureDefaultWorkspace(aclsparseContext *h, size_t si
         return ACL_SPARSE_STATUS_SUCCESS;
     }
 
-    // 已经够大（含用户 workspace 的情形）直接复用，避免无谓的 free/malloc。
+    // Size and replacement must be checked under the same lock to prevent shrinking a concurrent growth.
+    std::lock_guard<std::mutex> workspaceLock(h->workspaceUseMutex);
     if (size <= aclsparseGetEffectiveWorkspaceSize(h) &&
         aclsparseGetEffectiveWorkspace(h) != nullptr) {
         return ACL_SPARSE_STATUS_SUCCESS;
@@ -234,6 +388,11 @@ aclsparseStatus_t aclsparseEnsureDefaultWorkspace(aclsparseContext *h, size_t si
         return ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES;
     }
 
+    if (!outsideWorkspaceCapture(h->stream)) return ACL_SPARSE_STATUS_EXECUTION_FAILED;
+    if (h->default_workspace != nullptr) {
+        const auto waited = synchronizeWorkspaceUses(h, false);
+        if (waited != ACL_SPARSE_STATUS_SUCCESS) return waited;
+    }
     const auto status = freeDefaultWorkspace(h);
     if (status != ACL_SPARSE_STATUS_SUCCESS) return status;
     return allocateDefaultWorkspace(h, size);
@@ -281,15 +440,20 @@ aclsparseStatus_t aclsparseDestroy(aclsparseHandle_t handle)
 
     std::unique_lock<std::mutex> lock(h->spvvMutex);
     h->spvvDestroying = true;
+    std::unique_lock<std::mutex> workspaceLock(h->workspaceUseMutex);
     aclrtContext callerContext = nullptr;
     const bool callerContextKnown = aclrtGetCurrentContext(&callerContext) == ACL_SUCCESS;
     const auto spvvContext = h->spvvContext;
     bool failed = releaseSpvvResources(h) != ACL_SPARSE_STATUS_SUCCESS;
     // SpVV partials and the default workspace have independent completion
     // requirements. Continue the other cleanup when one resource cannot finish.
-    failed |= synchronizeHandleStream(h, spvvContext) != ACL_SPARSE_STATUS_SUCCESS;
+    const bool workspaceReady = synchronizeWorkspaceUses(h, true) == ACL_SPARSE_STATUS_SUCCESS;
+    failed |= !workspaceReady;
+    if (!h->workspacePending || h->workspaceEpoch != h->stream_epoch || h->workspaceStream != h->stream) {
+        failed |= synchronizeHandleStream(h, spvvContext) != ACL_SPARSE_STATUS_SUCCESS;
+    }
 
-    if (h->destroyStreamSynchronized) {
+    if (h->destroyStreamSynchronized && !h->workspacePending) {
         failed |= freeDefaultWorkspace(h) != ACL_SPARSE_STATUS_SUCCESS;
     }
     if (failed && callerContextKnown) {
@@ -313,6 +477,7 @@ aclsparseStatus_t aclsparseDestroy(aclsparseHandle_t handle)
     h->stream = nullptr;
     h->signature = 0;
 
+    workspaceLock.unlock();
     lock.unlock();
     delete h;
     return ACL_SPARSE_STATUS_SUCCESS;
@@ -327,9 +492,12 @@ aclsparseStatus_t aclsparseSetStream(aclsparseHandle_t handle, aclrtStream strea
     }
     std::lock_guard<std::mutex> lock(h->spvvMutex);
     if (h->spvvDestroying) return ACL_SPARSE_STATUS_INVALID_VALUE;
+    std::lock_guard<std::mutex> workspaceLock(h->workspaceUseMutex);
+    if (h->workspaceUntracked) return ACL_SPARSE_STATUS_EXECUTION_FAILED;
     if (h->stream != stream) {
         aclrtContext context = nullptr;
-        if (stream != nullptr && aclrtGetCurrentContext(&context) != ACL_SUCCESS) context = nullptr;
+        if (stream != nullptr && aclrtGetCurrentContext(&context) != ACL_SUCCESS)
+            return ACL_SPARSE_STATUS_EXECUTION_FAILED;
         h->stream_context = context;
         ++h->stream_epoch;
         // Overflow is not observable in practice, but avoid wrapping to the

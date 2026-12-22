@@ -257,16 +257,19 @@ aclsparseStatus_t ScatterReduce(aclsparseHandle_t handle, const Tensor* self, in
     if (mean && tiling.indexElements && tiling.type == ScatterReduceType::Bool) {
         return ACL_SPARSE_STATUS_NOT_SUPPORTED;
     }
+    WorkspaceLease lease;
     tiling.includeSelf = includeSelf;
     tiling.mean = mean;
     const auto partials = ConfigureSplitSum(tiling, self->device, includeSelf, mean, handle->scatter_reduce_deterministic);
     if (partials != 0) {
-        void* workspace = aclsparseGetEffectiveWorkspace(handle);
-        if (workspace == nullptr || aclsparseGetEffectiveWorkspaceSize(handle) < tiling.selfElements * sizeof(float) * partials) {
-            return ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES;
+        void* workspace = aclsparseGetEffectiveWorkspaceSize(handle) >= tiling.selfElements * sizeof(float) * partials
+            ? lease.Get(handle) : nullptr;
+        if (workspace == nullptr) {
+            return lease.Finish(ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES);
         }
-        return ScatterSubmissionStatus(LaunchScatterSumPartials(
-            self->data, index->data, src->data, output->data, workspace, tiling, handle->stream));
+        lease.MarkSubmitted();
+        return lease.Finish(ScatterSubmissionStatus(LaunchScatterSumPartials(
+            self->data, index->data, src->data, output->data, workspace, tiling, handle->stream)));
     }
     if (UseOutputAccumulator(tiling, *self, *output, includeSelf, mean, handle->scatter_reduce_deterministic)) {
         return ScatterSubmissionStatus(SubmitDirectSum(*self, *index, *src, *output, tiling, handle->stream));
@@ -279,15 +282,16 @@ aclsparseStatus_t ScatterReduce(aclsparseHandle_t handle, const Tensor* self, in
         return ScatterSubmissionStatus(LaunchScatterReduce(
             self->data, index->data, src->data, output->data, tiling, handle->stream));
     }
-    void* workspace = aclsparseGetEffectiveWorkspace(handle);
-    if (workspace == nullptr || aclsparseGetEffectiveWorkspaceSize(handle) < bytes) {
-        return ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES;
+    void* workspace = aclsparseGetEffectiveWorkspaceSize(handle) >= bytes ? lease.Get(handle) : nullptr;
+    if (workspace == nullptr) {
+        return lease.Finish(ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES);
     }
+    lease.MarkSubmitted();
     if (aclrtMemsetAsync(workspace, bytes, 0, bytes, handle->stream) != ACL_SUCCESS) {
         return ACL_SPARSE_STATUS_EXECUTION_FAILED;
     }
-    return ScatterSubmissionStatus(LaunchScatterReduceAtomic(
-        self->data, index->data, src->data, output->data, tiling, workspace, handle->stream));
+    return lease.Finish(ScatterSubmissionStatus(LaunchScatterReduceAtomic(
+        self->data, index->data, src->data, output->data, tiling, workspace, handle->stream)));
 }
 }  // namespace
 
@@ -391,15 +395,17 @@ extern "C" aclsparseStatus_t aclSparseScatterZero(
         return ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES;
     }
     bytes = tiling.selfElements * sizeof(uint32_t);
-    auto* workspace = aclsparseGetEffectiveWorkspace(handle);
-    if (workspace == nullptr || aclsparseGetEffectiveWorkspaceSize(handle) < bytes) {
-        return ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES;
+    WorkspaceLease lease;
+    auto* workspace = aclsparseGetEffectiveWorkspaceSize(handle) >= bytes ? lease.Get(handle) : nullptr;
+    if (workspace == nullptr) {
+        return lease.Finish(ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES);
     }
+    lease.MarkSubmitted();
     if (aclrtMemsetAsync(workspace, bytes, 0, bytes, handle->stream) != ACL_SUCCESS) {
         return ACL_SPARSE_STATUS_EXECUTION_FAILED;
     }
-    return ScatterSubmissionStatus(LaunchScatterZero(
-        self->data, index->data, output->data, tiling, workspace, handle->stream));
+    return lease.Finish(ScatterSubmissionStatus(LaunchScatterZero(
+        self->data, index->data, output->data, tiling, workspace, handle->stream)));
 }
 
 extern "C" aclsparseStatus_t aclSparseScatterReduceBackward(

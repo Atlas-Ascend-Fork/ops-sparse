@@ -596,9 +596,10 @@ static aclsparseStatus_t LaunchForwardGmStaged(aclsparseContext* h, const Tensor
     if (wsSt != ACL_SPARSE_STATUS_SUCCESS) {
         return wsSt;
     }
-    void* wsBase = aclsparseGetEffectiveWorkspace(h);
+    WorkspaceLease lease;
+    void* wsBase = lease.Get(h);
     if (wsBase == nullptr) {
-        return ACL_SPARSE_STATUS_ALLOC_FAILED;
+        return lease.Finish(ACL_SPARSE_STATUS_ALLOC_FAILED);
     }
     const uintptr_t alignedWs =
         (reinterpret_cast<uintptr_t>(wsBase) + static_cast<uintptr_t>(3U)) & ~static_cast<uintptr_t>(3U);
@@ -609,6 +610,7 @@ static aclsparseStatus_t LaunchForwardGmStaged(aclsparseContext* h, const Tensor
     tTmp.isInplace = 0;
     FillNdMeta(self, &tmpDescr, idx, src, normDim, tTmp);
     const bool tmpFolded3d = TryFold3D(self, &tmpDescr, idx, src, normDim, tTmp);
+    lease.MarkSubmitted();
     aclsparseStatus_t st =
         LaunchForwardGm(selfPtr, idxPtr, srcPtr, tmpOutPtr, tTmp, tmpFolded3d, false, includeSelf, aivCores, h->stream);
     if (st != ACL_SPARSE_STATUS_SUCCESS) {
@@ -629,7 +631,7 @@ static aclsparseStatus_t LaunchForwardGmStaged(aclsparseContext* h, const Tensor
     tCopyBack.threadsPerBlock = ChooseThreads(self->numel);
     tCopyBack.numBlocks = ComputeGridBlocks(self->numel, tCopyBack.threadsPerBlock, aivCores);
     scatter_reduce_copy_kernel_do(tmpOutPtr, outPtr, tCopyBack, h->stream);
-    return PeekAclLaunchStatus();
+    return lease.Finish(PeekAclLaunchStatus());
 }
 
 static void InitForwardTiling(const TensorMeta* self, const TensorMeta* out,
@@ -957,7 +959,7 @@ static aclsparseStatus_t LaunchBackwardEmptyIdx(const BwdValidatedArgs& v, const
 }
 
 static aclsparseStatus_t ResolveBwdWorkspace(aclsparseContext* h, int64_t selfNumel, bool includeSelf, void* workspace,
-                                             size_t workspaceSize, GM_ADDR& countPtr, GM_ADDR& hitPtr)
+                                             size_t workspaceSize, GM_ADDR& countPtr, GM_ADDR& hitPtr, WorkspaceLease &lease)
 {
     size_t needWs = 0U;
     size_t countBytesAligned = 0U;
@@ -973,10 +975,10 @@ static aclsparseStatus_t ResolveBwdWorkspace(aclsparseContext* h, int64_t selfNu
         if (wsSt != ACL_SPARSE_STATUS_SUCCESS) {
             return wsSt;
         }
-        wsBase = static_cast<uint8_t*>(aclsparseGetEffectiveWorkspace(h));
+        wsBase = static_cast<uint8_t*>(lease.Get(h));
     }
     if (wsBase == nullptr && needWs > 0U) {
-        return ACL_SPARSE_STATUS_ALLOC_FAILED;
+        return lease.Finish(ACL_SPARSE_STATUS_ALLOC_FAILED);
     }
     countPtr = wsBase;
     hitPtr = includeSelf ? nullptr : (wsBase + countBytesAligned);
@@ -1117,15 +1119,17 @@ static aclsparseStatus_t LaunchScatterReduceBackward(
         scatter_reduce_bwd_ub_kernel_do(p.gOut, p.self, p.idx, p.src, p.out, p.gSelf, p.gSrc, t, h->stream);
         return PeekAclLaunchStatus();
     }
+    WorkspaceLease lease;
     GM_ADDR countPtr = nullptr;
     GM_ADDR hitPtr = nullptr;
     aclsparseStatus_t wsSt = ResolveBwdWorkspace(h, v.self->numel, includeSelf, workspace, workspaceSize, countPtr,
-                                                 hitPtr);
+                                                 hitPtr, lease);
     if (wsSt != ACL_SPARSE_STATUS_SUCCESS) {
         return wsSt;
     }
-    return LaunchBackwardGmPath(p.gOut, p.self, p.idx, p.src, p.out, countPtr, hitPtr, p.gSelf, p.gSrc, t, folded3d,
-                                aivCores, h->stream);
+    lease.MarkSubmitted();
+    return lease.Finish(LaunchBackwardGmPath(p.gOut, p.self, p.idx, p.src, p.out, countPtr, hitPtr, p.gSelf, p.gSrc, t, folded3d,
+                                aivCores, h->stream));
 }
 
 static aclsparseStatus_t ValidateBwdWsQueryArgs(const TensorMeta* selfDesc,

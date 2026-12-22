@@ -79,12 +79,15 @@ static aclsparseStatus_t LaunchSnnzKernel(
         }
         return ACL_SPARSE_STATUS_SUCCESS;
     }
+    WorkspaceLease lease;
     int *devTotalPtr = nnzTotalDevHostPtr;
     if (h->pointerMode == ACL_SPARSE_POINTER_MODE_HOST) {
         CHECK_RET(sizeof(int32_t) <= aclsparseGetEffectiveWorkspaceSize(h),
                   return ACL_SPARSE_STATUS_EXECUTION_FAILED);
-        devTotalPtr = static_cast<int *>(aclsparseGetEffectiveWorkspace(h));
+        devTotalPtr = static_cast<int *>(lease.Get(h));
+        CHECK_RET(devTotalPtr != nullptr, return lease.Finish(ACL_SPARSE_STATUS_EXECUTION_FAILED));
     }
+    lease.MarkSubmitted();
     aclError aclRet = aclrtMemsetAsync(devTotalPtr, sizeof(int32_t), 0, sizeof(int32_t), stream);
     CHECK_RET(aclRet == ACL_SUCCESS, return ACL_SPARSE_STATUS_EXECUTION_FAILED);
 
@@ -106,7 +109,7 @@ static aclsparseStatus_t LaunchSnnzKernel(
                                   ACL_MEMCPY_DEVICE_TO_HOST, stream);
         CHECK_RET(aclRet == ACL_SUCCESS, return ACL_SPARSE_STATUS_EXECUTION_FAILED);
     }
-    return ACL_SPARSE_STATUS_SUCCESS;
+    return lease.Finish();
 }
 
 static aclsparseStatus_t ValidateCnnzHandleAndDims(
@@ -304,7 +307,13 @@ static aclsparseStatus_t LaunchCnnzKernel(
     aivCoreNum = std::min(aivCoreNum, 64u);
 
     size_t wsSize = aclsparseGetEffectiveWorkspaceSize(h);
-    uint8_t *wsBase = static_cast<uint8_t *>(aclsparseGetEffectiveWorkspace(h));
+    CHECK_RET(h->pointerMode != ACL_SPARSE_POINTER_MODE_HOST || wsSize >= sizeof(int32_t),
+              return ACL_SPARSE_STATUS_EXECUTION_FAILED);
+    WorkspaceLease lease;
+    uint8_t *wsBase = wsSize >= 4096u || h->pointerMode == ACL_SPARSE_POINTER_MODE_HOST
+        ? static_cast<uint8_t *>(lease.Get(h)) : nullptr;
+    CHECK_RET(wsBase != nullptr || (wsSize < 4096u && h->pointerMode != ACL_SPARSE_POINTER_MODE_HOST),
+              return ACL_SPARSE_STATUS_EXECUTION_FAILED);
     bool isHostPtr = (h->pointerMode == ACL_SPARSE_POINTER_MODE_HOST);
     int *devTotalPtr = nnzTotalDevHostPtr;
     if (isHostPtr) {
@@ -319,10 +328,12 @@ static aclsparseStatus_t LaunchCnnzKernel(
     ResolveCnnzPlan(dirA, m, n, aivCoreNum, wsSize, useAtomicFallback, mode, numBlocks);
 
     if (useAtomicFallback) {
+        lease.MarkSubmitted();
         aclError aclRet = aclrtMemsetAsync(devTotalPtr, sizeof(int32_t), 0, sizeof(int32_t), stream);
         CHECK_RET(aclRet == ACL_SUCCESS, return ACL_SPARSE_STATUS_EXECUTION_FAILED);
     }
 
+    lease.MarkSubmitted();
     CnnzTilingData tiling{m, n, lda, mode, static_cast<int32_t>(numBlocks), useAtomicFallback ? 1 : 0};
     cnnz_kernel_do(
         reinterpret_cast<GM_ADDR>(const_cast<aclsparseComplex64 *>(A)),
@@ -330,9 +341,11 @@ static aclsparseStatus_t LaunchCnnzKernel(
         kernelWs, tiling, numBlocks, stream);
 
     if (isHostPtr) {
-        return CopyBackCnnzHostTotal(nnzTotalDevHostPtr, devTotalPtr, stream);
+        const auto copied = CopyBackCnnzHostTotal(nnzTotalDevHostPtr, devTotalPtr, stream);
+        if (copied == ACL_SPARSE_STATUS_SUCCESS) lease.MarkCompleted();
+        return lease.Finish(copied);
     }
-    return ACL_SPARSE_STATUS_SUCCESS;
+    return lease.Finish();
 }
 
 }  // namespace

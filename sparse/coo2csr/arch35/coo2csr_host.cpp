@@ -136,20 +136,14 @@ static aclsparseStatus_t LaunchCountKernel(
 static aclsparseStatus_t PrepareWorkspace(
     aclsparseContext *h,
     int32_t m, uint32_t aivCoreNum,
-    void *&workspace, size_t &workspaceSize)
+    void *&workspace, size_t &workspaceSize, WorkspaceLease &lease)
 {
-    workspace = aclsparseGetEffectiveWorkspace(h);
     workspaceSize = aclsparseGetEffectiveWorkspaceSize(h);
     size_t rowCountSize = static_cast<size_t>(m) * sizeof(int32_t);
     size_t blockTotalsEstimate =
         static_cast<size_t>(aivCoreNum) * sizeof(int32_t);
     size_t totalNeeded = rowCountSize + blockTotalsEstimate;
 
-    if (workspace == nullptr) {
-        OP_LOGE("aclsparseXcoo2csr",
-                "workspace is null (handle has no workspace)");
-        return ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES;
-    }
     if (totalNeeded > workspaceSize) {
         OP_LOGE("aclsparseXcoo2csr",
                 "handle workspace too small: %zu < %zu (rowCount %zu + blockTotals %zu)",
@@ -157,7 +151,14 @@ static aclsparseStatus_t PrepareWorkspace(
         return ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES;
     }
 
+    workspace = lease.Get(h);
+    if (workspace == nullptr) {
+        OP_LOGE("aclsparseXcoo2csr",
+                "workspace is null (handle has no workspace)");
+        return lease.Finish(ACL_SPARSE_STATUS_INSUFFICIENT_RESOURCES);
+    }
     aclrtStream stream = h->stream;
+    lease.MarkSubmitted();
     if (rowCountSize > 0) {
         aclError aclRet = aclrtMemsetAsync(
             workspace, rowCountSize, 0, rowCountSize, stream);
@@ -325,10 +326,11 @@ static aclsparseStatus_t LaunchCoo2CsrKernel(
               OP_LOGE("aclsparseXcoo2csr", "GetAivCoreCount failed");
               return ACL_SPARSE_STATUS_INTERNAL_ERROR);
 
+    WorkspaceLease lease;
     void *workspace = nullptr;
     size_t workspaceSize = 0;
     aclsparseStatus_t wsRet = PrepareWorkspace(h, m, aivCoreNum,
-                                               workspace, workspaceSize);
+                                               workspace, workspaceSize, lease);
     if (wsRet != ACL_SPARSE_STATUS_SUCCESS) {
         return wsRet;
     }
@@ -346,14 +348,15 @@ static aclsparseStatus_t LaunchCoo2CsrKernel(
     auto *gmWorkspace = reinterpret_cast<GM_ADDR>(workspace);
     auto *gmCsrRowPtr = reinterpret_cast<GM_ADDR>(csrRowPtr);
 
+    lease.MarkSubmitted();
     if (useFused) {
-        return LaunchFusedKernel(
+        return lease.Finish(LaunchFusedKernel(
             stream, gmRowInd, gmWorkspace, gmCsrRowPtr,
-            nnz, m, baseVal);
+            nnz, m, baseVal));
     } else {
-        return LaunchPrefixSum(
+        return lease.Finish(LaunchPrefixSum(
             stream, gmRowInd, gmWorkspace, gmCsrRowPtr,
-            nnz, m, baseVal, aivCoreNum, useParallel);
+            nnz, m, baseVal, aivCoreNum, useParallel));
     }
 }
 

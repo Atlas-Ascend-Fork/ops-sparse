@@ -1716,6 +1716,13 @@ aclsparseStatus_t aclsparseSetWorkspace(aclsparseHandle_t handle, void* workspac
  * @return ACL_SPARSE_STATUS_SUCCESS 成功
  *         ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR handle 为空
  *         ACL_SPARSE_STATUS_INVALID_VALUE 输出参数为空
+ * @note 查询不登记使用；借出指针作为显式 buffer 时，调用方须在扩容或销毁前完成同步。
+ *       同一句柄的操作须由调用方串行提交。切流后首次复用默认工作区可能在主机侧等待上次使用完成。
+ *       若 SpSM 分析使用默认工作区，其他操作覆盖或替换该区后须重新分析。
+ *       若事件记录及流同步均失败且无法切流，须保留当前流并重试销毁句柄。
+ *       图捕获请使用调用方管理的工作区并保留至图不再执行；捕获时不支持借用默认工作区。
+ *       默认工作区的分配 Context 和最后使用该区的执行 Context 须保持有效至资源释放。
+ *       跨 Context 使用时，可先在新 Context 完成一次默认工作区调用，再销毁旧的非分配 Context。
  */
 aclsparseStatus_t aclsparseGetWorkspace(aclsparseHandle_t handle, void** workspace, size_t* workspaceSize);
 

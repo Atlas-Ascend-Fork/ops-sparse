@@ -98,16 +98,47 @@ struct aclsparseContext {
     bool destroyStreamSynchronized = false; // Retain completed waits across failed destroy retries.
 
     bool scatter_reduce_deterministic = false;
+    mutable std::mutex workspaceUseMutex;
+    aclrtEvent workspaceDone = nullptr;
+    aclrtContext workspaceContext = nullptr;
+    aclrtStream workspaceStream = nullptr;
+    uint64_t workspaceEpoch = 0;
+    uint64_t workspaceGeneration = 0;
+    bool workspacePending = false;
+    bool workspaceUntracked = false;
 };
 
-/**
- * @brief 获取当前活跃 workspace 指针
- */
+// Read-only inspection must not register a stream as a workspace user.
 inline void* aclsparseGetEffectiveWorkspace(const aclsparseContext* h)
 {
-    if (h == nullptr) { return nullptr; }
+    if (h == nullptr) return nullptr;
     return h->use_user_workspace ? h->user_workspace : h->default_workspace;
 }
+
+// Acquire after sizing; finish after the last asynchronous submission.
+class WorkspaceLease {
+public:
+    WorkspaceLease() = default;
+    WorkspaceLease(const WorkspaceLease &) = delete;
+    WorkspaceLease &operator=(const WorkspaceLease &) = delete;
+    ~WorkspaceLease() { (void)Finish(); }
+    void *Get(const aclsparseContext *h, uint64_t expected = 0, bool forceDefault = false);
+    uint64_t Generation() const { return generation_; }
+    aclsparseStatus_t Status() const { return status_; }
+    void MarkSubmitted();
+    void MarkCompleted() { completed_ = true; }
+    aclsparseStatus_t Finish(aclsparseStatus_t status = ACL_SPARSE_STATUS_SUCCESS);
+private:
+    bool submitted_ = false;
+    bool completed_ = false;
+    bool preserve_ = false;
+    aclrtContext context_ = nullptr;
+    aclsparseContext *handle_ = nullptr;
+    void *workspace_ = nullptr;
+    uint64_t generation_ = 0;
+    std::unique_lock<std::mutex> lock_;
+    aclsparseStatus_t status_ = ACL_SPARSE_STATUS_SUCCESS;
+};
 
 /**
  * @brief 获取当前活跃 workspace 大小

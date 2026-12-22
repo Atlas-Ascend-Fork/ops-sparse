@@ -703,7 +703,7 @@ aclsparseStatus_t BuildPlan(
 
 aclsparseStatus_t ResolveWorkspace(
     aclsparseContext *ctx, uint64_t requiredBytes, void *explicitWs,
-    size_t explicitWsSize, bool hasExplicitWs, GM_ADDR &resolvedWs)
+    size_t explicitWsSize, bool hasExplicitWs, GM_ADDR &resolvedWs, WorkspaceLease &lease)
 {
     resolvedWs = nullptr;
     if (requiredBytes == 0ULL) {
@@ -722,8 +722,8 @@ aclsparseStatus_t ResolveWorkspace(
     if (st != ACL_SPARSE_STATUS_SUCCESS) {
         return st;
     }
-    resolvedWs = reinterpret_cast<GM_ADDR>(aclsparseGetEffectiveWorkspace(ctx));
-    return ACL_SPARSE_STATUS_SUCCESS;
+    resolvedWs = reinterpret_cast<GM_ADDR>(lease.Get(ctx));
+    return resolvedWs != nullptr ? ACL_SPARSE_STATUS_SUCCESS : ACL_SPARSE_STATUS_EXECUTION_FAILED;
 }
 
 struct PreparedForward {
@@ -836,18 +836,20 @@ aclsparseStatus_t ExecuteForward(
         (prep.tiling.pathKind == kPathEmptyOrZeroDim && prep.tiling.ndim > 0 && prep.meta.isInplace)) {
         return ACL_SPARSE_STATUS_SUCCESS;
     }
+    WorkspaceLease lease;
     GM_ADDR wsGm = nullptr;
-    st = ResolveWorkspace(prep.ctx, prep.tiling.totalWorkspaceBytes, explicitWs, explicitWsSize, hasExplicitWs, wsGm);
+    st = ResolveWorkspace(prep.ctx, prep.tiling.totalWorkspaceBytes, explicitWs, explicitWsSize, hasExplicitWs, wsGm, lease);
     if (st != ACL_SPARSE_STATUS_SUCCESS) {
         return st;
     }
     (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
+    lease.MarkSubmitted();
     DispatchForwardKernels(prep, includeSelf, wsGm, prep.ctx->stream);
     if (aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL) != ACL_SUCCESS) {
         OP_LOGE(kTag, "forward kernel launch failed: %d", static_cast<int>(aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL)));
         return ACL_SPARSE_STATUS_EXECUTION_FAILED;
     }
-    return ACL_SPARSE_STATUS_SUCCESS;
+    return lease.Finish();
 }
 
 struct PreparedBackward {
@@ -1045,19 +1047,21 @@ aclsparseStatus_t aclSparseScatterReduce_prod_backward(
         return ACL_SPARSE_STATUS_SUCCESS;
     }
     const bool hasExplicitWs = (workspace != nullptr || workspaceSize > 0U);
+    WorkspaceLease lease;
     GM_ADDR wsGm = nullptr;
-    st = ResolveWorkspace(prep.ctx, prep.tiling.totalWorkspaceBytes, workspace, workspaceSize, hasExplicitWs, wsGm);
+    st = ResolveWorkspace(prep.ctx, prep.tiling.totalWorkspaceBytes, workspace, workspaceSize, hasExplicitWs, wsGm, lease);
     if (st != ACL_SPARSE_STATUS_SUCCESS) {
         return st;
     }
     (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
+    lease.MarkSubmitted();
     DispatchBackwardKernels(prep, wsGm, needGradSelf, needGradSrc);
     if (aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL) != ACL_SUCCESS) {
         OP_LOGE(kTag, "backward kernel launch failed: %d",
                 static_cast<int>(aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL)));
         return ACL_SPARSE_STATUS_EXECUTION_FAILED;
     }
-    return ACL_SPARSE_STATUS_SUCCESS;
+    return lease.Finish();
 }
 
 }  // extern "C"
