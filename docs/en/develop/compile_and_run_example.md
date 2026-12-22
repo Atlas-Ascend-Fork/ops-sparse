@@ -40,10 +40,12 @@ Before building, complete [Environment deployment](../install/quick_install.md),
 
     ```bash
     # Grant execute permission
-    chmod +x build_out/cann-950-ops-sparse-*.run
+    run_package="build_out/cann-950-ops-sparse-<cann_version>_linux-<arch>.run"
+    chmod +x "$run_package"
     # Install to ${install_path}/cann
-    ./build_out/cann-950-ops-sparse-*.run --install --quiet --install-path="${install_path}"
+    "./$run_package" --install --quiet --install-path="${install_path}"
     ```
+    - Replace `<cann_version>` and `<arch>` with the exact values from the package just built. Older packages can remain in `build_out`.
     - Before running, set `${install_path}` to a non-empty installation root directory without spaces, for example `install_path=/opt/Ascend`.
     - The installer appends `cann/` under that root directory: root installs to `/usr/local/Ascend/cann/` by default, and a regular user installs to `${HOME}/Ascend/cann/` by default. When `--install-path` is omitted, the installer uses the same default root directory.
 

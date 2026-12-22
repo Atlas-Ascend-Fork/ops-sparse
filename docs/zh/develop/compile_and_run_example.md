@@ -40,10 +40,13 @@
 
     ```bash
     # 赋予可执行权限
-    chmod +x build_out/cann-950-ops-sparse-*.run
+    run_package="build_out/cann-950-ops-sparse-<cann_version>_linux-<arch>.run"
+    chmod +x "$run_package"
     # 安装到 ${install_path}/cann
-    ./build_out/cann-950-ops-sparse-*.run --install --quiet --install-path="${install_path}"
+    "./$run_package" --install --quiet --install-path="${install_path}"
     ```
+    - 将 `<cann_version>` 和 `<arch>` 替换为本次构建产物的实际版本和架构。
+      `build_out` 中可能仍保留旧安装包。
     - 执行前请设置 `${install_path}` 为非空且不含空格的安装根目录，例如 `install_path=/opt/Ascend`。
     - 安装器在该根目录下追加 `cann/`：root 默认安装到 `/usr/local/Ascend/cann/`，普通用户默认安装到 `${HOME}/Ascend/cann/`。省略 `--install-path` 时，安装器也采用相同的默认根目录。
 
