@@ -202,6 +202,8 @@ def main():
     default_name = "torch_accuracy_fixed_200.json" if args.suite == "fixed" else "torch_accuracy_random_800.json"
     case_file = args.case_file or (args.test_dir / default_name)
     rows = json.loads(case_file.read_text(encoding="utf-8"))
+    if not isinstance(rows, list) or not rows:
+        raise SystemExit(f"{case_file}: expected a non-empty list of accuracy cases")
     os.environ.pop("DECEMBER_NPU_TRACE_DIR", None)
 
     verified_routes = {}
