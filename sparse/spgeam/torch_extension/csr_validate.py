@@ -13,6 +13,14 @@
 import torch
 
 
+def _check_index_limits(dtype, is_crow, cdim, dim, nnz):
+    limit = torch.iinfo(dtype).max
+    rows, cols = (cdim, dim) if is_crow else (dim, cdim)
+    for name, value in (("row dimension", rows), ("column dimension", cols), ("nnz", nnz)):
+        if value > limit:
+            raise RuntimeError(f"{name} = {value} exceeds {dtype} index limit {limit}")
+
+
 def validate_compressed_indices(is_crow, compressed_idx, plain_idx, cdim, dim, nnz):
     if min(cdim, dim, nnz) < 0 or compressed_idx.ndim == 0 or plain_idx.ndim == 0:
         raise RuntimeError("Compressed sparse index shapes do not match the matrix metadata")
@@ -22,6 +30,7 @@ def validate_compressed_indices(is_crow, compressed_idx, plain_idx, cdim, dim, n
     if (compressed_idx.device != plain_idx.device or compressed_idx.dtype != plain_idx.dtype
             or compressed_idx.dtype not in (torch.int32, torch.int64)):
         raise RuntimeError("Compressed sparse indices require a common device and integer index dtype")
+    _check_index_limits(compressed_idx.dtype, is_crow, cdim, dim, nnz)
     if compressed_idx.numel() == 0:  # Empty batch
         return
     if nnz == 0:

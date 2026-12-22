@@ -95,3 +95,51 @@ def test_coo_compression_matches_aten(rows, size, index_type, out_int32):
     assert compression.coo_to_csr(indices, size, out_int32=out_int32, out=out) is out
     torch.testing.assert_close(out, expected)
     assert storage[1::2].eq(-1).all()
+
+
+@pytest.mark.parametrize("is_crow", [True, False])
+@pytest.mark.parametrize("dtype", [torch.int32, torch.int64])
+@pytest.mark.parametrize("extent", [2**31 - 1, 2**31, 2**32 + 8])
+def test_sparse_index_dimension_limit(is_crow, dtype, extent):
+    args = (is_crow, torch.tensor([0, 1], dtype=dtype), torch.tensor([1], dtype=dtype), 1, extent, 1)
+    aten_validate = getattr(torch.ops.aten, "_validate_compressed_sparse_indices")
+    for op in (aten_validate, validation.validate_compressed_indices):
+        if extent <= torch.iinfo(dtype).max:
+            op(*args)
+        else:
+            with pytest.raises(RuntimeError):
+                op(*args)
+
+
+@pytest.mark.parametrize("is_crow", [True, False])
+@pytest.mark.parametrize("field", ["cdim", "dim", "nnz"])
+@pytest.mark.parametrize("extent", [2**31 - 1, 2**31])
+def test_empty_batch_int32_metadata_boundaries(is_crow, field, extent):
+    cdim = extent if field == "cdim" else 1
+    dim = extent if field == "dim" else 1
+    nnz = extent if field == "nnz" else 0
+    pointers = torch.empty((0, cdim + 1), dtype=torch.int32)
+    indices = torch.empty((0, nnz), dtype=torch.int32)
+    aten_validate = getattr(torch.ops.aten, "_validate_compressed_sparse_indices")
+    for op in (aten_validate, validation.validate_compressed_indices):
+        if extent == torch.iinfo(torch.int32).max:
+            assert op(is_crow, pointers, indices, cdim, dim, nnz) is None
+        else:
+            with pytest.raises(RuntimeError):
+                op(is_crow, pointers, indices, cdim, dim, nnz)
+
+
+@pytest.mark.parametrize("is_crow", [True, False])
+@pytest.mark.parametrize("cdim,nnz", [(2**31, 0), (1, 2**31)])
+def test_nonempty_batch_rejects_int32_overflow_before_reading_indices(is_crow, cdim, nnz):
+    # Zero-stride views keep a real batch without allocating billions of indices.
+    scalar = torch.zeros(1, dtype=torch.int32)
+    pointers = scalar.expand(1, cdim + 1)
+    indices = scalar.expand(1, nnz)
+    field = "nnz" if nnz else ("row dimension" if is_crow else "column dimension")
+    aten_validate = getattr(torch.ops.aten, "_validate_compressed_sparse_indices")
+    with pytest.raises(RuntimeError, match=field):
+        aten_validate(is_crow, pointers, indices, cdim, 1, nnz)
+    # A missing guard must fail the test without materializing the expanded tensors.
+    with pytest.raises(RuntimeError, match=field):
+        validation.validate_compressed_indices(is_crow, pointers.to("meta"), indices.to("meta"), cdim, 1, nnz)
