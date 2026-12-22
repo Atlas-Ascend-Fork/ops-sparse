@@ -115,6 +115,8 @@ def report_sections(report):
         active = None
         match = COUNT.match(line)
         if not match:
+            if line.startswith(BLOCKING_HEADERS):
+                raise ValueError("Invalid OAT report count: " + line)
             continue
         active = match.group(1)
         if active in counts:

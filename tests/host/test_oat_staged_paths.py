@@ -199,6 +199,16 @@ class StagedPathsTest(unittest.TestCase):
         self.assertNotIn("Name: excluded.cpp", sections[helper.BLOCKING_HEADERS[1]])
 
 
+class ReportSectionsTest(unittest.TestCase):
+    def test_rejects_invalid_blocking_count(self):
+        valid = "Invalid File Type Total Count: 0\nLicense Header Invalid Total Count: 0\n"
+        for header in helper.BLOCKING_HEADERS:
+            invalid = header + " unknown\n"
+            for report in (invalid + valid, valid + invalid):
+                with self.subTest(report=report), self.assertRaises(ValueError):
+                    helper.report_sections(report)
+
+
 class RenamedPathsTest(unittest.TestCase):
     def test_collects_rename_destination_with_either_git_configuration(self):
         with tempfile.TemporaryDirectory() as directory:
