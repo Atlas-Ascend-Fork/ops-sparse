@@ -355,6 +355,14 @@ __simt_callee__ inline SpsvDFExp SpsvDFExpAdd(SpsvDFExp a, SpsvDFExp b)
     return r;
 }
 
+// Preserve both product residuals before cancellation in each component.
+__simt_callee__ inline void SpsvComplexScaledProduct(SpsvComplex64 a, SpsvComplex64 b,
+                                                    SpsvDFExp& pRe, SpsvDFExp& pIm)
+{
+    pRe = SpsvDFExpAdd(SpsvDFExpProd(a.real, b.real), SpsvDFExpNeg(SpsvDFExpProd(a.imag, b.imag)));
+    pIm = SpsvDFExpAdd(SpsvDFExpProd(a.real, b.imag), SpsvDFExpProd(a.imag, b.real));
+}
+
 // (a * b) / diag when a * b on its own leaves range.
 //
 // Dividing one operand by the diagonal first does not work: alpha / diag can
@@ -377,8 +385,9 @@ __simt_callee__ inline SpsvDFExp SpsvDFExpAdd(SpsvDFExp a, SpsvDFExp b)
 __simt_callee__ inline void SpsvComplexScaledProductDivByDiag(SpsvComplex64 a, SpsvComplex64 b, SpsvComplex64 recip,
                                                               float scale, SpsvDF& outRe, SpsvDF& outIm)
 {
-    SpsvDFExp pRe = SpsvDFExpAdd(SpsvDFExpProd(a.real, b.real), SpsvDFExpNeg(SpsvDFExpProd(a.imag, b.imag)));
-    SpsvDFExp pIm = SpsvDFExpAdd(SpsvDFExpProd(a.real, b.imag), SpsvDFExpProd(a.imag, b.real));
+    SpsvDFExp pRe{};
+    SpsvDFExp pIm{};
+    SpsvComplexScaledProduct(a, b, pRe, pIm);
     SpsvDFExp qRe = SpsvDFExpAdd(SpsvDFExpMulF(pRe, recip.real), SpsvDFExpNeg(SpsvDFExpMulF(pIm, recip.imag)));
     SpsvDFExp qIm = SpsvDFExpAdd(SpsvDFExpMulF(pRe, recip.imag), SpsvDFExpMulF(pIm, recip.real));
     // the stored scale, divided out by its mantissa with its exponent carried

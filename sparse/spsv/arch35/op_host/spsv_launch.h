@@ -325,6 +325,21 @@ static aclsparseStatus_t LaunchSpSVSolveKernel(aclsparseHandle_t handle, aclspar
     return ACL_SPARSE_STATUS_SUCCESS;
 }
 
+static uint32_t ZeroNnzScaleBlocks(const SpsvTilingData& tiling, const void* inputPtr, const void* outputPtr)
+{
+    if (tiling.valueType != 1) {
+        return 1;
+    }
+    const uintptr_t input = reinterpret_cast<uintptr_t>(inputPtr);
+    const uintptr_t output = reinterpret_cast<uintptr_t>(outputPtr);
+    const uintptr_t distance = input < output ? output - input : input - output;
+    // Partially overlapping vectors cannot be partitioned across blocks.
+    if (distance != 0 && distance / sizeof(aclsparseComplex) < static_cast<uint64_t>(tiling.m)) {
+        return 1;
+    }
+    return ComputeNumBlocks(tiling.m, 0, tiling.nthreads);
+}
+
 static aclsparseStatus_t HandleSolveZeroNnz(aclsparseHandle_t handle, const void* alpha,
                                             aclsparseConstDnVecDescr_t vecX, aclsparseDnVecDescr_t vecY,
                                             aclsparseSpSVDescr_t spsvDescr)
@@ -363,8 +378,9 @@ static aclsparseStatus_t HandleSolveZeroNnz(aclsparseHandle_t handle, const void
     (void)aclrtGetLastError(ACL_RT_THREAD_LEVEL);
 
     if (spsvDescr->cachedDiagType == 1) {
+        const uint32_t blocks = ZeroNnzScaleBlocks(tiling, vecXInner->values, vecYInner->values);
         spsv_scale_copy_kernel_do(reinterpret_cast<GM_ADDR>(vecXInner->values),
-                                  reinterpret_cast<GM_ADDR>(vecYInner->values), 1, tiling, h->stream);
+                                  reinterpret_cast<GM_ADDR>(vecYInner->values), blocks, tiling, h->stream);
     } else {  // NON_UNIT: singular matrix, produce Inf/NaN per IEEE-754
         spsv_scale_inf_kernel_do(reinterpret_cast<GM_ADDR>(vecXInner->values),
                                  reinterpret_cast<GM_ADDR>(vecYInner->values), 1, tiling, h->stream);

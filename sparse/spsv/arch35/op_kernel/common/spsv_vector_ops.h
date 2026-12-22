@@ -66,6 +66,38 @@ __simt_vf__ __aicore__ __launch_bounds__(kSimtMaxThreads) inline void SpsvScaleI
     }
 }
 
+// In this range both the product and its low bit fit in normal FP32:
+// the lowest possible bit is 2^(-40 * 2 - 46), and a sum is at most 2^121.
+__simt_callee__ inline bool SpsvUnitDirectRange(float x)
+{
+    return x == 0.0f || (SpsvAbsF(x) >= 0x1p-40f && SpsvAbsF(x) <= 0x1p60f);
+}
+
+__simt_callee__ inline float SpsvUnitProductSum(float a, float b, float c, float d)
+{
+    const SpsvDF p = SpsvTwoProd(a, b);
+    const SpsvDF q = SpsvTwoProd(c, d);
+    const SpsvDF sum = SpsvTwoSum(p.hi, q.hi);
+    return sum.hi + (sum.lo + (p.lo + q.lo));
+}
+
+__simt_callee__ inline SpsvComplex64 SpsvScaleUnitComplex(SpsvComplex64 alpha, SpsvComplex64 x)
+{
+    if (SpsvUnitDirectRange(alpha.real) && SpsvUnitDirectRange(alpha.imag) &&
+        SpsvUnitDirectRange(x.real) && SpsvUnitDirectRange(x.imag)) {
+        return {SpsvUnitProductSum(alpha.real, x.real, -alpha.imag, x.imag),
+                SpsvUnitProductSum(alpha.real, x.imag, alpha.imag, x.real)};
+    }
+    if (!SpsvIsFiniteF(alpha.real) || !SpsvIsFiniteF(alpha.imag) ||
+        !SpsvIsFiniteF(x.real) || !SpsvIsFiniteF(x.imag)) {
+        return SpsvComplexMul(alpha, x);
+    }
+    SpsvDFExp re{};
+    SpsvDFExp im{};
+    SpsvComplexScaledProduct(alpha, x, re, im);
+    return {ldexpf(re.m.hi + re.m.lo, re.e), ldexpf(im.m.hi + im.m.lo, im.e)};
+}
+
 // complex64 counterparts.  The vectors hold m complex elements, so running the
 // float helpers over m elements would write half the buffer and ignore alpha's
 // imaginary part.  x is read into a local before vecY[i] is written, which is
@@ -76,7 +108,7 @@ __simt_vf__ __aicore__ __launch_bounds__(kSimtMaxThreads) inline void SpsvScaleC
 {
     for (int64_t i = static_cast<int64_t>(threadIdx.x); i < m; i += static_cast<int64_t>(blockDim.x)) {
         SpsvComplex64 x = {vecX[i].real, vecX[i].imag};
-        SpsvComplex64 scaled = SpsvComplexMul(alpha, x);
+        const SpsvComplex64 scaled = SpsvScaleUnitComplex(alpha, x);
         vecY[i].real = scaled.real;
         vecY[i].imag = scaled.imag;
     }

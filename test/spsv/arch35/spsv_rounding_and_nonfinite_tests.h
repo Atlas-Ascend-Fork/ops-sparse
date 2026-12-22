@@ -13,6 +13,8 @@
 #ifndef SPSV_ROUNDING_AND_NONFINITE_TESTS_H_
 #define SPSV_ROUNDING_AND_NONFINITE_TESTS_H_
 
+#include "spsv_complex_unit_tests.h"
+
 TEST_F(SpSVExceptionTest, ReviewFp32ProductRounding) {
     for (int m : {2, 40, 300}) {
         CsrMatrix a;

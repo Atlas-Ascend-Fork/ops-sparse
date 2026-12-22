@@ -363,9 +363,23 @@ extern "C" __global__ __aicore__ void spsv_scale_copy_kernel(
 
     if (tiling.valueType == 1) {
         SpsvComplex64 alphaComplex = ReadComplexAlpha(tiling);
+        const int64_t block = AscendC::GetBlockIdx();
+        const int64_t blocks = AscendC::GetBlockNum();
+        if (blocks > 1 && tiling.alphaDevicePtr != 0) {
+            const uint64_t scalar = tiling.alphaDevicePtr;
+            const uint64_t output = reinterpret_cast<uint64_t>(vecY);
+            const bool overlaps = scalar < output ? output - scalar < sizeof(SpsvComplex64)
+                : (scalar - output) / sizeof(SpsvComplex64) < static_cast<uint64_t>(tiling.m);
+            if (overlaps) {
+                // All AIVs must finish reading the shared scalar before any writes to Y.
+                AscendC::SyncAll<true>();
+            }
+        }
+        const int64_t begin = tiling.m * block / blocks;
+        const int64_t end = tiling.m * (block + 1) / blocks;
         asc_vf_call<SpsvScaleCopyComplexSimtCompute>(dim3{tiling.nthreads, 1, 1},
-            (__gm__ const SpsvComplex64 *)vecX, (__gm__ SpsvComplex64 *)vecY,
-            alphaComplex, tiling.m);
+            (__gm__ const SpsvComplex64 *)vecX + begin, (__gm__ SpsvComplex64 *)vecY + begin,
+            alphaComplex, end - begin);
         return;
     }
 
