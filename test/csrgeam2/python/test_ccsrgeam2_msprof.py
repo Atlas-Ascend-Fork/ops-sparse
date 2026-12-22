@@ -16,11 +16,23 @@ import sqlite3
 import tempfile
 import unittest
 
-from normalize_ccsrgeam2_msprof import normalize
+try:
+    from normalize_ccsrgeam2_msprof import normalize
+except ModuleNotFoundError as _exc:
+    # normalize_ccsrgeam2_msprof imports the official ATK harness
+    # (performance.kernel) from the externally provided task_materials tree
+    # (normalize_ccsrgeam2_msprof.py:27-29). Without that tree keep the module
+    # importable and skip like the sibling ATK fixtures do, instead of failing
+    # collection for anyone running pytest over test/csrgeam2/python/.
+    if not (_exc.name or "").startswith("performance"):
+        raise
+    normalize = None
 
 
 class TestMsprofAttribution(unittest.TestCase):
     def setUp(self):
+        if normalize is None:
+            self.skipTest("task_materials test_cases directory is required")
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
