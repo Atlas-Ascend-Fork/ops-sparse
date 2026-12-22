@@ -405,6 +405,7 @@ std::pair<torch::Tensor, torch::Tensor> RunBell(const DenseOperand &d,
 // dispatcher with that backend key excluded, which misroutes allocations.
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
 {
+    m.def("release_cached_handles", &cann_ops_sparse::AclSparseHandleCache::Clear);
     m.def("to_csr", [](torch::Tensor dense) {
         ValidateDense(dense);
         TriOut out = RunCompressed(ACL_SPARSE_FORMAT_CSR,

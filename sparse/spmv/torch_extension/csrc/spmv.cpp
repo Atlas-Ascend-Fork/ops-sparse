@@ -465,6 +465,7 @@ int64_t SpMvNpuWorkspace(const at::Tensor &rowPtr, const at::Tensor &colInd,
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
 {
+    m.def("release_cached_handles", &cann_ops_sparse::AclSparseHandleCache::Clear);
     m.def("mv", &SpMvCsr, "A @ vec for a CSR sparse matrix and a dense vector on NPU");
     m.def("spmv_npu", &SpMvNpu,
         "y = alpha * op(A) * x + beta * y from explicit CSR arrays (test-only entry)");

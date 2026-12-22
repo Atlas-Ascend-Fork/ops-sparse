@@ -31,6 +31,10 @@ _LOAD_LOCK = threading.Lock()
 _LINK_LIBRARIES = ("ops_sparse", "torch_npu", "c_sec")
 
 
+def _ops_sparse_library_name() -> str:
+    return "ops_sparse.lib" if os.name == "nt" else "libops_sparse.so"
+
+
 class OpBuilder(ABC):
     """JIT-builds an ATen operator's C++ wrapper on first NPU call."""
 
@@ -135,8 +139,9 @@ class OpBuilder(ABC):
         configured_path = os.environ.get("OPS_SPARSE_LIB_DIR", "")
         cann_directories = self._get_cann_library_dirs()
         candidates = (os.path.realpath(configured_path),) + cann_directories if configured_path else cann_directories
+        library_name = _ops_sparse_library_name()
         for directory in candidates:
-            if os.path.isfile(os.path.join(directory, "libops_sparse.so")):
+            if os.path.isfile(os.path.join(directory, library_name)):
                 return directory, candidates
         return candidates[0], candidates
 
@@ -166,15 +171,16 @@ class OpBuilder(ABC):
 
         # A missing library may be installed between load attempts. Recheck
         # the initialized candidates in order so validation and linking agree.
+        library_name = _ops_sparse_library_name()
         for directory in self._ops_sparse_lib_candidates:
-            if os.path.isfile(os.path.join(directory, "libops_sparse.so")):
+            if os.path.isfile(os.path.join(directory, library_name)):
                 self._ops_sparse_lib_dir = directory
                 break
         else:
             raise RuntimeError(
-                "libops_sparse.so was not found. Searched directories: {}. Install the ops-sparse run package "
+                "{} was not found. Searched directories: {}. Install the ops-sparse run package "
                 "under ASCEND_HOME_PATH, or set OPS_SPARSE_LIB_DIR to its directory".format(
-                    ", ".join(self._ops_sparse_lib_candidates)
+                    library_name, ", ".join(self._ops_sparse_lib_candidates)
                 )
             )
         return sources

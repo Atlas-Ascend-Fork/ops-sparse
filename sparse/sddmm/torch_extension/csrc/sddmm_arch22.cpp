@@ -840,6 +840,7 @@ TORCH_LIBRARY_IMPL(ops_sparse_test, PrivateUse1, m) { m.impl("sddmm_npu", &Sddmm
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
 {
+    m.def("release_cached_handles", &cann_ops_sparse::AclSparseHandleCache::Clear);
     m.def(
         "tensor_version",
         [](const at::Tensor& tensor) { return tensor.unsafeGetTensorImpl()->version_counter().current_version(); },

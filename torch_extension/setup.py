@@ -8,10 +8,10 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 
-import atexit
 import os
 import shutil
 from pathlib import Path
+from tempfile import TemporaryDirectory, mkdtemp
 
 from setuptools import find_packages, setup
 from setuptools.command.build_py import build_py as _build_py
@@ -54,8 +54,6 @@ def _cleanup_staged_license():
         _LICENSE_TARGET.unlink(missing_ok=True)
 
 
-_stage_license()
-atexit.register(_cleanup_staged_license)
 
 
 def _operator_extensions():
@@ -94,7 +92,8 @@ def _copy_extension_sources(source_dir, python_destination, csrc_destination):
     python_destination.mkdir(parents=True, exist_ok=True)
     for source in source_dir.glob("*.py"):
         shutil.copy2(source, python_destination / source.name)
-    csrc_sources = list((source_dir / "csrc").glob("*.cpp"))
+    csrc_sources = [source for pattern in ("*.cpp", "*.h", "*.hpp")
+                    for source in (source_dir / "csrc").glob(pattern)]
     if csrc_sources:
         csrc_destination.mkdir(parents=True, exist_ok=True)
     for source in csrc_sources:
@@ -133,8 +132,13 @@ class BuildPyWithOps(_build_py):
 
     def run(self):
         extensions = _operator_extensions()
+        build_lib = Path(self.build_lib)
+        package_root = build_lib / PACKAGE_NAME
+        # install_lib copies the entire tree, including removed top-level packages.
+        # Only rebuild our default staging directory, never a custom output tree.
+        if build_lib.resolve() == HERE / "build" / "lib" and build_lib.is_dir():
+            shutil.rmtree(build_lib)
         super().run()
-        package_root = Path(self.build_lib) / PACKAGE_NAME
         # ``build_py`` may reuse an existing build directory.  Remove generated
         # operator artifacts first so deleted wrapper sources cannot leak into a wheel.
         shutil.rmtree(package_root / "csrc", ignore_errors=True)
@@ -166,9 +170,14 @@ class BuildPyWithOps(_build_py):
             )
 
 
-def _clean_build_artifacts():
-    """Remove wheel build artifacts before starting a new wheel build."""
-    for path in (HERE / "build", *HERE.glob("*.egg-info")):
+def _clean_build_artifacts(completed):
+    """Keep outputs of commands setuptools will not run again in this invocation."""
+    paths = []
+    if not completed.get("build") and not completed.get("build_py"):
+        paths.append(HERE / "build")
+    if not completed.get("egg_info"):
+        paths.extend(HERE.glob("*.egg-info"))
+    for path in paths:
         if path.is_dir():
             shutil.rmtree(path)
 
@@ -179,10 +188,94 @@ if _bdist_wheel is not None:
         """Build a wheel from a clean staging directory."""
 
         def run(self):
+            if "bdist_dir" in self.distribution.get_option_dict("bdist_wheel"):
+                requested = Path(self.bdist_dir)
+                if requested.exists() and (
+                    not requested.is_dir() or any(requested.iterdir())
+                ):
+                    raise RuntimeError(
+                        "--bdist-dir must be empty to avoid packaging stale files: "
+                        + str(requested)
+                    )
+                self._run_with_clean_staging()
+                return
+            # install_lib copies every file in bdist_dir, including retained wheels.
+            # Give each invocation its own directory and honor --keep-temp there.
+            original_bdist_dir = self.bdist_dir
+            parent = Path(original_bdist_dir).parent
+            parent.mkdir(parents=True, exist_ok=True)
+            isolated = mkdtemp(prefix=Path(original_bdist_dir).name + "-", dir=parent)
+            try:
+                self.bdist_dir = isolated
+                self._run_with_clean_staging()
+            finally:
+                self.bdist_dir = original_bdist_dir
+                if not self.keep_temp:
+                    shutil.rmtree(isolated, ignore_errors=True)
+
+        def _run_with_clean_staging(self):
             # Validate the selection before cleaning the staging directory.
             _operator_extensions()
-            _clean_build_artifacts()
-            super().run()
+            if not self.skip_build:
+                _clean_build_artifacts(self.distribution.have_run)
+                super().run()
+                return
+            build = self.get_finalized_command("build")
+            original_build_lib = build.build_lib
+            with TemporaryDirectory(prefix="cann-ops-sparse-wheel-") as temporary:
+                self._stage_prebuilt_files(Path(temporary))
+                try:
+                    build.build_lib = temporary
+                    super().run()
+                finally:
+                    build.build_lib = original_build_lib
+
+        def _stage_prebuilt_files(self, staging):
+            """Copy owned prebuilt files without changing the caller's build tree."""
+            build_py = self.get_finalized_command("build_py")
+            build_lib = Path(build_py.build_lib).absolute()
+            # Match lexical names: stale symlink aliases do not own their targets.
+            allowed = {Path(path).absolute() for path in build_py.get_outputs(include_bytecode=False)}
+            package = build_lib / PACKAGE_NAME
+            allowed.update(
+                package / "common" / source.name
+                for source in (HERE / PACKAGE_NAME / "common").glob("*.h")
+            )
+            allowed.add(package / "common/cann_ops_sparse.h")
+            categories = {}
+            for category, op_name, source_dir in _operator_extensions():
+                categories.setdefault(category, []).append(op_name)
+                destination = package / "ops" / category / op_name
+                allowed.update(destination / source.name
+                               for source in source_dir.glob("*.py"))
+                for pattern in ("*.cpp", "*.h", "*.hpp"):
+                    allowed.update(
+                        package / "csrc" / category / op_name / source.name
+                        for source in (source_dir / "csrc").glob(pattern)
+                    )
+            missing = sorted(str(path.relative_to(build_lib))
+                             for path in allowed if not path.is_file())
+            if missing:
+                raise RuntimeError(
+                    "--skip-build requires current prebuilt files; run build first. Missing: "
+                    + ", ".join(missing)
+                )
+            for category, op_names in categories.items():
+                category_init = package / "ops" / category / "__init__.py"
+                allowed.add(category_init)
+                staged_init = staging / category_init.relative_to(build_lib)
+                staged_init.parent.mkdir(parents=True, exist_ok=True)
+                staged_init.write_text(
+                    "".join("from . import {0}\n".format(name) for name in op_names),
+                    encoding="utf-8",
+                )
+            for path in build_lib.rglob("*"):
+                if path.is_file() and path in allowed:
+                    destination = staging / path.relative_to(build_lib)
+                    # Category imports above reflect the current operator selection.
+                    if not destination.exists():
+                        destination.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(path, destination)
 
 else:
     BdistWheelWithClean = None
@@ -193,14 +286,29 @@ if BdistWheelWithClean is not None:
     _CMDCLASS["bdist_wheel"] = BdistWheelWithClean
 
 
-setup(
-    name="cann_ops_sparse",
-    version="0.1.0",
-    description="CannOpsSparse PyTorch extension",
-    license="CANN Open Software License Agreement Version 2.0",
-    license_files=["LICENSE"],
-    packages=find_packages(),
-    install_requires=["torch>=2.6.0", "torch_npu"],
-    cmdclass=_CMDCLASS,
-    zip_safe=False,
-)
+def main():
+    # setuptools resolves discovery and command paths against its working directory.
+    original_directory = Path.cwd()
+    try:
+        os.chdir(HERE)
+        _stage_license()
+        setup(
+            name="cann_ops_sparse",
+            version="0.1.0",
+            description="CannOpsSparse PyTorch extension",
+            license="CANN Open Software License Agreement Version 2.0",
+            license_files=["LICENSE"],
+            packages=find_packages(),
+            install_requires=["torch>=2.6.0", "torch_npu"],
+            cmdclass=_CMDCLASS,
+            zip_safe=False,
+        )
+    finally:
+        try:
+            _cleanup_staged_license()
+        finally:
+            os.chdir(original_directory)
+
+
+if __name__ == "__main__":
+    main()

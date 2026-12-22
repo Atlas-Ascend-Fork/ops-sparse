@@ -475,6 +475,7 @@ at::Scalar PythonScalar(const pybind11::handle &value)
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, module)
 {
+    module.def("release_cached_handles", &cann_ops_sparse::AclSparseHandleCache::Clear);
     module.def("sampled_addmm",
         [](const at::Tensor &self, const at::Tensor &mat1, const at::Tensor &mat2,
             const pybind11::object &beta, const pybind11::object &alpha) {

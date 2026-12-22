@@ -229,6 +229,7 @@ at::Tensor IndexSelect(const at::Tensor &input, const at::Tensor &index)
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, module)
 {
+    module.def("release_cached_handles", &cann_ops_sparse::AclSparseHandleCache::Clear);
     module.def("gather", &Gather, "NPU Gather with zero-based or one-based indices");
     module.def("index_select", &IndexSelect, "One-dimensional NPU index_select backed by aclsparseGather");
 }

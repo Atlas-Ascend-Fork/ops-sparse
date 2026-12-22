@@ -12,6 +12,7 @@
 
 import importlib.util
 import logging
+import ntpath
 import os
 import platform
 import shlex
@@ -28,10 +29,13 @@ from unittest.mock import Mock, patch
 BUILDER_SOURCE = (Path(__file__).resolve().parents[3] / "torch_extension" /
                   "cann_ops_sparse" / "op_builder" / "builder.py")
 LOGGER = logging.getLogger(__name__)
+SPARSE_LIBRARY_NAME = "ops_sparse.lib" if os.name == "nt" else "libops_sparse.so"
+# Keep relative path fixtures on the working drive if Windows TEMP is on another drive.
+RELATIVE_PATH_TEMP_DIR = "." if os.name == "nt" else None
 
 
 @contextmanager
-def fake_builder_environment(native_module):
+def fake_builder_environment(native_module, *, builder_os=os):
     cpp_extension = types.ModuleType("torch.utils.cpp_extension")
     cpp_extension.load = Mock(return_value=native_module)
     modules = {name: types.ModuleType(name) for name in ("torch", "torch.utils")}
@@ -49,7 +53,8 @@ def fake_builder_environment(native_module):
             def sources(self):
                 return ["csrc/fake.cpp"]
 
-        yield FakeBuilder, cpp_extension.load
+        with patch.object(module, "os", builder_os):
+            yield FakeBuilder, cpp_extension.load
 
 
 def wrapper_source_or_library_exists(name):
@@ -82,15 +87,16 @@ class OpBuilderLifecycleTest(unittest.TestCase):
                 (("root", "arch"), "explicit", "root"),
                 (("arch",), "explicit", "arch"),
                 (("root", "arch", "explicit"), "explicit", "explicit")):
-            with self.subTest(available=available, configured=configured), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
+            with self.subTest(available=available, configured=configured), \
+                    tempfile.TemporaryDirectory(dir=RELATIVE_PATH_TEMP_DIR) as tmp:
+                root = Path(tmp).resolve()
                 directories = {"root": root / "lib64", "arch": root / "aarch64-linux" / "lib64",
                                "explicit": root / "custom" / "lib64"}
                 for name in available:
                     directory = directories.get(name)
                     self.assertIsNotNone(directory)
                     directory.mkdir(parents=True)
-                    (directory / "libops_sparse.so").touch()
+                    (directory / SPARSE_LIBRARY_NAME).touch()
                 configured_directory = directories.get(configured)
                 relative_directory = os.path.relpath(configured_directory) if configured_directory else ""
                 with fake_builder_environment(types.SimpleNamespace()) as (builder, jit_load), \
@@ -105,14 +111,15 @@ class OpBuilderLifecycleTest(unittest.TestCase):
                 self.assertIn(str(directories.get(expected)), flags[0])
 
     def test_relative_roots_preserve_symlink_parent_resolution(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+        with tempfile.TemporaryDirectory(dir=RELATIVE_PATH_TEMP_DIR) as tmp:
+            root = Path(tmp).resolve()
             target = root / "target" / "nested"
             target.mkdir(parents=True)
-            sdk = root / "target" / "sdk"
+            # Windows normalizes ".." before following directory symlinks.
+            sdk = (root if os.path is ntpath else root / "target") / "sdk"
             (sdk / "lib64").mkdir(parents=True)
             (sdk / "include").mkdir()
-            (sdk / "lib64" / "libops_sparse.so").touch()
+            (sdk / "lib64" / SPARSE_LIBRARY_NAME).touch()
             link = root / "linked"
             try:
                 link.symlink_to(target, target_is_directory=True)
@@ -129,10 +136,47 @@ class OpBuilderLifecycleTest(unittest.TestCase):
             self.assertIn(str(sdk / "lib64"), arguments["extra_ldflags"][0])
             self.assertIn(str(sdk / "include"), arguments["extra_include_paths"])
 
+    def test_windows_import_library_discovery(self):
+        sdk = r"C:\Ascend Toolkit"
+        lib_dir = sdk + r"\lib64"
+        import_library = lib_dir + r"\ops_sparse.lib"
+        files = {import_library, lib_dir + r"\ops_sparse.dll", r"C:\project\cann_ops_sparse\csrc\fake.cpp"}
+        windows_path = types.SimpleNamespace(
+            abspath=lambda _: r"C:\project\cann_ops_sparse\op_builder\builder.py",
+            dirname=ntpath.dirname,
+            isdir={sdk, lib_dir}.__contains__,
+            isfile=lambda path: ntpath.normpath(path) in files,
+            join=ntpath.join,
+            realpath=ntpath.normpath,
+        )
+        windows_os = types.SimpleNamespace(
+            name="nt", path=windows_path,
+            environ={"ASCEND_HOME_PATH": sdk, "OPS_SPARSE_LIB_DIR": sdk + r"\unused"},
+        )
+        with fake_builder_environment(types.SimpleNamespace(), builder_os=windows_os) as (builder, jit_load):
+            builder("windows-import-library").load()
+            jit_load.assert_called_once()
+
+            files.remove(import_library)
+            retry = builder("windows-dll-only")
+            with self.assertRaisesRegex(RuntimeError, r"ops_sparse\.lib was not found"):
+                retry.load()
+            jit_load.assert_called_once()
+
+            files.add(import_library)
+            retry.load()
+            self.assertEqual(jit_load.call_count, 2)
+            backend_dir = ntpath.join("/fake/torch_npu", "lib")
+            for call in jit_load.call_args_list:
+                flags = " ".join(call.kwargs["extra_ldflags"])
+                self.assertIn("ops_sparse.lib", flags)
+                self.assertIn(lib_dir, flags)
+                self.assertLess(flags.index(lib_dir), flags.index(backend_dir))
+
     def test_missing_library_reports_the_search_scope(self):
         for configured in (False, True):
             with self.subTest(configured=configured), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
+                root = Path(tmp).resolve()
                 standard = root / "lib64"
                 architecture = root / "aarch64-linux" / "lib64"
                 explicit = root / "custom" / "lib64"
@@ -157,7 +201,7 @@ class OpBuilderLifecycleTest(unittest.TestCase):
 
     def check_retry_after_library_installation(self, configured, installed):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             directories = {"root": root / "lib64", "arch": root / "aarch64-linux" / "lib64",
                            "explicit": root / "custom" / "lib64"}
             native = types.SimpleNamespace()
@@ -167,13 +211,14 @@ class OpBuilderLifecycleTest(unittest.TestCase):
                     patch("platform.machine", return_value="aarch64"), \
                     patch("os.path.isfile", side_effect=wrapper_source_or_library_exists):
                 instance = builder("retry-installed-library")
-                with self.assertRaisesRegex(RuntimeError, "libops_sparse.so was not found"):
+                with self.assertRaises(RuntimeError) as failure:
                     instance.load()
+                self.assertTrue(str(failure.exception).startswith(f"{SPARSE_LIBRARY_NAME} was not found."))
                 jit_load.assert_not_called()
                 directory = directories.get(installed)
                 self.assertIsNotNone(directory)
                 directory.mkdir(parents=True)
-                (directory / "libops_sparse.so").touch()
+                (directory / SPARSE_LIBRARY_NAME).touch()
                 self.assertIs(instance.load(), native)
                 self.assertIs(instance.load(), native)
                 jit_load.assert_called_once()
@@ -188,14 +233,15 @@ class OpBuilderLifecycleTest(unittest.TestCase):
             instance = builder("retry-missing-library")
             with self.assertRaises(RuntimeError) as first_failure:
                 instance.load()
-            with patch.dict(os.environ, {"OPS_SPARSE_LIB_DIR": "/changed/directory"}):
+            changed_directory = str(Path(tmp).resolve() / "changed")
+            with patch.dict(os.environ, {"OPS_SPARSE_LIB_DIR": changed_directory}):
                 with self.assertRaises(RuntimeError) as fresh_failure:
                     builder("fresh-missing-library").load()
                 with self.assertRaises(RuntimeError) as retry_failure:
                     instance.load()
-            self.assertIn("/changed/directory", str(fresh_failure.exception))
+            self.assertIn(changed_directory, str(fresh_failure.exception))
             self.assertEqual(str(retry_failure.exception), str(first_failure.exception))
-            self.assertNotIn("/changed/directory", str(retry_failure.exception))
+            self.assertNotIn(changed_directory, str(retry_failure.exception))
             jit_load.assert_not_called()
 
     def test_cached_module_registers_one_release_callback(self):

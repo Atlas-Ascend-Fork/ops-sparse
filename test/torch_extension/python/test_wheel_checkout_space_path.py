@@ -179,7 +179,10 @@ def assert_archive_sources(archive, selected):
         assert bundled_ops == expected_ops
         for op in expected_ops:
             extension = ROOT / "sparse" / op / "torch_extension"
-            sources = list(extension.glob("*.py")) + list((extension / "csrc").glob("*.cpp"))
+            sources = list(extension.glob("*.py")) + [
+                path for pattern in ("*.cpp", "*.h", "*.hpp")
+                for path in (extension / "csrc").glob(pattern)
+            ]
             for original in sources:
                 name = "_sdist_sources/sparse/" + op + "/torch_extension/"
                 name += original.relative_to(extension).as_posix()
@@ -240,6 +243,19 @@ def test_sdist_roundtrip_matches_checkout_wheel(tmp_path, selected, has_spaces):
     run_package_command(unpacked, tmp_path / "rebuilt", "wheel")
     assert_equivalent_wheels(tmp_path / "direct", tmp_path / "rebuilt")
     assert not (project / "_sdist_sources").exists()
+
+
+def test_sdist_bundles_extension_headers(tmp_path):
+    checkout = create_checkout(tmp_path, False)
+    csrc = checkout / "sparse/gather/torch_extension/csrc"
+    for name in ("example.h", "example.hpp"):
+        (csrc / name).write_bytes(b"#pragma once\n")
+    run_package_command(checkout / "torch_extension", tmp_path / "archives", "sdist", "gather")
+    archive, = (tmp_path / "archives").glob("*.tar.gz")
+    unpacked = extract_source_archive(archive, tmp_path / "extracted")
+    for name in ("example.h", "example.hpp"):
+        bundled = unpacked / "_sdist_sources/sparse/gather/torch_extension/csrc" / name
+        assert bundled.read_bytes() == (csrc / name).read_bytes()
 
 
 @pytest.mark.parametrize("kind", ["sdist", "wheel"])

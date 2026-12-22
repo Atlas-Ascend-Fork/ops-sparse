@@ -419,6 +419,7 @@ at::Tensor SparseSparseMatmulCoo(const at::Tensor &mat1, const at::Tensor &mat2)
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
 {
+    m.def("release_cached_handles", &cann_ops_sparse::AclSparseHandleCache::Clear);
     m.def("sparse_addmm", &SparseAddmm, "beta * self + alpha * (mat1 @ mat2) for CSR operands on NPU");
     m.def("sparse_sparse_matmul_csr", &SparseSparseMatmulCsr, "mat1 @ mat2 for CSR operands on NPU");
     m.def("sparse_sparse_matmul_coo", &SparseSparseMatmulCoo, "mat1 @ mat2 for COO operands on NPU");
