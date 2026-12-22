@@ -164,6 +164,7 @@ extern "C" {
  *         ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR handle 指针为空
  *         ACL_SPARSE_STATUS_INVALID_VALUE *handle 非空（防止覆盖已有句柄导致泄漏）
  *         ACL_SPARSE_STATUS_ALLOC_FAILED 内存分配失败
+ *         ACL_SPARSE_STATUS_NOT_INITIALIZED 获取当前设备失败
  */
 aclsparseStatus_t aclsparseLtInit(aclsparseLtHandle_t* handle);
 

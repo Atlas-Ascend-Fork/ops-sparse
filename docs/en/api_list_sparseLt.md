@@ -62,6 +62,7 @@ aclsparseStatus_t aclsparseLtInit(aclsparseLtHandle_t* handle);
 - `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR`: The handle pointer is null
 - `ACL_SPARSE_STATUS_INVALID_VALUE`: `*handle` is not null (to prevent a leak caused by overwriting an existing handle)
 - `ACL_SPARSE_STATUS_ALLOC_FAILED`: Memory allocation failed
+- `ACL_SPARSE_STATUS_NOT_INITIALIZED`: Failed to query the current device
 
 ---
 
