@@ -202,8 +202,8 @@ arch22 算子库。
   确保索引转换与读取有序；A/B 共用一次等待，非零 beta 的累加项另行校验。
 - **本算子的执行路径含固有的阻塞同步**：SpGEMM 是两趟算法，host 需要读回
   中间统计量才能继续——
-  - `sparse/spgemm/arch22/spgemm_host.cpp:455`：读回 `rowProducts` 做行装箱；
-  - `sparse/spgemm/arch22/spgemm_host.cpp:581`：读回 `nnz(C)` 以确定输出规模；
+  - `sparse/spgemm/arch22/spgemm_host.cpp:532`：读回 `rowProducts` 做行装箱；
+  - `sparse/spgemm/arch22/spgemm_host.cpp:681`：读回 `nnz(C)` 以确定输出规模；
   - `aclsparseSpGEMMWorkEstimation` 执行阶段等待 CSR 索引的 stream 有序 D2H 复制完成后做结构校验。
 
   这是「输出 `nnz` 在计算前未知」这一算法本质带来的，无法在适配层消除，

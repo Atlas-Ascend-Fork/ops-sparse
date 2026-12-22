@@ -202,8 +202,8 @@ The local verification environment is CANN 9.1.0, torch 2.10.0, and torch_npu 2.
   which ensures that the index conversion and reading are ordered; A/B share one wait, and the accumulated term with non-zero beta is validated separately.
 - **The execution path of this operator contains inherent blocking synchronization**: SpGEMM is a two-pass algorithm, and the host machine needs to read back
   the intermediate statistics to continue —
-  - `sparse/spgemm/arch22/spgemm_host.cpp:455`: reads back `rowProducts` to perform row bin packing;
-  - `sparse/spgemm/arch22/spgemm_host.cpp:581`: reads back `nnz(C)` to determine the output scale;
+  - `sparse/spgemm/arch22/spgemm_host.cpp:532`: reads back `rowProducts` to perform row bin packing;
+  - `sparse/spgemm/arch22/spgemm_host.cpp:681`: reads back `nnz(C)` to determine the output scale;
   - the execution stage of `aclsparseSpGEMMWorkEstimation` waits for the stream-ordered D2H copy of the CSR indexes to complete and then performs the structure validation.
 
   This comes from the algorithm nature that "the output `nnz` is unknown before the computation", and the adapter cannot eliminate it.
