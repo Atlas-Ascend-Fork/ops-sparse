@@ -483,8 +483,7 @@ install_pigz() {
     local req_ver="2.4"
     local curr_ver=""
 
-    if command -v pigz &> /dev/null; then
-        curr_ver=$(dependency_version pigz)
+    if command -v pigz &> /dev/null && curr_ver=$(dependency_version pigz); then
         echo "Current pigz version: $curr_ver"
         if version_ge "$curr_ver" "$req_ver"; then
             echo "pigz meets requirements"
@@ -502,13 +501,18 @@ install_pigz() {
     fi
 
     echo "Installing pigz..."
-    install_packages pigz
+    if ! (install_packages pigz); then
+        echo "Warning: pigz installation failed; continuing without it"
+        PIGZ_SKIPPED=true
+        return 0
+    fi
 
-    if command -v pigz &> /dev/null; then
-        curr_ver=$(dependency_version pigz)
+    if command -v pigz &> /dev/null && curr_ver=$(dependency_version pigz) &&
+        version_ge "$curr_ver" "$req_ver"; then
         echo "pigz installed successfully ($curr_ver)"
     else
-        echo "pigz installation failed, can be ignored"
+        PIGZ_SKIPPED=true
+        echo "No usable pigz >= $req_ver after installation; continuing without it"
     fi
 }
 

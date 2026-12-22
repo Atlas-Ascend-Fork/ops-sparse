@@ -11,8 +11,9 @@ test_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 script=${INSTALL_DEPS_SCRIPT:-$test_dir/../../install_deps.sh}
 bash_bin=$BASH
 awk_bin=$(command -v awk)
+chmod_bin=$(command -v chmod)
 empty_path=$(mktemp -d)
-trap 'rmdir "$empty_path"' EXIT
+trap 'rm -f "$empty_path/pigz" "$empty_path/calls"; rmdir "$empty_path"' EXIT
 
 read -r -d '' fixture <<'SH' || true
 set -euo pipefail
@@ -20,27 +21,45 @@ source "$1"
 mode=$2
 PATH=$3
 awk_bin=$4
+chmod_bin=$5
 awk() { "$awk_bin" "$@"; }
-calls=0
-run_command() { calls=$((calls + 1)); pigz() { echo 'pigz 2.8'; }; }
+printf 0 > "$PATH/calls"
+sudo() {
+    local calls=$(< "$PATH/calls")
+    printf '%s' "$((calls + 1))" > "$PATH/calls"
+    if [[ "$mode" == mandatory_failed || "$mode" == manager_failed ]]; then return 37; fi
+    case "$mode" in
+        unavailable) return 0 ;;
+        outdated) printf '#!%s\necho "pigz 2.3"\n' "$BASH" > "$PATH/pigz" ;;
+        broken) printf '#!%s\nexit 1\n' "$BASH" > "$PATH/pigz" ;;
+        *) printf '#!%s\necho "pigz 2.8"\n' "$BASH" > "$PATH/pigz" ;;
+    esac
+    "$chmod_bin" +x "$PATH/pigz"
+}
 detect_os() { OS=debian; PKG_MANAGER=not_executed; }
 install_gawk() { :; }
 install_python() { :; }
 install_gcc() { :; }
 install_cmake() { :; }
-install_dos2unix() { echo MANDATORY_CONTINUED; }
-install_patch() { :; }
+install_dos2unix() {
+    if [[ "$mode" == mandatory_failed ]]; then install_packages dos2unix; fi
+    echo MANDATORY_CONTINUED
+}
+install_patch() { echo PATCH_CONTINUED; }
+if [[ "$mode" == broken_before ]]; then pigz() { return 1; }; fi
 if [[ "$mode" == installed ]]; then pigz() { echo 'pigz 2.8'; }; fi
 if [[ "$mode" == old ]]; then pigz() { echo 'pigz 2.3'; }; fi
 main
+calls=$(< "$PATH/calls")
 echo "STATE skipped=$PIGZ_SKIPPED calls=$calls"
 SH
 
 run_case() {
     local mode=$1 input=$2 expected=$3
     local output
-    output=$(printf '%s' "$input" | "$bash_bin" -c "$fixture" fixture "$script" "$mode" "$empty_path" "$awk_bin")
-    [[ "$output" == *MANDATORY_CONTINUED* && "$output" == *"STATE $expected"* ]] || {
+    rm -f "$empty_path/pigz"
+    output=$(printf '%s' "$input" | "$bash_bin" -c "$fixture" fixture "$script" "$mode" "$empty_path" "$awk_bin" "$chmod_bin")
+    [[ "$output" == *MANDATORY_CONTINUED* && "$output" == *PATCH_CONTINUED* && "$output" == *"STATE $expected"* ]] || {
         printf 'unexpected result: %s\n%s\n' "$mode" "$output"
         exit 1
     }
@@ -51,4 +70,16 @@ run_case installed '' 'skipped=false calls=0'
 run_case missing n 'skipped=true calls=0'
 run_case missing y 'skipped=false calls=1'
 run_case missing $'\n' 'skipped=false calls=1'
-echo 'PASS: 6 pigz EOF/input cases; mandatory dependencies continued; package manager mocked'
+run_case unavailable y 'skipped=true calls=1'
+run_case outdated y 'skipped=true calls=1'
+run_case broken y 'skipped=true calls=1'
+run_case broken_before n 'skipped=true calls=0'
+run_case manager_failed y 'skipped=true calls=1'
+rm -f "$empty_path/pigz"
+rc=0
+output=$(printf n | "$bash_bin" -c "$fixture" fixture "$script" mandatory_failed "$empty_path" "$awk_bin" "$chmod_bin") || rc=$?
+[[ "$rc" == 37 && "$output" != *MANDATORY_CONTINUED* && "$output" != *PATCH_CONTINUED* ]] || {
+    printf 'mandatory installation did not stop: rc=%s\n%s\n' "$rc" "$output"
+    exit 1
+}
+echo 'PASS: 12 pigz cases; optional failure continued; mandatory failure preserved exit 37; package manager mocked'

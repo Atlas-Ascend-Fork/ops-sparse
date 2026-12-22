@@ -33,6 +33,12 @@ if(NOT DEFINED ASCEND_INSTALL_DIR)
   endif()
 endif()
 
+# The version target runs in the build tree, but SDK paths refer to the source tree.
+if(NOT "${ASCEND_INSTALL_DIR}" STREQUAL "" AND NOT IS_ABSOLUTE "${ASCEND_INSTALL_DIR}")
+  get_filename_component(ASCEND_INSTALL_DIR "${ASCEND_INSTALL_DIR}" ABSOLUTE
+    BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+endif()
+
 # 生成 version.info 到 build 目录，供 install 使用
 set(OPS_SPARSE_VERSION_INFO "${CMAKE_BINARY_DIR}/version.info")
 add_custom_target(gen_ops_sparse_version_info ALL
@@ -53,16 +59,12 @@ install(FILES "${OPS_SPARSE_VERSION_INFO}"
 )
 
 # 安装 install.sh 和 help.info 到 run 包，供 --install 使用
-if(EXISTS "${CMAKE_SOURCE_DIR}/scripts/package/install.sh")
-  install(PROGRAMS "${CMAKE_SOURCE_DIR}/scripts/package/install.sh"
-    DESTINATION share/info/ops_sparse
-  )
-endif()
-if(EXISTS "${CMAKE_SOURCE_DIR}/scripts/package/help.info")
-  install(FILES "${CMAKE_SOURCE_DIR}/scripts/package/help.info"
-    DESTINATION share/info/ops_sparse
-  )
-endif()
+install(PROGRAMS "${CMAKE_SOURCE_DIR}/scripts/package/install.sh"
+  DESTINATION share/info/ops_sparse
+)
+install(FILES "${CMAKE_SOURCE_DIR}/scripts/package/help.info"
+  DESTINATION share/info/ops_sparse
+)
 
 function(pack _soc_version)
   # 打印路径
@@ -85,6 +87,23 @@ function(pack _soc_version)
   endif()
   set(CPACK_PACKAGE_NAME "${PROJECT_NAME}")
   set(CPACK_PACKAGE_VERSION "${OPS_SPARSE_RUN_VERSION}")
+  if("${CMAKE_SYSTEM_PROCESSOR}" STREQUAL "")
+    message(FATAL_ERROR "Set CMAKE_SYSTEM_PROCESSOR to the target architecture before packaging.")
+  endif()
+  if(CMAKE_CXX_COMPILER_LOADED AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|aarch64)$")
+    # Check the C++ target without linking or running cross-built code.
+    include(CheckCXXSourceCompiles)
+    set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+    unset(OPS_SPARSE_PACKAGE_ARCH_MATCHES CACHE)
+    check_cxx_source_compiles("
+      #ifndef __${CMAKE_SYSTEM_PROCESSOR}__
+      #error Package processor differs from compiler target
+      #endif
+      int main() { return 0; }" OPS_SPARSE_PACKAGE_ARCH_MATCHES)
+    if(NOT OPS_SPARSE_PACKAGE_ARCH_MATCHES)
+      message(FATAL_ERROR "Cannot verify C++ compiler target for ${CMAKE_SYSTEM_PROCESSOR}. Check the toolchain file.")
+    endif()
+  endif()
   set(CPACK_PACKAGE_FILE_NAME "cann-${CPACK_CHIP_SHORT}-ops-sparse-${OPS_SPARSE_RUN_VERSION}_linux-${CMAKE_SYSTEM_PROCESSOR}")
   message(STATUS "CPACK_PACKAGE_FILE_NAME=${CPACK_PACKAGE_FILE_NAME} (SOC=${_soc_version} -> ${CPACK_CHIP_SHORT})")
 
@@ -99,9 +118,7 @@ function(pack _soc_version)
   set(CPACK_ARCH "${CMAKE_SYSTEM_PROCESSOR}")
   set(CPACK_SET_DESTDIR ON)
   set(CPACK_GENERATOR External)
-  if(EXISTS "${CMAKE_SOURCE_DIR}/cmake/makeself.cmake")
-    set(CPACK_EXTERNAL_PACKAGE_SCRIPT "${CMAKE_SOURCE_DIR}/cmake/makeself.cmake")
-  endif()
+  set(CPACK_EXTERNAL_PACKAGE_SCRIPT "${CMAKE_SOURCE_DIR}/cmake/makeself.cmake")
   set(CPACK_EXTERNAL_ENABLE_STAGING true)
   set(CPACK_PACKAGE_DIRECTORY "${CMAKE_SOURCE_DIR}/build_out")
 

@@ -92,10 +92,16 @@ check_install_path() {
 # 解析参数（makeself 将用户参数传给脚本：./xxx.run --install --install-path=/opt/ascend）
 # makeself 可能将 run 文件路径作为第一个参数传入，需跳过
 get_opts() {
-  # makeself also passes --pkg.run when invoked through bash without ./.
-  # Consume this metadata only before user options, excluding --option=value.
-  if [[ "${1:-}" == --*.run && "$1" != *=* && "$1" != */* ]]; then
-    shift
+  # CANN makeself passes --$0 followed by --$PWD. Consume both metadata
+  # arguments together when --/* follows --*.run; allow bare --pkg.run alone.
+  if [[ "${1:-}" == --*.run && "$1" != --install-path=* ]]; then
+    # A leading name=value can also be a user option. Only consume it if
+    # the supplied working directory actually contains that archive.
+    if [[ "${2:-}" == --/* && ( "${1%%/*}" != *=* || -f "${2#--}/${1#--}" ) ]]; then
+      shift 2
+    elif [[ "$1" != */* && "$1" != *=* ]]; then
+      shift
+    fi
   fi
   while [ $# -gt 0 ]; do
     # 跳过 makeself 传入的路径参数（如 --./xxx.run、--/path/to/dir、./xxx.run）
