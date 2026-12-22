@@ -364,7 +364,7 @@ aclsparseStatus_t aclsparseLtMatmulDescriptorInit(
 
 - `ACL_SPARSE_STATUS_SUCCESS`：成功
 - `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR`：handle 指针为空
-- `ACL_SPARSE_STATUS_INVALID_VALUE`：matmulDescr 为空、opA/opB 非法、结构化位置/C/D 一致性/操作布局组合/维度约束违反
+- `ACL_SPARSE_STATUS_INVALID_VALUE`：matmulDescr 为空、opA/opB 非法、结构化位置/C/D 一致性/numBatches 一致性/操作布局组合/维度约束违反
 - `ACL_SPARSE_STATUS_NOT_SUPPORTED`：computeType 不在支持列表内
 - `ACL_SPARSE_STATUS_ALLOC_FAILED`：内存分配失败
 
@@ -584,7 +584,7 @@ aclsparseStatus_t aclsparseLtMatmulPlanInit(
     const aclsparseLtMatmulAlgSelection_t* algSelection);
 ```
 
-**功能**：初始化 matmul 执行计划。在主机端分配并填充 plan 结构体，绑定 matmul 描述符与算法选择描述符，作为后续 matmul 执行的规划对象。
+**功能**：初始化 matmul 执行计划。在主机端分配并填充 plan 结构体，绑定 matmul 描述符与算法选择描述符，作为后续 matmul 执行的规划对象。生成计划前复检 A/B/C/D 的 numBatches 一致性（与 MatmulDescriptorInit 同判据，不一致返回 `ACL_SPARSE_STATUS_INVALID_VALUE`）。
 
 **参数说明**：
 
@@ -597,7 +597,7 @@ aclsparseStatus_t aclsparseLtMatmulPlanInit(
 
 - `ACL_SPARSE_STATUS_SUCCESS`：成功
 - `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR`：handle 指针为空
-- `ACL_SPARSE_STATUS_INVALID_VALUE`：plan 为空、matmulDescr 或 algSelection 为空或未初始化
+- `ACL_SPARSE_STATUS_INVALID_VALUE`：plan 为空、matmulDescr 或 algSelection 为空或未初始化、A/B/C/D 的 numBatches 不一致
 - `ACL_SPARSE_STATUS_ALLOC_FAILED`：内存分配失败
 
 ---

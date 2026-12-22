@@ -70,6 +70,13 @@ aclsparseStatus_t aclsparseLtMatmulPlanInit(
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
 
+    // 复检 A/B/C/D 的 numBatches 一致性：MatmulDescriptorInit 之后 SetAttribute
+    // 仍可修改各描述符，在计划消费 numBatches 的此处再次拦截（判据与 Init 一致）
+    aclsparseStatus_t batchStatus = ValidateMatmulBatchConsistency(matmulDescr);
+    if (batchStatus != ACL_SPARSE_STATUS_SUCCESS) {
+        return batchStatus;
+    }
+
     auto* p = new (std::nothrow) aclsparseLtMatmulPlan();
     if (p == nullptr) {
         return ACL_SPARSE_STATUS_ALLOC_FAILED;
@@ -81,7 +88,8 @@ aclsparseStatus_t aclsparseLtMatmulPlanInit(
     auto* asel = p->algSelection;
     int32_t dt = dtype_from_acl(md->matA->valueType);
     int32_t effectiveSplitK = (asel->splitKMode == ACLSPARSELT_SPLIT_K_MODE_ONE_KERNEL) ? 1 : asel->splitK;
-    // 读取 numBatches（A/B/C/D 一致性在 MatDescSetAttribute 时校验）
+    // 读取 numBatches（A/B/C/D 一致性已在 Init 时校验、入口处复检
+    // ValidateMatmulBatchConsistency；此处活读 matA 值）
     int32_t numBatches = (md->matA->numBatches > 0) ? md->matA->numBatches : 1;
     WsLayout wsl{};
     aclsparseStatus_t status = compute_ws_layout(md_m(md), md_n(md), md_k(md), effectiveSplitK, dt, numBatches,

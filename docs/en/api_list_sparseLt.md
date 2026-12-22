@@ -364,7 +364,7 @@ aclsparseStatus_t aclsparseLtMatmulDescriptorInit(
 
 - `ACL_SPARSE_STATUS_SUCCESS`: Success
 - `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR`: The handle pointer is null
-- `ACL_SPARSE_STATUS_INVALID_VALUE`: matmulDescr is null, opA/opB is invalid, or the structured position/C/D consistency/operation layout combination/dimension constraints are violated
+- `ACL_SPARSE_STATUS_INVALID_VALUE`: matmulDescr is null, opA/opB is invalid, or the structured position/C/D consistency/numBatches consistency/operation layout combination/dimension constraints are violated
 - `ACL_SPARSE_STATUS_NOT_SUPPORTED`: computeType is not in the supported list
 - `ACL_SPARSE_STATUS_ALLOC_FAILED`: Memory allocation failed
 
@@ -584,7 +584,7 @@ aclsparseStatus_t aclsparseLtMatmulPlanInit(
     const aclsparseLtMatmulAlgSelection_t* algSelection);
 ```
 
-**Function**: Initializes the matmul execution plan. The API allocates and fills the plan structure on the host side, and binds the matmul descriptor and the algorithm selection descriptor to serve as the planning object for subsequent matmul execution.
+**Function**: Initializes the matmul execution plan. The API allocates and fills the plan structure on the host side, and binds the matmul descriptor and the algorithm selection descriptor to serve as the planning object for subsequent matmul execution. Before the plan is generated, the numBatches consistency of A/B/C/D is re-checked (same criterion as MatmulDescriptorInit; a mismatch returns `ACL_SPARSE_STATUS_INVALID_VALUE`).
 
 **Parameter Description**:
 
@@ -597,7 +597,7 @@ aclsparseStatus_t aclsparseLtMatmulPlanInit(
 
 - `ACL_SPARSE_STATUS_SUCCESS`: Success
 - `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR`: the handle pointer is null
-- `ACL_SPARSE_STATUS_INVALID_VALUE`: plan is null, or matmulDescr or algSelection is null or not initialized
+- `ACL_SPARSE_STATUS_INVALID_VALUE`: plan is null, matmulDescr or algSelection is null or not initialized, or the numBatches of A/B/C/D are inconsistent
 - `ACL_SPARSE_STATUS_ALLOC_FAILED`: memory allocation failed
 
 ---

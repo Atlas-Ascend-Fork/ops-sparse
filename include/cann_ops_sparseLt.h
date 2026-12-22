@@ -139,7 +139,9 @@ typedef enum aclsparseLtMatmulDescAttribute_t {
  * NUM_BATCHES sets the batch count (default 1, non-batch).
  * BATCH_STRIDE sets the stride between consecutive batches in elements.
  * All four matrices (A/B/C/D) in a matmul descriptor must share the same
- * numBatches; SetAttribute returns INVALID_VALUE on mismatch.
+ * numBatches; the consistency is validated by aclsparseLtMatmulDescriptorInit
+ * and re-checked by aclsparseLtMatmulPlanInit (INVALID_VALUE on mismatch).
+ * Set NUM_BATCHES before MatmulDescriptorInit for early rejection.
  */
 typedef enum aclsparseLtMatDescAttribute_t {
     ACLSPARSELT_MAT_NUM_BATCHES = 0,    ///< int32_t: batch count (default 1)
@@ -268,8 +270,12 @@ aclsparseStatus_t aclsparseLtMatDescriptorDestroy(aclsparseLtMatDescriptor_t* ma
  * @brief 设置矩阵描述符属性（对齐 cuSPARSELt cusparseLtMatDescSetAttribute）。
  * 设置 batch 相关属性：NUM_BATCHES（batch 数量，默认 1）、BATCH_STRIDE
  * （batch 间步长，元素数为单位）。需在 PlanInit 之前调用。
- * 一致性校验：同一 matmul descriptor 中的 A/B/C/D 四个矩阵的 numBatches
- * 须一致，否则返回 ACL_SPARSE_STATUS_INVALID_VALUE。
+ * 本接口仅校验单个描述符的属性值（dataSize 与 NUM_BATCHES >= 1），不做跨矩阵
+ * 校验；A/B/C/D 四个矩阵 numBatches 的一致性由 aclsparseLtMatmulDescriptorInit
+ * 校验、aclsparseLtMatmulPlanInit 生成计划前复检（不一致均返回
+ * ACL_SPARSE_STATUS_INVALID_VALUE）。因此需要该一致性保障时，须在调用
+ * MatmulDescriptorInit 之前设置 NUM_BATCHES；在 PlanInit 之后的修改不受复检
+ * 覆盖，执行期仅按 matA 的 numBatches 生效。
  * @param handle IN, HOST, aclsparseLt 库句柄的 const 指针。
  * @param matDescr INOUT, HOST, 矩阵描述符。
  * @param matAttribute IN, HOST, 要设置的属性枚举。
@@ -278,7 +284,7 @@ aclsparseStatus_t aclsparseLtMatDescriptorDestroy(aclsparseLtMatDescriptor_t* ma
  * @return ACL_SPARSE_STATUS_SUCCESS 成功
  *         ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR handle 为空
  *         ACL_SPARSE_STATUS_INVALID_VALUE matDescr/data 为空、dataSize 不匹配、
- *                                         numBatches < 1 或一致性校验失败
+ *                                         numBatches < 1
  *         ACL_SPARSE_STATUS_NOT_SUPPORTED matAttribute 不在支持范围内
  */
 aclsparseStatus_t aclsparseLtMatDescSetAttribute(
@@ -318,6 +324,9 @@ aclsparseStatus_t aclsparseLtMatDescGetAttribute(
  * 约束：
  * - matA 与 matB 中有且仅有一个为 structured 描述符。
  * - matC 与 matD 须具有相同的 ld 和 order。
+ * - A/B/C/D 的 numBatches 须一致（可经 aclsparseLtMatDescSetAttribute 设置；
+ *   本接口校验，aclsparseLtMatmulPlanInit 生成计划前复检，
+ *   不一致均返回 ACL_SPARSE_STATUS_INVALID_VALUE）。
  * - 四矩阵形状须满足乘法链：op(A) 列数 == op(B) 行数（k 链），
  *   且 matC/matD 的 (rows, cols) == (m, n)；m 为 op(A) 行数
  *   （opA=N 取 matA->rows，opA=T 取 matA->cols），n 为 op(B) 列数
@@ -343,8 +352,8 @@ aclsparseStatus_t aclsparseLtMatDescGetAttribute(
  * @return ACL_SPARSE_STATUS_SUCCESS 成功
  *         ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR handle 指针为空
  *         ACL_SPARSE_STATUS_INVALID_VALUE matmulDescr 为空、*matmulDescr 非空、mat 描述符为空、
- *                                         opA/opB 非法、结构化位置/C/D 一致性/形状链/
- *                                         操作布局组合/维度约束违反
+ *                                         opA/opB 非法、结构化位置/C/D 一致性/numBatches 一致性/
+ *                                         形状链/操作布局组合/维度约束违反
  *         ACL_SPARSE_STATUS_NOT_SUPPORTED computeType 不在支持列表内，
  *                                         或 computeType 与 A/B valueType 绑定不匹配
  *         ACL_SPARSE_STATUS_ALLOC_FAILED 内存分配失败
@@ -416,7 +425,8 @@ aclsparseStatus_t aclsparseLtMatmulAlgSelectionDestroy(aclsparseLtMatmulAlgSelec
  * @param algSelection  IN,  HOST, 算法选择描述符引用，不可为 nullptr 且须已初始化（*algSelection 非 nullptr）。
  * @return ACL_SPARSE_STATUS_SUCCESS 成功
  *         ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR handle 指针为空
- *         ACL_SPARSE_STATUS_INVALID_VALUE plan 为空、*plan 非空、matmulDescr 或 algSelection 为空或未初始化
+ *         ACL_SPARSE_STATUS_INVALID_VALUE plan 为空、*plan 非空、matmulDescr 或 algSelection 为空或未初始化、
+ *                                         A/B/C/D 的 numBatches 不一致
  *         ACL_SPARSE_STATUS_ALLOC_FAILED 内存分配失败
  */
 aclsparseStatus_t aclsparseLtMatmulPlanInit(

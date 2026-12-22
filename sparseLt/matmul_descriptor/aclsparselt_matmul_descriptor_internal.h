@@ -59,4 +59,13 @@ inline aclsparseLtMatmulDescriptor* ToInternal(aclsparseLtMatmulDescriptor_t des
     return reinterpret_cast<aclsparseLtMatmulDescriptor*>(desc);
 }
 
+/**
+ * @brief 对已初始化的 matmul 描述符复检 A/B/C/D 的 numBatches 一致性。
+ *
+ * 供 MatmulPlanInit 等下游消费点使用（实现见 aclsparselt_matmul_descriptor.cpp）。
+ * 四矩阵描述符任一为空、或 numBatches 不一致时返回
+ * ACL_SPARSE_STATUS_INVALID_VALUE，否则返回 ACL_SPARSE_STATUS_SUCCESS。
+ */
+aclsparseStatus_t ValidateMatmulBatchConsistency(const aclsparseLtMatmulDescriptor_t* matmulDescr);
+
 #endif // ACLSPARSELT_MATMUL_DESCRIPTOR_INTERNAL_H

@@ -351,6 +351,28 @@ inline void FillMatmulDescriptor(aclsparseLtMatmulDescriptor* desc,
 
 } // namespace
 
+/**
+ * @brief 对已初始化的 matmul 描述符复检 A/B/C/D 的 numBatches 一致性。
+ *
+ * 供 MatmulPlanInit 等依赖该不变量的下游消费点使用：MatmulDescriptorInit
+ * 已做首查，但 aclsparseLtMatDescSetAttribute 之后仍可修改各矩阵描述符，
+ * 消费点使用前须复检。四矩阵描述符任一为空、或 numBatches 不一致，返回
+ * ACL_SPARSE_STATUS_INVALID_VALUE（判据与 Init 时的 ValidateBatchConsistency
+ * 一致）。
+ */
+aclsparseStatus_t ValidateMatmulBatchConsistency(const aclsparseLtMatmulDescriptor_t* matmulDescr)
+{
+    if (matmulDescr == nullptr || *matmulDescr == nullptr) {
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    const aclsparseLtMatmulDescriptor* md = ToInternal(*matmulDescr);
+    if (md->matA == nullptr || md->matB == nullptr || md->matC == nullptr || md->matD == nullptr) {
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    return ValidateBatchConsistency(ToInternalConst(&md->matA), ToInternalConst(&md->matB),
+                                    ToInternalConst(&md->matC), ToInternalConst(&md->matD));
+}
+
 extern "C" {
 
 aclsparseStatus_t aclsparseLtMatmulDescriptorInit(

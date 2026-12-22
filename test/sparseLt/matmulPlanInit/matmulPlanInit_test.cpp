@@ -68,6 +68,68 @@ TEST(MatmulWorkspaceLayout, RejectUnrepresentableOffsets)
 }
 
 // ============================================================================
+// PlanInit numBatches 一致性复检（Host-only：拒绝路径不访问设备。handle 在此
+// 仅做非空指针检查、不解引用，故用非空占位值；成功路径需设备，由 CSV 用例覆盖）
+// ============================================================================
+TEST(MatmulPlanInitBatchGuard, RejectsNumBatchesMismatch)
+{
+    int handlePlaceholder = 0;
+    aclsparseLtHandle_t handle = reinterpret_cast<aclsparseLtHandle_t>(&handlePlaceholder);
+    aclsparseLtMatDescriptor_t matA = nullptr, matB = nullptr, matC = nullptr, matD = nullptr;
+    ASSERT_EQ(aclsparseLtStructuredDescriptorInit(&handle, &matA, 16, 16, 16, 16, ACL_FLOAT,
+                                                  ACL_SPARSE_ORDER_COL, ACL_SPARSE_LT_SPARSITY_50_PERCENT),
+              ACL_SPARSE_STATUS_SUCCESS);
+    ASSERT_EQ(aclsparseLtDenseDescriptorInit(&handle, &matB, 16, 16, 16, 16, ACL_FLOAT, ACL_SPARSE_ORDER_COL),
+              ACL_SPARSE_STATUS_SUCCESS);
+    ASSERT_EQ(aclsparseLtDenseDescriptorInit(&handle, &matC, 16, 16, 16, 16, ACL_FLOAT, ACL_SPARSE_ORDER_COL),
+              ACL_SPARSE_STATUS_SUCCESS);
+    ASSERT_EQ(aclsparseLtDenseDescriptorInit(&handle, &matD, 16, 16, 16, 16, ACL_FLOAT, ACL_SPARSE_ORDER_COL),
+              ACL_SPARSE_STATUS_SUCCESS);
+
+    // 阶段一：Init 时不一致即拒绝（既有行为，回归锚点）
+    int32_t batches = 2;
+    ASSERT_EQ(aclsparseLtMatDescSetAttribute(&handle, &matC, ACLSPARSELT_MAT_NUM_BATCHES, &batches,
+                                             sizeof(batches)),
+              ACL_SPARSE_STATUS_SUCCESS);
+    aclsparseLtMatmulDescriptor_t mm = nullptr;
+    EXPECT_EQ(aclsparseLtMatmulDescriptorInit(&handle, &mm, ACL_SPARSE_OP_NON_TRANSPOSE,
+                                              ACL_SPARSE_OP_NON_TRANSPOSE, &matA, &matB, &matC, &matD,
+                                              ACL_SPARSE_COMPUTE_32F),
+              ACL_SPARSE_STATUS_INVALID_VALUE);
+    EXPECT_EQ(mm, nullptr);
+
+    // 阶段二：恢复一致后 Init 成功；此后修改 matD 不再经过 Init 校验，
+    // PlanInit 必须在入口复检拒绝（否则会静默按 matA 的 batch 数计算）
+    batches = 1;
+    ASSERT_EQ(aclsparseLtMatDescSetAttribute(&handle, &matC, ACLSPARSELT_MAT_NUM_BATCHES, &batches,
+                                             sizeof(batches)),
+              ACL_SPARSE_STATUS_SUCCESS);
+    ASSERT_EQ(aclsparseLtMatmulDescriptorInit(&handle, &mm, ACL_SPARSE_OP_NON_TRANSPOSE,
+                                              ACL_SPARSE_OP_NON_TRANSPOSE, &matA, &matB, &matC, &matD,
+                                              ACL_SPARSE_COMPUTE_32F),
+              ACL_SPARSE_STATUS_SUCCESS);
+    ASSERT_NE(mm, nullptr);
+    aclsparseLtMatmulAlgSelection_t algSel = nullptr;
+    ASSERT_EQ(aclsparseLtMatmulAlgSelectionInit(&handle, &algSel, &mm, ACL_SPARSE_LT_MATMUL_ALG_DEFAULT),
+              ACL_SPARSE_STATUS_SUCCESS);
+    ASSERT_NE(algSel, nullptr);
+    batches = 3;
+    ASSERT_EQ(aclsparseLtMatDescSetAttribute(&handle, &matD, ACLSPARSELT_MAT_NUM_BATCHES, &batches,
+                                             sizeof(batches)),
+              ACL_SPARSE_STATUS_SUCCESS);
+    aclsparseLtMatmulPlan_t plan = nullptr;
+    EXPECT_EQ(aclsparseLtMatmulPlanInit(&handle, &plan, &mm, &algSel), ACL_SPARSE_STATUS_INVALID_VALUE);
+    EXPECT_EQ(plan, nullptr);
+
+    EXPECT_EQ(aclsparseLtMatmulAlgSelectionDestroy(&algSel), ACL_SPARSE_STATUS_SUCCESS);
+    EXPECT_EQ(aclsparseLtMatmulDescriptorDestroy(&mm), ACL_SPARSE_STATUS_SUCCESS);
+    EXPECT_EQ(aclsparseLtMatDescriptorDestroy(&matA), ACL_SPARSE_STATUS_SUCCESS);
+    EXPECT_EQ(aclsparseLtMatDescriptorDestroy(&matB), ACL_SPARSE_STATUS_SUCCESS);
+    EXPECT_EQ(aclsparseLtMatDescriptorDestroy(&matC), ACL_SPARSE_STATUS_SUCCESS);
+    EXPECT_EQ(aclsparseLtMatDescriptorDestroy(&matD), ACL_SPARSE_STATUS_SUCCESS);
+}
+
+// ============================================================================
 // 全局 ACL 环境单例
 // ============================================================================
 class PlanAclEnvManager
