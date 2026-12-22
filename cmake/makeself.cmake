@@ -28,7 +28,7 @@ file(MAKE_DIRECTORY "${CPACK_PACKAGE_DIRECTORY}")
 # startup_script 为 install.sh，支持 --install、--uninstall、--install-path 等参数
 # WORKING_DIRECTORY 确保 --help-header 能正确找到 help.info（路径相对于 staging 目录）
 execute_process(
-  COMMAND "${MAKESELF_SCRIPT}" --nocomp
+  COMMAND sh "${MAKESELF_SCRIPT}" --nocomp
           --help-header share/info/ops_sparse/help.info
           "${CPACK_TEMPORARY_DIRECTORY}" "${RUN_FILE}"
           "${CPACK_PACKAGE_NAME} ${CPACK_PACKAGE_VERSION}"

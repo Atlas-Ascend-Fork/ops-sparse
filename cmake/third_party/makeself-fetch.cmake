@@ -48,8 +48,8 @@ if (NOT EXISTS "${MAKESELF_PATH}/makeself-header.sh" OR NOT EXISTS "${MAKESELF_P
 endif()
 
 if(UNIX)
-    execute_process(COMMAND test -x "${MAKESELF_PATH}/makeself.sh" RESULT_VARIABLE MAKESELF_EXECUTABLE)
-    if(NOT MAKESELF_EXECUTABLE EQUAL 0)
-        message(FATAL_ERROR "makeself.sh is not executable: ${MAKESELF_PATH}/makeself.sh")
+    execute_process(COMMAND test -r "${MAKESELF_PATH}/makeself.sh" RESULT_VARIABLE MAKESELF_READABLE)
+    if(NOT MAKESELF_READABLE EQUAL 0)
+        message(FATAL_ERROR "makeself.sh is not readable: ${MAKESELF_PATH}/makeself.sh")
     endif()
 endif()
