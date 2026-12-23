@@ -44,9 +44,9 @@ __simt_vf__ __aicore__ __launch_bounds__(csr2coo::kCsr2CooSimtThreads) inline vo
     int32_t myFirstRow, int32_t myLastRow, int64_t nnz,
     __gm__ int32_t *rowPtrGm, __gm__ int32_t *cooRowIndGm)
 {
-    auto threadIdx = static_cast<int32_t>(AscendC::Simt::GetThreadIdx());
-    auto threadNum = static_cast<int32_t>(AscendC::Simt::GetThreadNum());
-    for (int64_t row = static_cast<int64_t>(myFirstRow) + threadIdx;
+    auto threadId = static_cast<int32_t>(threadIdx.x);
+    auto threadNum = static_cast<int32_t>(blockDim.x);
+    for (int64_t row = static_cast<int64_t>(myFirstRow) + threadId;
          row < static_cast<int64_t>(myLastRow); row += threadNum) {
         int32_t rowStart = rowPtrGm[row] - IDX_BASE;
         int32_t rowEnd = rowPtrGm[row + 1] - IDX_BASE;

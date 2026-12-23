@@ -315,7 +315,7 @@ SpmmComplexRefreshA(__gm__ const float *input, __gm__ const uint32_t *packedMap,
         }
         const float real = input[index * 2];
         const float imag = input[index * 2 + 1];
-        if (!Simt::IsFinite(real) || !Simt::IsFinite(imag) ||
+        if (!isfinite(real) || !isfinite(imag) ||
             real > kFp16Max || real < -kFp16Max ||
             imag > kFp16Max || imag < -kFp16Max) {
             (void)asc_atomic_add(status, 1);
@@ -424,7 +424,7 @@ SpmmComplexSplitTail(__gm__ const float *input, __gm__ half *realHigh,
          index < end; index += static_cast<uint64_t>(blockDim.x)) {
         const float real = input[index * 2];
         const float imag = input[index * 2 + 1];
-        if (!Simt::IsFinite(real) || !Simt::IsFinite(imag) ||
+        if (!isfinite(real) || !isfinite(imag) ||
             real > kFp16Max || real < -kFp16Max ||
             imag > kFp16Max || imag < -kFp16Max) {
             (void)asc_atomic_add(status, 1);

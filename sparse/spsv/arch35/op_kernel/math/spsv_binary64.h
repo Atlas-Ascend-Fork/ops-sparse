@@ -17,7 +17,7 @@
 #define SPSV_SOFT __simt_callee__ inline
 #endif
 #ifndef SPSV_SOFT_CLZ
-#define SPSV_SOFT_CLZ(value) AscendC::Simt::Clz(value)
+#define SPSV_SOFT_CLZ(value) __clz(static_cast<int64_t>(value))
 #endif
 #ifndef SPSV_SOFT_NAMESPACE
 #define SPSV_SOFT_NAMESPACE spsv_soft

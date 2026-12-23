@@ -306,7 +306,7 @@ __simt_vf__ __aicore__ __launch_bounds__(THREADS) inline void Decode(__gm__ int3
     auto status = reinterpret_cast<__gm__ int32_t*>(ws);
     if (status[0] == 0)
     {
-        for (int64_t k = block * THREADS + AscendC::Simt::GetThreadIdx(); k < p_nnz; k += blocks * THREADS)
+        for (int64_t k = block * THREADS + threadIdx.x; k < p_nnz; k += blocks * THREADS)
         {
             int64_t a = p_format == 2 ? static_cast<int64_t>(ptr[k]) - p_base : FindRow(ptr, p_m, k, p_base);
             int64_t b = static_cast<int64_t>(idx[k]) - p_base;
@@ -328,7 +328,7 @@ __simt_vf__ __aicore__ __launch_bounds__(THREADS) inline void Merge(
     auto dst = reinterpret_cast<__gm__ Key*>(ws + p_key1);
     if (reinterpret_cast<__gm__ int32_t*>(ws)[0] == 0)
     {
-        for (int64_t k = block * THREADS + AscendC::Simt::GetThreadIdx(); k < p_nnz; k += blocks * THREADS)
+        for (int64_t k = block * THREADS + threadIdx.x; k < p_nnz; k += blocks * THREADS)
         {
             int64_t start = k / (2 * width) * (2 * width);
             int64_t middle = start + width < p_nnz ? start + width : p_nnz;
@@ -368,7 +368,7 @@ __simt_vf__ __aicore__ __launch_bounds__(THREADS) inline void Canonical(__gm__ f
     // here; ANALYZE checks the first sorted key after this kernel completes.
     if (summary[0] == 0)
     {
-        for (int64_t k = block * THREADS + AscendC::Simt::GetThreadIdx(); k < p_nnz; k += blocks * THREADS)
+        for (int64_t k = block * THREADS + threadIdx.x; k < p_nnz; k += blocks * THREADS)
         {
             Key key = ReadKey(keys, k);
             col[k] = key.col;
@@ -380,7 +380,7 @@ __simt_vf__ __aicore__ __launch_bounds__(THREADS) inline void Canonical(__gm__ f
             }
             Write(val, k, p_components, v);
         }
-        for (int64_t r = block * THREADS + AscendC::Simt::GetThreadIdx(); r <= p_m; r += blocks * THREADS)
+        for (int64_t r = block * THREADS + threadIdx.x; r <= p_m; r += blocks * THREADS)
         {
             int32_t lo = 0, hi = p_nnz;
             while (lo < hi)
@@ -534,7 +534,7 @@ __simt_vf__ __aicore__ __launch_bounds__(1) inline void Analyze(__gm__ uint8_t* 
 __simt_callee__ inline void DenseScatter(__gm__ float* dense, __gm__ float* scratch, int32_t p_components,
     int32_t p_m, int32_t p_n, int32_t p_orderC, int64_t p_ldc, uint32_t block, uint32_t blocks)
 {
-    for (int64_t k = block * THREADS + AscendC::Simt::GetThreadIdx(); k < static_cast<int64_t>(p_m) * p_n;
+    for (int64_t k = block * THREADS + threadIdx.x; k < static_cast<int64_t>(p_m) * p_n;
         k += blocks * THREADS)
     {
         int64_t r = k / p_n, c = k % p_n;
@@ -547,7 +547,7 @@ __simt_callee__ inline void DenseSnapshot(__gm__ float* dense, __gm__ uint8_t* w
     Number alpha, int32_t p_components, int32_t p_m, int32_t p_n, int32_t p_opB, int32_t p_orderB, int64_t p_ldb,
     int64_t p_low, int64_t p_rowLevel, int64_t p_diag, bool roots, uint32_t block, uint32_t blocks, bool raw)
 {
-    for (int64_t k = block * THREADS + AscendC::Simt::GetThreadIdx(); k < static_cast<int64_t>(p_m) * p_n;
+    for (int64_t k = block * THREADS + threadIdx.x; k < static_cast<int64_t>(p_m) * p_n;
         k += blocks * THREADS)
     {
         int64_t r = k / p_n, c = k % p_n;
@@ -613,7 +613,7 @@ __simt_vf__ __aicore__ __launch_bounds__(THREADS) inline void PreparePanel(__gm_
     auto x = reinterpret_cast<__gm__ float*>(ws + p_scratch);
     auto low = reinterpret_cast<__gm__ float*>(ws + p_low);
     Number a = p_deviceAlpha ? Read(alpha, 0, p_components) : Number { p_alphaReal, p_alphaImag };
-    for (int64_t k = block * THREADS + AscendC::Simt::GetThreadIdx(); k < static_cast<int64_t>(p_m) * columns;
+    for (int64_t k = block * THREADS + threadIdx.x; k < static_cast<int64_t>(p_m) * columns;
         k += blocks * THREADS)
     {
         int64_t r = k / columns, c = k % columns, dst = r * p_n + begin + c;
@@ -703,7 +703,7 @@ __simt_vf__ __aicore__ __launch_bounds__(THREADS) inline void Solve(__gm__ uint8
     auto levelIdx = reinterpret_cast<__gm__ int32_t*>(ws + p_levelIdx);
     bool window = p_lowRows < p_m;
     Number scale = p_deviceAlpha ? Read(alpha, 0, p_components) : Number { p_alphaReal, p_alphaImag };
-    for (int64_t local = block + AscendC::Simt::GetThreadIdx() * blocks; local < columns; local += blocks * THREADS)
+    for (int64_t local = block + threadIdx.x * blocks; local < columns; local += blocks * THREADS)
     {
         int64_t rhs = begin + local;
         // SNAPSHOT_ROOTS already solved all independent rows in parallel.
@@ -857,7 +857,7 @@ __simt_vf__ __aicore__ __launch_bounds__(THREADS) inline void SolveLevel(__gm__ 
     auto low = reinterpret_cast<__gm__ float*>(ws + p_low);
     auto levelPtr = reinterpret_cast<__gm__ int32_t*>(ws + p_levelPtr);
     auto levelIdx = reinterpret_cast<__gm__ int32_t*>(ws + p_levelIdx);
-    uint32_t tid = AscendC::Simt::GetThreadIdx(), lane = tid % GROUP;
+    uint32_t tid = threadIdx.x, lane = tid % GROUP;
     if (level > 0 && tid == 0)
     {
         asc_dcci_entire(ws);
@@ -895,7 +895,7 @@ __simt_vf__ __aicore__ __launch_bounds__(THREADS) inline void SolveDiagonal(__gm
     auto diag = reinterpret_cast<__gm__ float*>(ws + p_diag);
     auto scratch = reinterpret_cast<__gm__ float*>(ws + p_scratch);
     Number a = p_deviceAlpha ? Read(alpha, 0, p_components) : Number { p_alphaReal, p_alphaImag };
-    for (int64_t k = block * THREADS + AscendC::Simt::GetThreadIdx(); k < static_cast<int64_t>(p_m) * p_n;
+    for (int64_t k = block * THREADS + threadIdx.x; k < static_cast<int64_t>(p_m) * p_n;
         k += blocks * THREADS)
     {
         int64_t r = k / p_n, c = k % p_n;
@@ -938,7 +938,7 @@ __simt_vf__ __aicore__ __launch_bounds__(THREADS) inline void CheckUpdate(__gm__
     auto col = reinterpret_cast<__gm__ int32_t*>(ws + p_col);
     auto perm = reinterpret_cast<__gm__ int32_t*>(ws + p_perm);
     auto candidate = reinterpret_cast<__gm__ float*>(ws + p_candidateDiag);
-    uint32_t lane = AscendC::Simt::GetThreadIdx();
+    uint32_t lane = threadIdx.x;
     if (lane == 0)
     {
         summary[0] = 0;
@@ -972,13 +972,13 @@ __simt_vf__ __aicore__ __launch_bounds__(THREADS) inline void CommitUpdate(__gm_
     auto diag = reinterpret_cast<__gm__ float*>(ws + p_diag);
     auto val = reinterpret_cast<__gm__ float*>(ws + p_val);
     auto perm = reinterpret_cast<__gm__ int32_t*>(ws + p_perm);
-    for (int64_t r = block * THREADS + AscendC::Simt::GetThreadIdx(); r < p_m; r += blocks * THREADS)
+    for (int64_t r = block * THREADS + threadIdx.x; r < p_m; r += blocks * THREADS)
     {
         Write(diag, r, p_components, p_unit ? Number { 1, 0 } : Read(candidate, r, p_components));
     }
     if (general)
     {
-        for (int64_t k = block * THREADS + AscendC::Simt::GetThreadIdx(); k < p_nnz; k += blocks * THREADS)
+        for (int64_t k = block * THREADS + threadIdx.x; k < p_nnz; k += blocks * THREADS)
         {
             Number v = Read(values, perm[k], p_components);
             if (p_opA == 2)

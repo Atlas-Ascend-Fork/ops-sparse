@@ -734,7 +734,7 @@ __simt_callee__ inline void UnpackF64Norm(uint64_t a, int32_t& ea, uint64_t& ma)
         ma |= kHidden;
         return;
     }
-    int32_t sh = AscendC::Simt::Clz(ma) - 11;
+    int32_t sh = __clz(static_cast<int64_t>(ma)) - 11;
     ma <<= static_cast<uint32_t>(sh);
     ea = 1 - sh;
 }
@@ -793,7 +793,7 @@ __simt_callee__ inline uint64_t F64BitsDivU32(uint64_t a, uint32_t d)
     UnpackF64Norm(a, ea, ma);
 
     uint64_t d64 = static_cast<uint64_t>(d);
-    int32_t lzD = AscendC::Simt::Clz(d64);
+    int32_t lzD = __clz(static_cast<int64_t>(d64));
     int32_t eb = (63 - lzD) + 1023;
     uint64_t mb = d64 << static_cast<uint32_t>(lzD - 11);
 

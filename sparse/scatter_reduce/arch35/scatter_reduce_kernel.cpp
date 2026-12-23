@@ -46,7 +46,7 @@ struct Binary64Sum {
         if (denominator == 1) {
             return sum;
         }
-        const uint32_t exponent = 31U - AscendC::Simt::Clz(denominator);
+        const uint32_t exponent = 31U - __clz(static_cast<int32_t>(denominator));
         const auto significand = static_cast<uint64_t>(denominator) << (52U - exponent);
         const auto divisor = (static_cast<uint64_t>(exponent + 1023U) << 52U) |
                              (significand & spsv_soft::Fraction);
