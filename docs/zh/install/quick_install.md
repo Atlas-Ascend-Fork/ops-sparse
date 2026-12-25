@@ -116,6 +116,7 @@ docker run --name cann_container --device /dev/davinci0 --device /dev/davinci_ma
 - make
 - patch
 - googletest（仅执行测试时依赖，建议版本 [release-1.11.0](https://github.com/google/googletest/releases/tag/release-1.11.0)）
+- eigen3 >= 3.3（仅构建/运行需要 Eigen 的测试时依赖，如 spmv_op、cube_spmm_1d；header-only，可执行 `sudo apt-get install -y libeigen3-dev` 或 `sudo yum install -y eigen3-devel` 安装，也可通过 `-DEIGEN3_INCLUDE_DIR=/path/to/eigen3` 或 `${CANN_3RD_LIB_PATH}/eigen-3.4.0.tar.gz` 指定）
 
 上述依赖可通过项目脚本一键安装，操作步骤如下：
 

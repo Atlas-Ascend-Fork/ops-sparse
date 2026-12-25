@@ -299,16 +299,39 @@ configuration; cross-architecture bit-wise equality is not promised.
 
 ## Building and running tests
 
-Load CANN on the corresponding device, then build/run through the repository entry:
+### Dependencies and environment
+
+- A CANN environment matching the target SoC is installed and sourced:
+
+  ```bash
+  source /usr/local/Ascend/ascend-toolkit/latest/set_env.sh
+  ```
+
+- **Eigen3 (>= 3.3)**: `test/spmv_op/CMakeLists.txt` declares `EIGEN_REQUIRED`, so building `spmv_op_test` requires Eigen3 headers (header-only). Common installation options:
+  - Ubuntu / Debian: `sudo apt-get install -y libeigen3-dev` (headers under `/usr/include/eigen3`)
+  - CentOS / openEuler / RHEL: `sudo yum install -y eigen3-devel` (or `dnf`)
+  - Offline: preload the pinned Eigen 3.4.0 archive as `${CANN_3RD_LIB_PATH}/eigen-3.4.0.tar.gz`, or pass `-DEIGEN3_INCLUDE_DIR=/path/to/eigen3` when configuring; if neither local headers nor a local archive is available, CMake attempts to download it from GitCode.
+  - Without Eigen3 and without a local archive/network access, configuration fails because Eigen3 cannot be found (the build reports a compile/configuration error).
+
+### Build and run
 
 ```bash
-source /usr/local/Ascend/ascend-toolkit/latest/set_env.sh
-bash build.sh --soc=ascend950 --ops=spmv_op --run
-# For arch22 use --soc=ascend910b or --soc=ascend910_93.
+# Choose --soc for the actual device: ascend910b for Atlas A2, ascend910_93 for Atlas A3, ascend950 for Ascend 950
+bash build.sh --soc=ascend910b --ops=spmv_op --run
 ```
 
-Run `spmv_op_test` from the test output directory containing `spmv_op_test.csv`.
-Use `--gtest_list_tests` to inspect the collected cases and
+> `--soc` must match the actual device (build.sh supports `ascend910b` / `ascend910_93` / `ascend950` / `ascend310p`; `ascend910` is not a valid value). If `--soc` is omitted, build.sh defaults to `ascend910b3`.
+
+`--run` builds and runs the tests, then prints a `Test Summary:` block, for example:
+
+```text
+Test Summary:
+  Passed:  1 - spmv_op
+  Skipped: 0 -
+  Failed:  0 -
+```
+
+You can also run `./spmv_op_test` directly from the test output directory containing `spmv_op_test.csv` (for example `build/test/spmv_op`); the direct run only prints the GoogleTest result and does not print the `build.sh` `Test Summary:` block. Use `--gtest_list_tests` to inspect the collected cases and
 `--gtest_output=json:correctness.json` to save results. Enable optional sampling explicitly:
 
 ```bash

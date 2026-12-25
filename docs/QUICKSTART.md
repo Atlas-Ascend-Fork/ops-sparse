@@ -56,9 +56,11 @@ Self-extractable archive "cann-910b-ops-sparse-${cann_version}_linux-${arch}.run
 直接调用 CMake 时使用 `-DCANN_3RD_LIB_PATH=/opt/ops-sparse-deps`，或用
 `-DFETCHCONTENT_SOURCE_DIR_MAKESELF=/opt/makeself` 指定完整的 makeself 源码目录。
 
-必需 Eigen3 的测试优先使用显式路径或本地安装。可将仓库指定的 Eigen 3.4.0
-归档预置为 `${CANN_3RD_LIB_PATH}/eigen-3.4.0.tar.gz`，供多个干净构建复用。
-本地归档与在线下载使用相同的 SHA256 校验，校验失败时配置报错。未找到本地
+部分测试（如 `spmv_op`、`cube_spmm_1d`）必需 Eigen3 (>= 3.3)。建议优先安装本地 Eigen3，
+例如 Ubuntu/Debian 执行 `sudo apt-get install -y libeigen3-dev`，CentOS/openEuler/RHEL 执行
+`sudo yum install -y eigen3-devel`，也可通过 `-DEIGEN3_INCLUDE_DIR=/path/to/eigen3` 指定头文件目录。
+也可将仓库指定的 Eigen 3.4.0 归档预置为 `${CANN_3RD_LIB_PATH}/eigen-3.4.0.tar.gz`，供多个
+干净构建复用；本地归档与在线下载使用相同的 SHA256 校验，校验失败时配置报错。未找到本地
 依赖或归档时才从 GitCode 下载。可选 Eigen3 测试仍只查找本地安装。
 
 ### 2. 安装Spmv算子包

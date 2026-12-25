@@ -296,18 +296,39 @@ ALG1 值更新指修改原 CSR values 缓冲内容，不承诺替换数据指针
 
 ## 构建与运行测试
 
-在对应设备加载 CANN 环境后，通过仓库入口构建并执行测试：
+### 依赖与环境
+
+- 已安装并加载与目标 SoC 匹配的 CANN 环境：
+
+  ```bash
+  source /usr/local/Ascend/ascend-toolkit/latest/set_env.sh
+  ```
+
+- **Eigen3（>= 3.3）**：`test/spmv_op/CMakeLists.txt` 声明了 `EIGEN_REQUIRED`，构建 `spmv_op_test` 需要 Eigen3 头文件（header-only）。常用安装方式：
+  - Ubuntu / Debian：`sudo apt-get install -y libeigen3-dev`（头文件位于 `/usr/include/eigen3`）
+  - CentOS / openEuler / RHEL：`sudo yum install -y eigen3-devel`（或 `dnf`）
+  - 离线环境：将仓库指定的 Eigen 3.4.0 归档预置为 `${CANN_3RD_LIB_PATH}/eigen-3.4.0.tar.gz`，或配置时通过 `-DEIGEN3_INCLUDE_DIR=/path/to/eigen3` 指定头文件目录；本地既无头文件又无归档时，CMake 会尝试从 GitCode 下载。
+  - 未安装 Eigen3 且无本地归档/无法联网时，配置阶段会因找不到 Eigen3 而失败（表现为编译/构建报错）。
+
+### 编译与运行
 
 ```bash
-source /usr/local/Ascend/ascend-toolkit/latest/set_env.sh
-bash build.sh --soc=ascend950 --ops=spmv_op --run
-# arch22 设备使用 --soc=ascend910b 或 --soc=ascend910_93。
+# 按实际设备选择 --soc：Atlas A2 用 ascend910b，Atlas A3 用 ascend910_93，Ascend 950 用 ascend950
+bash build.sh --soc=ascend910b --ops=spmv_op --run
 ```
 
-在包含 `spmv_op_test.csv` 的测试产物目录运行 `spmv_op_test`。
-使用 `--gtest_list_tests` 查看当前构建收集的用例，
-使用 `--gtest_output=json:correctness.json` 保存回归结果。
-可选性能采样需显式启用：
+> `--soc` 必须与实际设备匹配（build.sh 支持 `ascend910b` / `ascend910_93` / `ascend950` / `ascend310p`，`ascend910` 不是合法取值）；未传 `--soc` 时 `build.sh` 默认使用 `ascend910b3`。
+
+`--run` 会编译并运行测试，结束后输出 `Test Summary:` 汇总，例如：
+
+```text
+Test Summary:
+  Passed:  1 - spmv_op
+  Skipped: 0 -
+  Failed:  0 -
+```
+
+也可以进入包含 `spmv_op_test.csv` 的测试产物目录（如 `build/test/spmv_op`）直接运行 `./spmv_op_test`；直接运行只输出 GoogleTest 自身结果，不打印 `build.sh` 的 `Test Summary:` 汇总。使用 `--gtest_list_tests` 查看当前构建收集的用例，使用 `--gtest_output=json:correctness.json` 保存回归结果。可选性能采样需显式启用：
 
 ```bash
 SPMV_OP_BENCHMARK=1 ./spmv_op_test --gtest_filter='SpMVOpBenchmark.*' \

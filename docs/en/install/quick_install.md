@@ -116,6 +116,7 @@ The basic dependencies of this project are as follows; make sure the version req
 - make
 - patch
 - googletest (a dependency only when running tests; recommended version [release-1.11.0](https://github.com/google/googletest/releases/tag/release-1.11.0))
+- eigen3 >= 3.3 (a dependency only when building/running tests that require Eigen, such as spmv_op and cube_spmm_1d; header-only; install with `sudo apt-get install -y libeigen3-dev` or `sudo yum install -y eigen3-devel`, or specify via `-DEIGEN3_INCLUDE_DIR=/path/to/eigen3` or `${CANN_3RD_LIB_PATH}/eigen-3.4.0.tar.gz`)
 
 The above dependencies can be installed with one click using the project script. The steps are as follows:
 

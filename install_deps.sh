@@ -524,6 +524,53 @@ install_patch() {
     install_command patch
 }
 
+is_eigen_installed() {
+    local candidates=("/usr/include/eigen3" "/usr/local/include/eigen3"
+        "/opt/homebrew/include/eigen3" "$HOME/.local/include/eigen3")
+    if [[ -n "${EIGEN3_INCLUDE_DIR:-}" ]]; then
+        candidates+=("${EIGEN3_INCLUDE_DIR}")
+    fi
+    local dir macros version
+    for dir in "${candidates[@]}"; do
+        macros="${dir}/Eigen/src/Core/util/Macros.h"
+        if [[ ! -f "${dir}/Eigen/Eigen" || ! -f "${macros}" ]]; then
+            continue
+        fi
+        version=$(awk '
+            $1 == "#define" && $2 == "EIGEN_WORLD_VERSION" { w = $3 }
+            $1 == "#define" && $2 == "EIGEN_MAJOR_VERSION" { ma = $3 }
+            $1 == "#define" && $2 == "EIGEN_MINOR_VERSION" { mi = $3 }
+            END { if (w != "" && ma != "" && mi != "") print w "." ma "." mi }
+        ' "${macros}")
+        if [[ -n "${version}" ]] && version_ge "${version}" "3.3"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+install_eigen() {
+    echo -e "\n==== Checking Eigen3 ===="
+    if is_eigen_installed; then
+        echo "Eigen3 has been installed"
+        return
+    fi
+    echo "Installing Eigen3..."
+    case "$OS" in
+        debian) sudo $PKG_MANAGER install -y libeigen3-dev || true ;;
+        rhel|euler) sudo $PKG_MANAGER install -y eigen3-devel || true ;;
+        macos) brew install eigen || true ;;
+    esac
+    if is_eigen_installed; then
+        echo "Eigen3 installed successfully"
+    else
+        EIGEN_MISSING=true
+        echo "Warning: Eigen3 >= 3.3 was not installed automatically; tests such as spmv_op and cube_spmm_1d require Eigen3."
+        echo "  Install it manually (e.g. 'sudo apt-get install -y libeigen3-dev' or 'sudo yum install -y eigen3-devel'),"
+        echo "  or set EIGEN3_INCLUDE_DIR / preload \${CANN_3RD_LIB_PATH}/eigen-3.4.0.tar.gz."
+    fi
+}
+
 check_dependencies_silent() {
     local args=("$@")
     local check_pkgz="false"
@@ -616,8 +663,12 @@ main() {
     install_pigz
     install_dos2unix
     install_patch
+    install_eigen
 
     echo -e "===================================================="
+    if [[ "${EIGEN_MISSING:-false}" == "true" ]]; then
+        echo "Warning: Eigen3 is missing; Eigen-required tests (spmv_op, cube_spmm_1d) cannot be built."
+    fi
     if [[ "${PIGZ_SKIPPED:-false}" == "true" ]]; then
         local install_hint
         case "$OS" in
@@ -629,6 +680,8 @@ main() {
                 ;;
         esac
         echo "All mandatory dependencies installed successfully! (pigz skipped, run '$install_hint' to install manually)"
+    elif [[ "${EIGEN_MISSING:-false}" == "true" ]]; then
+        echo "Dependencies installed with warnings: Eigen3 is missing (see the hint above)."
     else
         echo "All dependencies installed successfully!"
     fi

@@ -56,7 +56,10 @@ You can use the `CANN_3RD_LIB_PATH` environment variable to specify the external
 When invoking CMake directly, use `-DCANN_3RD_LIB_PATH=/opt/ops-sparse-deps`, or use
 `-DFETCHCONTENT_SOURCE_DIR_MAKESELF=/opt/makeself` to specify the full makeself source directory.
 
-Tests that require Eigen3 first use explicit paths or a local installation. Preload the pinned Eigen 3.4.0
+Some tests (such as `spmv_op` and `cube_spmm_1d`) require Eigen3 (>= 3.3). Prefer a local Eigen3
+installation: on Ubuntu/Debian run `sudo apt-get install -y libeigen3-dev`, and on
+CentOS/openEuler/RHEL run `sudo yum install -y eigen3-devel`; alternatively point CMake at local
+headers with `-DEIGEN3_INCLUDE_DIR=/path/to/eigen3`. You can also preload the pinned Eigen 3.4.0
 archive as `${CANN_3RD_LIB_PATH}/eigen-3.4.0.tar.gz` to reuse it across clean builds.
 Local archives use the same SHA256 verification as downloads, and an invalid hash fails configuration.
 The GitCode download is used when neither local headers nor an archive is available.
