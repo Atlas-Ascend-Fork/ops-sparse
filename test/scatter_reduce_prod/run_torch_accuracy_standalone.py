@@ -57,11 +57,14 @@ def _scan_trace_events(events):
         meta = ev.get("args", {}) or {}
         name = str(ev.get("name", "")).lower().replace(" ", "")
         tt = str(meta.get("Task Type", "")).lower()
-        if cat in valid_cats or tt in valid_tts:
+        if "memcpy" in name + cat + tt:
+            direction = name + cat.replace(" ", "") + json.dumps(meta).lower().replace(" ", "")
+            if any(x in direction for x in copy_dirs):
+                host_copies.append(ev.get("name"))
+            else:
+                LOGGER.info("Excluded copy event from compute kernels: %s", ev.get("name"))
+        elif cat in valid_cats or tt in valid_tts:
             kernels.append(ev.get("name"))
-        direction = name + json.dumps(meta).lower().replace(" ", "")
-        if "memcpy" in name + cat + tt and any(x in direction for x in copy_dirs):
-            host_copies.append(ev.get("name"))
     return kernels, host_copies
 
 

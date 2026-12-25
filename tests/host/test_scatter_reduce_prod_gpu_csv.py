@@ -33,6 +33,18 @@ def load_script(name):
     return module
 
 
+class RouteTraceTest(unittest.TestCase):
+    def test_copy_events_are_not_compute_kernels(self):
+        scan = vars(load_script("run_torch_accuracy_standalone"))["_scan_trace_events"]
+        copy = {"cat": "kernel", "name": "Memcpy D2D"}
+        with self.assertLogs("run_torch_accuracy_standalone", level="INFO") as logs:
+            self.assertEqual(scan([copy]), ([], []))
+        self.assertIn("Memcpy D2D", logs.output[0])
+        kernel = {"cat": "ai_vector_core", "name": "scatter"}
+        host = {"cat": "Memcpy DtoH", "name": "copy"}
+        self.assertEqual(scan([copy, kernel, host]), (["scatter"], ["copy"]))
+
+
 class GpuCsvBomTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
