@@ -204,7 +204,13 @@ void BuildDnMatView(const struct aclsparseDnMatDescr *dnInner, struct S2DDnMatVi
 
 aclsparseStatus_t ToAclStatus(S2DStatus st)
 {
-    return (st == S2D_STATUS_SUCCESS) ? ACL_SPARSE_STATUS_SUCCESS : ACL_SPARSE_STATUS_INVALID_VALUE;
+    if (st == S2D_STATUS_SUCCESS) {
+        return ACL_SPARSE_STATUS_SUCCESS;
+    }
+    if (st == S2D_STATUS_INTERNAL_ERROR) {
+        return ACL_SPARSE_STATUS_INTERNAL_ERROR;
+    }
+    return ACL_SPARSE_STATUS_INVALID_VALUE;
 }
 
 // ---------------------------------------------------------------------------

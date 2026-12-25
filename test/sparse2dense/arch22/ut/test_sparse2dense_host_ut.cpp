@@ -31,6 +31,7 @@
 //      不匹配 + 全等放行 + uint64/int64 类型安全收敛边界）；
 //   ⑪ 未声明 alias 区间重叠防护（同址 values/primary/secondary × dense + 部分重叠
 //      双向 + ld padding 区相交 + 相邻不重叠不误拒）。
+//   ⑫ D2H 失败路径守卫（#719 回归）：拷贝失败仍同步流、同步失败保留 pinned 缓冲。
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -754,6 +755,61 @@ TEST(Sparse2DenseF3ChainTest, RejectLeavesMatBUnpolluted)  // mock 层「matB �
     for (const uint8_t byte : w.dense) {
         ASSERT_EQ(byte, 0xA5U);
     }
+}
+
+// ---------------------------------------------------------------------------
+// ⑫ D2H 失败路径守卫（#719 回归）：CopyInputsAndSync 任一路拷贝失败时仍先
+//   同步流（在途 DMA 不得写入已回收缓冲）；同步无法确认完成时保留 pinned
+//   校验缓冲（cleanupSafe=false → 调用方不 aclrtFreeHost），同步成功则照常回收。
+//   注入形态：首段 primary D2H 成功（其 DMA 在途）、次段 secondary 入队失败。
+// ---------------------------------------------------------------------------
+TEST(Sparse2DenseF3FailPathTest, CopyFailureStillSynchronizesStream)
+{
+    s2d_ut_mock::ResetLogs();
+    SpView a = MakeSp(S2D_FORMAT_CSR, S2D_INDEX_BASE_ZERO, ACL_FLOAT, {0, 2, 4}, {0, 0, 1, 2});
+    DnView b = MakeDn(2, 3, 3, S2D_LAYOUT_ROW, ACL_FLOAT);
+    s2d_ut_mock::FailNextMemcpy(1, 1);  // 首路 primary D2H 成功（DMA 在途）、次路 secondary 入队失败
+    // 运行期入队失败应返回 INTERNAL_ERROR，不能与入参非法（INVALID_VALUE）混淆
+    EXPECT_EQ(Sparse2DenseValidateF3(&s_dummyStream, &a.view, &b.view), S2D_STATUS_INTERNAL_ERROR);
+    // 首段 D2H 已发出（在途 DMA 存在）：拷贝记录须恰含 primary 一段
+    ASSERT_EQ(s2d_ut_mock::MemcpyLog().size(), 1UL) << "首段 D2H 应先成功发出并记账";
+    // 失败路径必须仍同步流：先前已入队的 DMA 可能仍在写校验缓冲
+    const auto &syncs = s2d_ut_mock::SyncStreamLog();
+    ASSERT_FALSE(syncs.empty()) << "拷贝失败路径未同步流（在途 DMA 可能写入已回收缓冲）";
+    EXPECT_EQ(syncs.back().result, ACL_SUCCESS);
+    // 同步必须作用在入参传入的目标流上，且发生在已入队的 D2H 之后
+    EXPECT_EQ(syncs.back().stream, static_cast<void *>(&s_dummyStream));
+    EXPECT_GT(syncs.back().seq, s2d_ut_mock::MemcpyLog().front().seq)
+        << "同步流须在 D2H 入队之后发起";
+    // 同步成功 → 可确认 DMA 完成 → 校验缓冲应被回收（不误留）
+    ASSERT_FALSE(s2d_ut_mock::HostAllocLog().empty());
+    const void *buf = s2d_ut_mock::HostAllocLog().back().ptr;
+    const auto &frees = s2d_ut_mock::FreeHostLog();
+    EXPECT_NE(std::find(frees.begin(), frees.end(), buf), frees.end())
+        << "同步成功后校验缓冲应被回收";
+}
+
+TEST(Sparse2DenseF3FailPathTest, SyncFailureRetainsHostBuffer)
+{
+    s2d_ut_mock::ResetLogs();
+    SpView a = MakeSp(S2D_FORMAT_CSR, S2D_INDEX_BASE_ZERO, ACL_FLOAT, {0, 2, 4}, {0, 0, 1, 2});
+    DnView b = MakeDn(2, 3, 3, S2D_LAYOUT_ROW, ACL_FLOAT);
+    s2d_ut_mock::FailNextMemcpy(1, 1);  // 首路 primary D2H 成功（DMA 在途）、次路 secondary 入队失败
+    s2d_ut_mock::SetSyncStreamFail(true);  // 同步亦失败：无法确认 DMA 是否完成
+    // 运行期同步失败同样返回 INTERNAL_ERROR，而非 INVALID_VALUE
+    EXPECT_EQ(Sparse2DenseValidateF3(&s_dummyStream, &a.view, &b.view), S2D_STATUS_INTERNAL_ERROR);
+    ASSERT_FALSE(s2d_ut_mock::SyncStreamLog().empty());
+    EXPECT_NE(s2d_ut_mock::SyncStreamLog().back().result, ACL_SUCCESS);
+    EXPECT_EQ(s2d_ut_mock::SyncStreamLog().back().stream, static_cast<void *>(&s_dummyStream));
+    EXPECT_GT(s2d_ut_mock::SyncStreamLog().back().seq, s2d_ut_mock::MemcpyLog().front().seq);
+    // 同步无法确认完成 → 必须保留 pinned 校验缓冲（释放会与在途 DMA 写竞争 → UAF）
+    ASSERT_FALSE(s2d_ut_mock::HostAllocLog().empty());
+    void *buf = s2d_ut_mock::HostAllocLog().back().ptr;
+    const auto &frees = s2d_ut_mock::FreeHostLog();
+    EXPECT_EQ(std::find(frees.begin(), frees.end(), buf), frees.end())
+        << "同步失败无法确认 DMA 完成时，校验缓冲不得被回收";
+    // 断言结束后显式回收该用例遗留的桩分配，避免泄漏检测流水线报错
+    ASSERT_EQ(aclrtFreeHost(buf), ACL_SUCCESS);
 }
 
 // ---------------------------------------------------------------------------

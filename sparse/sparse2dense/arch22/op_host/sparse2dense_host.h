@@ -55,6 +55,7 @@
 enum S2DStatus {
     S2D_STATUS_SUCCESS = 0,
     S2D_STATUS_INVALID_VALUE = 1,  // 参数/描述符/坐标/溢出校验失败（对应 ACL_SPARSE_STATUS_INVALID_VALUE）
+    S2D_STATUS_INTERNAL_ERROR = 2,  // 运行期 D2H 入队/同步等内部操作失败（对应 ACL_SPARSE_STATUS_INTERNAL_ERROR）
 };
 
 // ---------------------------------------------------------------------------
@@ -126,6 +127,8 @@ S2DStatus Sparse2DenseCheckShapeConsistency(uint64_t sparseRows, uint64_t sparse
 // aclrtMemcpyAsync（D2H，handle 绑定 stream）拷至 Host 校验缓冲并同步，随后校验
 // offsets 单调不减、anchor 锚定语义、坐标 base 换算后落在 [0,rows)×[0,cols)（重复合法）。
 // nnz=0 时守卫：跳过空 vector 的 D2H/memcpy（values/secondary data 可空）。
+// 校验不通过返回 S2D_STATUS_INVALID_VALUE；运行期 D2H 入队/同步失败返回
+// S2D_STATUS_INTERNAL_ERROR（与参数错误区分）。
 S2DStatus Sparse2DenseValidateF3(void *stream, const struct S2DSpMatView *matA, const struct S2DDnMatView *matB);
 
 // 数据校验链记忆化入口：以设备侧 hash 守卫内核

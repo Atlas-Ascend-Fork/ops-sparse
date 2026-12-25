@@ -560,6 +560,7 @@ extern "C" S2DStatus Sparse2DenseValidateF3(void *stream, const struct S2DSpMatV
         bool cleanupSafe = true;
         if (!CopyInputsAndSync(stream, hostBuf, matA, primaryBytes, secondaryBytes, primary, secondary,
             cleanupSafe)) {
+            status = S2D_STATUS_INTERNAL_ERROR;  // 运行期 D2H 入队/同步失败，区别于参数非法
             if (!cleanupSafe) {
                 hostBuf = nullptr;  // DMA may still be in flight; retain buffer rather than free it.
             }
