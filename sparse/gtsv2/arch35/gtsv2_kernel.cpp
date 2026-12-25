@@ -30,6 +30,7 @@
  * SIMT 层:     Gtsv2SimtCompute → Gtsv2ProcessOneRhs
  */
 
+#include <cfloat>
 #include <cstdint>
 #include "kernel_operator.h"
 #include "simt_api/asc_simt.h"
@@ -42,6 +43,27 @@
 static __simt_callee__ inline float Gtsv2Fabsf(float x)
 {
     return x < 0.0f ? -x : x;
+}
+
+struct Gtsv2ReducedRow {
+    float d;
+    float du;
+    float b;
+};
+
+static __simt_callee__ inline Gtsv2ReducedRow Gtsv2ReduceRow(float sourceD, float sourceB, float nextDu, float mult,
+                                                             float storeDu, float storeB)
+{
+    float nextD = sourceD - mult * storeDu;
+    float nextB = sourceB - mult * storeB;
+    if (Gtsv2Fabsf(nextD) > FLT_MAX || Gtsv2Fabsf(nextB) > FLT_MAX) {
+        // Recompute the entire reduced equation at half scale. With finite
+        // inputs and |mult| <= 1, each difference now fits in FP32.
+        nextD = 0.5f * sourceD - mult * (0.5f * storeDu);
+        nextB = 0.5f * sourceB - mult * (0.5f * storeB);
+        nextDu *= 0.5f;
+    }
+    return {nextD, nextDu, nextB};
 }
 
 // ---------------------------------------------------------------------------
@@ -83,9 +105,7 @@ __simt_callee__ inline void Gtsv2ForwardSweep(
     __gm__ float *BGm, __gm__ float *wsGm, int32_t m, int64_t colOff, int64_t wsOff)
 {
     // Initialize pivot registers (row 0)
-    float pivot_d = dGm[0];            // d'[0] = d[0]
-    float pivot_du = duGm[0];          // du'[0] = du[0]
-    float pivot_b = BGm[colOff];       // b'[0] = b[0]
+    Gtsv2ReducedRow pivot{dGm[0], duGm[0], BGm[colOff]};
 
     // Pre-read row 1
     float cur_d = dGm[1];              // d[1] (original)
@@ -96,29 +116,30 @@ __simt_callee__ inline void Gtsv2ForwardSweep(
         float dl_i = dlGm[i];          // always read original from GM
 
         // Row i-1 final state + row i next-pivot state
-        float storeD, storeDu, storeDu2, storeB, nextD, nextDu, nextB;
+        float storeD, storeDu, storeDu2, storeB, nextDu;
+        float mult, sourceD, sourceB;
 
-        if (Gtsv2Fabsf(pivot_d) >= Gtsv2Fabsf(dl_i)) {
+        if (Gtsv2Fabsf(pivot.d) >= Gtsv2Fabsf(dl_i)) {
             // —— No swap: standard Thomas forward step ——
-            float mult = dl_i / pivot_d;
-            storeD = pivot_d;                      // d'[i-1] unchanged
-            storeDu = pivot_du;                     // du'[i-1] unchanged
+            mult = dl_i / pivot.d;
+            storeD = pivot.d;                       // d'[i-1] unchanged
+            storeDu = pivot.du;                     // du'[i-1] unchanged
             storeDu2 = 0.0f;                        // no fill-in on 2nd super-diagonal
-            storeB = pivot_b;                       // b'[i-1] unchanged
-            nextD = cur_d - mult * pivot_du;        // d'[i]
+            storeB = pivot.b;                       // b'[i-1] unchanged
+            sourceD = cur_d;
+            sourceB = cur_b;
             nextDu = cur_du;                        // du'[i] = du[i] (unchanged)
-            nextB = cur_b - mult * pivot_b;         // b'[i]
         } else {
             // —— Swap rows i-1 and i ——
             // Row swap pushes old du[i] onto 2nd super-diagonal (du2) of row i-1.
-            float mult = pivot_d / dl_i;
+            mult = pivot.d / dl_i;
             storeD = dl_i;                          // d'[i-1] = dl[i] (new pivot)
             storeDu = cur_d;                        // du'[i-1] = old d[i]
             storeDu2 = cur_du;                      // du2'[i-1] = old du[i] (FILL-IN)
             storeB = cur_b;                         // b'[i-1] = old b'[i] (swapped)
-            nextD = pivot_du - mult * cur_d;        // d'[i]
+            sourceD = pivot.du;
+            sourceB = pivot.b;
             nextDu = -mult * cur_du;                // du'[i] = FILL-IN (1st super-diagonal)
-            nextB = pivot_b - mult * cur_b;         // b'[i]
         }
 
         // Store row i-1 final state (step i+1 won't modify row i-1)
@@ -128,9 +149,7 @@ __simt_callee__ inline void Gtsv2ForwardSweep(
         BGm[colOff + (i - 1)] = storeB;             // b'[i-1]
 
         // Advance: row i becomes next pivot
-        pivot_d = nextD;
-        pivot_du = nextDu;
-        pivot_b = nextB;
+        pivot = Gtsv2ReduceRow(sourceD, sourceB, nextDu, mult, storeDu, storeB);
 
         // Pre-read row i+1 (if within bounds)
         if (i + 1 < m) {
@@ -141,10 +160,10 @@ __simt_callee__ inline void Gtsv2ForwardSweep(
     }
 
     // Store last row (row m-1): d'/du'/du2' to workspace, b' to GM
-    wsGm[wsOff + (m - 1)] = pivot_d;                // wsD[m-1] = d'[m-1]
-    wsGm[wsOff + m + (m - 1)] = pivot_du;           // wsDu[m-1] = du[m-1] (user-constrained 0, unused in backward)
-    wsGm[wsOff + 2LL * m + (m - 1)] = 0.0f;           // wsDu2[m-1] = 0 (no 2nd super-diagonal)
-    BGm[colOff + (m - 1)] = pivot_b;                // b'[m-1] (供 Backward 读取)
+    wsGm[wsOff + (m - 1)] = pivot.d;        // wsD[m-1] = d'[m-1]
+    wsGm[wsOff + m + (m - 1)] = pivot.du;   // wsDu[m-1] = du[m-1] (user-constrained 0, unused in backward)
+    wsGm[wsOff + 2LL * m + (m - 1)] = 0.0f; // wsDu2[m-1] = 0 (no 2nd super-diagonal)
+    BGm[colOff + (m - 1)] = pivot.b;        // b'[m-1] (供 Backward 读取)
 }
 
 // ---- Phase 2: Backward substitution ----

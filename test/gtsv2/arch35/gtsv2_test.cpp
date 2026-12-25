@@ -394,6 +394,29 @@ TEST_P(Gtsv2Test, Gtsv2Success) {
     VerifyPrecisionResult(p, B_host, tri, npuResult, m, n, ldb);
 }
 
+// The first elimination produces 5*s/4, outside FP32, even though the
+// input and the exact solution of each system are representable.
+TEST(Gtsv2Numerics, LargeFinitePivotUpdates)
+{
+    AclEnvScope env;
+    HandleManager handle;
+    constexpr float s = 0x1.cp127f;
+    constexpr int m = 3;
+    auto check = [&](const std::vector<float>& dl, const std::vector<float>& d, const std::vector<float>& du,
+                     const std::vector<float>& rhs, float x0) {
+        auto result = Gtsv2Npu(handle, env.stream(), dl, d, du, rhs, m, 1, m);
+        ASSERT_EQ(result.bufferSizeRet, ACL_SPARSE_STATUS_SUCCESS);
+        ASSERT_EQ(result.computeRet, ACL_SPARSE_STATUS_SUCCESS);
+        ASSERT_EQ(result.X.size(), static_cast<size_t>(m));
+        EXPECT_NEAR(result.X[0], x0, 1.0e-6f);
+        EXPECT_NEAR(result.X[1], 0.5f, 1.0e-6f);
+        EXPECT_NEAR(result.X[2], 0.5f, 1.0e-6f);
+    };
+    check({0, -0.5f * s, -0.25f * s}, {s, s, s}, {0.5f * s, 0.25f * s, 0}, {0, 0.75f * s, 0.375f * s}, -0.25f);
+    // Row interchange also introduces a second superdiagonal.
+    check({0, s, 0.25f * s}, {0.5f * s, -0.5f * s, s}, {s, 0.25f * s, 0}, {0.625f * s, 0.125f * s, 0.625f * s}, 0.25f);
+}
+
 // ============================================================================
 // Parameterized test instantiation from CSV
 // ============================================================================
