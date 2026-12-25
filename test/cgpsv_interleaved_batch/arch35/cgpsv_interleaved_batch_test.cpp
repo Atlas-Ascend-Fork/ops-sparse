@@ -618,6 +618,64 @@ TEST_F(CgpsvInterleavedBatchContractTest, SingleRowHugeNumeratorStaysFinite)
     EXPECT_NEAR(static_cast<double>(run.x[0].imag) / magnitude, 0.0, 1e-5);
 }
 
+// Finite components whose sum real + imag overflows FP32 must still stay exact without
+// mis-triggering the overflow slow path (e.g., A = I, rhs = [1, 1, 2^127 + 2^127i]).
+TEST_F(CgpsvInterleavedBatchContractTest, IdentityHugeEqualComponentsStaysExact)
+{
+    const float magnitude = std::ldexp(1.0f, 127);
+    const PentadiagMatrixC a = makeIdentityPentadiagC(3, 1);
+    const std::vector<Complex64> rhs{MakeComplex64(1.0f, 0.0f), MakeComplex64(1.0f, 0.0f),
+                                     MakeComplex64(magnitude, magnitude)};
+    const CgpsvRun run = RunCgpsvInterleavedBatch(handle_->get(), env_->stream(), 0, a, rhs);
+    ASSERT_NO_FATAL_FAILURE(ExpectSuccessfulRun("identity_huge_equal_components", run));
+    ASSERT_EQ(run.x.size(), 3u);
+    for (size_t i = 0; i < rhs.size(); ++i) {
+        EXPECT_FLOAT_EQ(run.x[i].real, rhs[i].real) << "row=" << i;
+        EXPECT_FLOAT_EQ(run.x[i].imag, rhs[i].imag) << "row=" << i;
+    }
+}
+
+// Exercises the m >= 3 backward-substitution overflow recovery path on device:
+// du[1] * x[2] = 2^20 * 2^120 = 2^140 overflows FP32 while x[1] = -2^40 is finite.
+TEST_F(CgpsvInterleavedBatchContractTest, MultiRowBackwardSubOverflowStaysFinite)
+{
+    PentadiagMatrixC a = NewPentadiagC(3, 1);
+    a.d[0] = MakeComplex64(1.0f, 0.0f);
+    a.d[1] = MakeComplex64(std::ldexp(1.0f, 100), 0.0f);
+    a.d[2] = MakeComplex64(std::ldexp(1.0f, -100), 0.0f);
+    a.du[1] = MakeComplex64(std::ldexp(1.0f, 20), 0.0f);
+    const std::vector<Complex64> rhs{MakeComplex64(3.0f, -2.0f), MakeComplex64(0.0f, 0.0f),
+                                     MakeComplex64(std::ldexp(1.0f, 20), 0.0f)};
+    const CgpsvRun run = RunCgpsvInterleavedBatch(handle_->get(), env_->stream(), 0, a, rhs);
+    ASSERT_NO_FATAL_FAILURE(ExpectSuccessfulRun("multi_row_backsub_overflow", run));
+    ASSERT_EQ(run.x.size(), 3u);
+    EXPECT_NEAR(run.x[0].real, 3.0f, 1e-5f);
+    EXPECT_NEAR(run.x[0].imag, -2.0f, 1e-5f);
+    EXPECT_NEAR(static_cast<double>(run.x[1].real) / std::ldexp(1.0, 40), -1.0, 1e-5);
+    EXPECT_NEAR(static_cast<double>(run.x[1].imag), 0.0, 1e-5);
+    EXPECT_NEAR(static_cast<double>(run.x[2].real) / std::ldexp(1.0, 120), 1.0, 1e-5);
+    EXPECT_NEAR(static_cast<double>(run.x[2].imag), 0.0, 1e-5);
+}
+
+// Exercises Smith numerator overflow recovery in the m >= 3 backward-substitution path on device.
+TEST_F(CgpsvInterleavedBatchContractTest, MultiRowSmithNumeratorOverflowStaysFinite)
+{
+    PentadiagMatrixC a = NewPentadiagC(3, 1);
+    a.d[0] = MakeComplex64(1.0f, 0.0f);
+    a.d[1] = MakeComplex64(2.0f, 2.0f);
+    a.d[2] = MakeComplex64(std::ldexp(1.0f, -120), 0.0f);
+    a.du[1] = MakeComplex64(1.0f, 0.0f);
+    const std::vector<Complex64> rhs{MakeComplex64(5.0f, 1.0f), MakeComplex64(0.0f, 0.0f),
+                                     MakeComplex64(-192.0f, -192.0f)};
+    const CgpsvRun run = RunCgpsvInterleavedBatch(handle_->get(), env_->stream(), 0, a, rhs);
+    ASSERT_NO_FATAL_FAILURE(ExpectSuccessfulRun("multi_row_smith_overflow", run));
+    ASSERT_EQ(run.x.size(), 3u);
+    EXPECT_NEAR(run.x[0].real, 5.0f, 1e-5f);
+    EXPECT_NEAR(run.x[0].imag, 1.0f, 1e-5f);
+    EXPECT_NEAR(static_cast<double>(run.x[1].real) / std::ldexp(1.5, 126), 1.0, 1e-5);
+    EXPECT_NEAR(static_cast<double>(run.x[1].imag) / std::ldexp(1.5, 126), 0.0, 1e-5);
+}
+
 // Multiplying every equation of a longer system by the same huge factor triggers the
 // equation scaling on all rows and must leave the solution unchanged.
 TEST_F(CgpsvInterleavedBatchContractTest, AllEquationsScaledByAHugeFactor)
