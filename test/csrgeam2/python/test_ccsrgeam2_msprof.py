@@ -15,18 +15,40 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 
-try:
-    from normalize_ccsrgeam2_msprof import normalize
-except ModuleNotFoundError as _exc:
-    # normalize_ccsrgeam2_msprof imports the official ATK harness
-    # (performance.kernel) from the externally provided task_materials tree
-    # (normalize_ccsrgeam2_msprof.py:27-29). Without that tree keep the module
-    # importable and skip like the sibling ATK fixtures do, instead of failing
-    # collection for anyone running pytest over test/csrgeam2/python/.
-    if not (_exc.name or "").startswith("performance"):
-        raise
-    normalize = None
+
+def _load_normalize():
+    try:
+        from normalize_ccsrgeam2_msprof import normalize as normalize_impl
+    except ModuleNotFoundError as exc:
+        # Only the external ATK harness is optional. Surface broken imports inside it.
+        if exc.name not in {"performance", "performance.kernel"}:
+            raise
+        return None
+    return normalize_impl
+
+
+normalize = _load_normalize()
+
+
+class TestMsprofImport(unittest.TestCase):
+    def test_missing_harness_allows_skip(self):
+        for name in ("performance", "performance.kernel"):
+            with self.subTest(name=name), patch(
+                "builtins.__import__", side_effect=ModuleNotFoundError(name=name)
+            ):
+                self.assertIsNone(_load_normalize())
+
+    def test_missing_transitive_dependency_is_not_skipped(self):
+        for name in ("performance_extra_fixture", "performance.helper", "other_fixture"):
+            error = ModuleNotFoundError(name=name)
+            with self.subTest(name=name), patch(
+                "builtins.__import__", side_effect=error
+            ):
+                with self.assertRaises(ModuleNotFoundError) as caught:
+                    _load_normalize()
+                self.assertIs(caught.exception, error)
 
 
 class TestMsprofAttribution(unittest.TestCase):
