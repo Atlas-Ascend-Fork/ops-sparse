@@ -300,13 +300,16 @@ __aicore__ inline void SpltPruneGroupNVec(
         PipeBarrier<PIPE_V>();
     }
     Duplicate<float>(keepMaskUB, 1.0f, count);
-    PipeBarrier<PIPE_V>();
+    SetFlag<HardEvent::V_S>(0);
+    WaitFlag<HardEvent::V_S>(0);
     int32_t groups = count / groupSize;
     SpltPruneGroupNVecMask<T>(absUB, keepMaskUB, groups, groupSize);
     int32_t tailCount = count - groups * groupSize;
-    if (tailCount > 0) {
-        Duplicate<float>(keepMaskUB[groups * groupSize], 0.0f, tailCount);
+    for (int32_t t = 0; t < tailCount; ++t) {
+        keepMaskUB.SetValue(groups * groupSize + t, 0.0f);
     }
+    SetFlag<HardEvent::S_V>(0);
+    WaitFlag<HardEvent::S_V>(0);
     SpltPruneGroupNVecApply<T>(srcUB, absUB, keepMaskUB, base, count);
 }
 
@@ -342,7 +345,8 @@ __aicore__ inline void SpltPruneLoadRowBlockChunk(
     copyParams.dstStride = static_cast<uint32_t>(dstStrideBytes / SPLT_UB_ALIGN_BYTES);
     DataCopyPad(blkUB, aGM[static_cast<int64_t>(rowStart) * ld + colStart],
                 copyParams, padParams);
-    PipeBarrier<PIPE_MTE2>();
+    SetFlag<HardEvent::MTE2_S>(0);
+    WaitFlag<HardEvent::MTE2_S>(0);
 }
 
 // RowView ((N,ROW)/(T,COL)) UB->GM store: output keeps the input (order, ld)
@@ -621,6 +625,22 @@ __aicore__ inline void SpltPruneAlongRowTileCols(
 }
 
 template <typename T>
+__aicore__ inline void SpltSyncRowLoad(
+    bool isTile, int32_t curRows, int32_t tileSize, int32_t k, int32_t groupSize)
+{
+    if constexpr (std::is_same_v<T, __bf16> || std::is_same_v<T, int8_t>) {
+        SetFlag<HardEvent::MTE2_S>(0);
+        WaitFlag<HardEvent::MTE2_S>(0);
+    } else if ((isTile && curRows == tileSize) || (k < groupSize)) {
+        SetFlag<HardEvent::MTE2_S>(0);
+        WaitFlag<HardEvent::MTE2_S>(0);
+    } else {
+        SetFlag<HardEvent::MTE2_V>(0);
+        WaitFlag<HardEvent::MTE2_V>(0);
+    }
+}
+
+template <typename T>
 __aicore__ inline void SpltPruneAlongRowUnified(
     GlobalTensor<T>& aGM, GlobalTensor<T>& aOutGM,
     int32_t m, int32_t k, int32_t ld, int32_t pruneAlg,
@@ -653,7 +673,7 @@ __aicore__ inline void SpltPruneAlongRowUnified(
         copyParams.srcStride = static_cast<uint32_t>((ld - k) * sizeof(T));
         copyParams.dstStride = 0;
         DataCopyPad(blkUB, aGM[static_cast<int64_t>(rowStart) * ld], copyParams, padParams);
-        PipeBarrier<PIPE_MTE2>();
+        SpltSyncRowLoad<T>(isTile, curRows, TS, k, groupSize);
 
         if (isTile && curRows == TS) {
             // TILE: full TS×TS tiles + STRIP fallback for tail cols
