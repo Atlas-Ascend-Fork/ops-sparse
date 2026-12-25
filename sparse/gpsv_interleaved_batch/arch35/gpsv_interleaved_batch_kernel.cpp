@@ -66,6 +66,96 @@ __simt_callee__ inline void GpsvGivens(float pivot, float target, float& hyp, fl
     sn = scaledTarget * inverseNorm;
 }
 
+// IEEE-754 binary32 field layout shared by exponent extraction and power-of-two scaling.
+constexpr uint32_t kBinary32MantissaBits = 23U;
+constexpr int32_t kBinary32ExpBias = 127;
+constexpr uint32_t kBinary32ExpMask = 0xFFU;
+
+// Unbiased FP32 exponent of a positive magnitude.
+__simt_callee__ inline int32_t GpsvUnbiasedExp(float magnitude)
+{
+    return static_cast<int32_t>((__float_as_uint(magnitude) >> kBinary32MantissaBits) & kBinary32ExpMask) -
+           kBinary32ExpBias;
+}
+
+// Multiply by 2^(-shift) through normal FP32 powers of two only; large shifts never wrap.
+__simt_callee__ inline float GpsvScaleDownPow2(float value, int32_t shift)
+{
+    constexpr int32_t kMaxStepShift = 126;
+    while (shift > 0) {
+        const int32_t step = (shift > kMaxStepShift) ? kMaxStepShift : shift;
+        const float factor = __uint_as_float(
+            static_cast<uint32_t>(kBinary32ExpBias - step) << kBinary32MantissaBits);
+        value = value * factor;
+        shift -= step;
+    }
+    return value;
+}
+
+// Scale the product coeff*sol by 2^-shift on its larger-exponent factor only:
+// scaling a tiny coefficient (e.g. 2^-124) into the subnormal range would drop
+// the low mantissa bits carrying the only surviving difference after cancellation.
+__simt_callee__ inline float GpsvScaleProduct(float coeff, float sol, int32_t shift)
+{
+    if (fabsf(sol) >= fabsf(coeff)) {
+        return coeff * GpsvScaleDownPow2(sol, shift);
+    }
+    return GpsvScaleDownPow2(coeff, shift) * sol;
+}
+
+__simt_callee__ inline int32_t GpsvMaxTermExp(int32_t peakExp, float coeff, float sol)
+{
+    const float magC = fabsf(coeff);
+    const float magX = fabsf(sol);
+    if (magC > 0.0f && magX > 0.0f) {
+        const int32_t prodExp = GpsvUnbiasedExp(magC) + GpsvUnbiasedExp(magX);
+        return (prodExp > peakExp) ? prodExp : peakExp;
+    }
+    return peakExp;
+}
+
+// Back-substitution row (rhs - sum(coeff*solved))/diag. If all inputs are finite
+// but the plain evaluation overflows, rescale rhs, products and diagonal by 2^-shift
+// (quotient unchanged) and recompute; else keep the plain IEEE-754 result.
+__simt_callee__ inline float GpsvBackwardRowSolve(
+    float rhs, float diag,
+    float c1, float x1, float c2 = 0.0f, float x2 = 0.0f,
+    float c3 = 0.0f, float x3 = 0.0f, float c4 = 0.0f, float x4 = 0.0f)
+{
+    float val = rhs - c1 * x1;
+    val -= c2 * x2;
+    val -= c3 * x3;
+    val -= c4 * x4;
+    if (!isfinite(val) && isfinite(rhs) && isfinite(diag) &&
+        isfinite(c1) && isfinite(x1) && isfinite(c2) && isfinite(x2) &&
+        isfinite(c3) && isfinite(x3) && isfinite(c4) && isfinite(x4)) {
+        constexpr int32_t kTargetExp = 122;
+        constexpr int32_t kMinShift = 4;
+        int32_t peakExp = (fabsf(rhs) > 0.0f) ? GpsvUnbiasedExp(fabsf(rhs)) : -150;
+        peakExp = GpsvMaxTermExp(peakExp, c1, x1);
+        peakExp = GpsvMaxTermExp(peakExp, c2, x2);
+        peakExp = GpsvMaxTermExp(peakExp, c3, x3);
+        peakExp = GpsvMaxTermExp(peakExp, c4, x4);
+        const int32_t shift = (peakExp - kTargetExp > kMinShift) ? (peakExp - kTargetExp) : kMinShift;
+        val = GpsvScaleDownPow2(rhs, shift) - GpsvScaleProduct(c1, x1, shift);
+        val -= GpsvScaleProduct(c2, x2, shift);
+        val -= GpsvScaleProduct(c3, x3, shift);
+        val -= GpsvScaleProduct(c4, x4, shift);
+        diag = GpsvScaleDownPow2(diag, shift);
+    }
+    if (diag != 0.0f) {
+        return val / diag;
+    }
+    // Zero diagonal: keep the IEEE-754 singular-matrix signal (NaN, or Inf
+    // signed by the operand signs) without an unguarded division.
+    if (val == 0.0f || isnan(val)) {
+        return __uint_as_float(0x7fc00000u);
+    }
+    const bool negative = static_cast<bool>(__builtin_signbit(val)) !=
+        static_cast<bool>(__builtin_signbit(diag));
+    return negative ? __uint_as_float(0xff800000u) : __uint_as_float(0x7f800000u);
+}
+
 // ---------------------------------------------------------------------------
 // Backward substitution for upper-triangular band system (bandwidth 4 above).
 // R diagonals in workspace: d'[i], du'[i], dw'[i], d4'[i], d5'[i].
@@ -102,7 +192,7 @@ GpsvBackwardSub(
 
     {
         int64_t idx = (int64_t)(m - 2) * bc + myBatch;
-        float val = (xGm[idx] - wsDU[idx] * x_ip1) / wsD[idx];
+        float val = GpsvBackwardRowSolve(xGm[idx], wsD[idx], wsDU[idx], x_ip1);
         x_ip4 = x_ip3; x_ip3 = x_ip2; x_ip2 = x_ip1; x_ip1 = val;
         xGm[idx] = val;
     }
@@ -110,7 +200,7 @@ GpsvBackwardSub(
 
     {
         int64_t idx = (int64_t)(m - 3) * bc + myBatch;
-        float val = (xGm[idx] - wsDU[idx] * x_ip1 - wsDW[idx] * x_ip2) / wsD[idx];
+        float val = GpsvBackwardRowSolve(xGm[idx], wsD[idx], wsDU[idx], x_ip1, wsDW[idx], x_ip2);
         x_ip4 = x_ip3; x_ip3 = x_ip2; x_ip2 = x_ip1; x_ip1 = val;
         xGm[idx] = val;
     }
@@ -118,14 +208,16 @@ GpsvBackwardSub(
 
     {
         int64_t idx = (int64_t)(m - 4) * bc + myBatch;
-        float val = (xGm[idx] - wsDU[idx] * x_ip1 - wsDW[idx] * x_ip2 - wsD4[idx] * x_ip3) / wsD[idx];
+        float val = GpsvBackwardRowSolve(xGm[idx], wsD[idx], wsDU[idx], x_ip1, wsDW[idx], x_ip2,
+                                         wsD4[idx], x_ip3);
         x_ip4 = x_ip3; x_ip3 = x_ip2; x_ip2 = x_ip1; x_ip1 = val;
         xGm[idx] = val;
     }
 
     for (int32_t i = m - 5; i >= 0; i--) {
         int64_t idx = (int64_t)i * bc + myBatch;
-        float val = (xGm[idx] - wsDU[idx] * x_ip1 - wsDW[idx] * x_ip2 - wsD4[idx] * x_ip3 - wsD5[idx] * x_ip4) / wsD[idx];
+        float val = GpsvBackwardRowSolve(xGm[idx], wsD[idx], wsDU[idx], x_ip1, wsDW[idx], x_ip2,
+                                         wsD4[idx], x_ip3, wsD5[idx], x_ip4);
         x_ip4 = x_ip3; x_ip3 = x_ip2; x_ip2 = x_ip1; x_ip1 = val;
         xGm[idx] = val;
     }
