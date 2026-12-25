@@ -27,6 +27,10 @@ This operator includes the following APIs:
 |--------|---------|
 | aclsparseSgtsv2Nopivot | Solves tridiagonal linear systems (FP32), Thomas algorithm |
 | aclsparseSgtsv2Nopivot_bufferSizeExt | Queries the workspace size required by aclsparseSgtsv2Nopivot |
+| aclsparseCgtsv2_nopivot | Solves tridiagonal linear systems (complex64, no-pivot, single-kernel hybrid parallel solver); exported C symbol name is `aclsparseCgtsv2_nopivot` |
+| aclsparseCgtsv2_nopivot_bufferSizeExt | Queries the workspace size required by aclsparseCgtsv2_nopivot (`AlignUp128(16 * m)` bytes, independent of `nrhs`); exported C symbol name is `aclsparseCgtsv2_nopivot_bufferSizeExt` |
+
+> **C Exported Symbol Note**: `aclsparseCgtsv2_nopivot` and `aclsparseCgtsv2_nopivot_bufferSizeExt` are the exact complex64 C exported symbol names specified by the community task and acceptance tools (preserving the current ABI so callers and dynamic loaders can confirm the full symbol names directly from the table above).
 
 ## Operator Execution APIs
 
@@ -130,12 +134,43 @@ aclsparseStatus_t aclsparseSgtsv2Nopivot_bufferSizeExt(
 
 | Precision Prefix | Data Type | Support |
 |---------|---------|---------|
-| S | float (FP32) | Supported |
+| S | float (FP32) | Supported (`aclsparseSgtsv2Nopivot`) |
 | D | double (FP64) | Not supported |
-| C | cuComplex (FP32 complex) | Not supported |
-| Z | cuDoubleComplex (FP64 complex) | Not supported |
+| C | `aclsparseComplex64` (complex64, `{float real; float imag;}`, 8 bytes at offsets 0/4) | Supported (`aclsparseCgtsv2_nopivot`) |
+| Z | `aclsparseDoubleComplex` (complex128) | Not supported |
 
-Currently, only the S prefix (FP32) version is implemented.
+Currently, both the S prefix (FP32) and C prefix (complex64) versions are implemented.
+
+## Complex API Description (`aclsparseCgtsv2_nopivot`)
+
+### Function Prototypes
+
+```cpp
+// include/cann_ops_sparse.h: typedef struct aclsparseComplex64 { float real; float imag; } aclsparseComplex64;
+// Layout: sizeof == 8, offsetof(real) == 0, offsetof(imag) == 4,
+// byte-compatible with aclsparseComplex, cuComplex, and torch.complex64.
+
+aclsparseStatus_t aclsparseCgtsv2_nopivot_bufferSizeExt(
+    aclsparseHandle_t handle, int m, int nrhs,
+    const aclsparseComplex64* dl, const aclsparseComplex64* d,
+    const aclsparseComplex64* du, const aclsparseComplex64* B,
+    int ldb, size_t* bufferSizeInBytes);
+
+aclsparseStatus_t aclsparseCgtsv2_nopivot(
+    aclsparseHandle_t handle, int m, int nrhs,
+    const aclsparseComplex64* dl, const aclsparseComplex64* d,
+    const aclsparseComplex64* du, aclsparseComplex64* B,
+    int ldb, void* pBuffer);
+```
+
+### Workspace Formula and Constraints
+
+- Workspace formula: `bufferSizeInBytes = AlignUp128(16 * (size_t)m)`, depending solely on `m` and independent of `nrhs`, `ldb`, and matrix family.
+  - For `m <= 4096`, all intermediate states stay in on-chip registers / UB (up to 176.1 KB <= 248 KB available UB), and GM workspace is retained as the contract-aligned buffer;
+  - For `m > 4096`, `pBuffer` stores shared `w[m]` and `d'[m]` (`16 * m` bytes total), while multiple RHS columns are solved in place with zero per-RHS workspace;
+  - Across the full acceptance domain (`m <= 2^20`), the intrinsic workspace upper bound is `16,777,216` bytes (16 MiB), well within the 128 MiB L2 cache of Ascend 950PR_9579.
+- Constraints: `m >= 3`, `nrhs >= 1`, `ldb >= m`, non-null `dl/d/du/B/pBuffer`, no byte/address-span overflow, `dl`, `d`, `du`, `B`, and `pBuffer` must be pairwise non-overlapping (i.e., no overlap among `dl`/`d`/`du`, no overlap between `B` and `dl`/`d`/`du`/`pBuffer`, and no overlap between `pBuffer` and `dl`/`d`/`du`/`B`), 128-byte aligned `pBuffer`, asynchronous execution on the handle-bound stream, and bit-exact preservation of coefficients and padding rows `[m, ldb)`.
+- Without pivoting, this solver targets strictly diagonally dominant or well-conditioned tridiagonal systems; zero pivots or ill-conditioned matrices propagate IEEE-754 `Inf`/`NaN` without pivoting replacement.
 
 ## Invocation example
 

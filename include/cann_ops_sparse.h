@@ -2288,6 +2288,56 @@ aclsparseStatus_t aclsparseSgtsv2Nopivot_bufferSizeExt(aclsparseHandle_t handle,
                                                        size_t* pBufferSizeInBytes);
 
 // ============================================================================
+// Legacy API: aclsparseCgtsv2_nopivot (complex64 tridiagonal solve, no pivoting)
+// ============================================================================
+
+/**
+ * @brief Query workspace buffer size in bytes for aclsparseCgtsv2_nopivot.
+ *
+ * Workspace size depends only on m (AlignUp128(16 * m) bytes) and is
+ * independent of nrhs. Checks integer and address-span overflow.
+ *
+ * @param handle              IN, HOST, valid aclsparse handle.
+ * @param m                   IN, HOST, system size (m >= 3).
+ * @param nrhs                IN, HOST, number of right-hand sides (nrhs >= 1).
+ * @param dl                  IN, DEVICE, sub-diagonal [m], dl[0] must be 0.
+ * @param d                   IN, DEVICE, main diagonal [m].
+ * @param du                  IN, DEVICE, super-diagonal [m], du[m-1] must be 0.
+ * @param B                   IN, DEVICE, column-major right-hand sides [ldb * nrhs].
+ * @param ldb                 IN, HOST, leading dimension of B (ldb >= m).
+ * @param bufferSizeInBytes   OUT, HOST, required workspace size in bytes (non-null).
+ * @return aclsparseStatus_t
+ */
+aclsparseStatus_t aclsparseCgtsv2_nopivot_bufferSizeExt(aclsparseHandle_t handle, int m, int nrhs,
+                                                        const aclsparseComplex64* dl, const aclsparseComplex64* d,
+                                                        const aclsparseComplex64* du, const aclsparseComplex64* B,
+                                                        int ldb, size_t* bufferSizeInBytes);
+
+/**
+ * @brief Solve A * X = B for complex64 tridiagonal A without pivoting.
+ *
+ * Solves A * X = B in-place where A is m x m tridiagonal (dl, d, du) and B is
+ * m x nrhs column-major with leading dimension ldb >= m. Coefficient arrays
+ * (dl, d, du) and B padding rows [m, ldb) are preserved bit-for-bit.
+ * Enqueues asynchronously on the stream bound to handle without host-device sync.
+ *
+ * @param handle    IN, HOST, valid aclsparse handle with bound stream.
+ * @param m         IN, HOST, system size (m >= 3).
+ * @param nrhs      IN, HOST, number of right-hand sides (nrhs >= 1).
+ * @param dl        IN, DEVICE, sub-diagonal [m], dl[0] must be 0.
+ * @param d         IN, DEVICE, main diagonal [m].
+ * @param du        IN, DEVICE, super-diagonal [m], du[m-1] must be 0.
+ * @param B         IN/OUT, DEVICE, column-major RHS on input, solution X on output [ldb * nrhs].
+ * @param ldb       IN, HOST, leading dimension of B (ldb >= m).
+ * @param pBuffer   IN, DEVICE, 128-byte aligned workspace (>= bufferSizeInBytes).
+ * @return aclsparseStatus_t
+ */
+aclsparseStatus_t aclsparseCgtsv2_nopivot(aclsparseHandle_t handle, int m, int nrhs,
+                                          const aclsparseComplex64* dl, const aclsparseComplex64* d,
+                                          const aclsparseComplex64* du, aclsparseComplex64* B,
+                                          int ldb, void* pBuffer);
+
+// ============================================================================
 // Legacy API: aclsparseSgtsv2
 // ============================================================================
 

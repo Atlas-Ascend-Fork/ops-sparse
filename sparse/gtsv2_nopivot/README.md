@@ -27,6 +27,10 @@ B 为 **column-major** 布局的稠密矩阵（ldb × n），解 X 原地覆盖 
 |--------|---------|
 | aclsparseSgtsv2Nopivot | 求解三对角线性方程组（FP32），Thomas 算法 |
 | aclsparseSgtsv2Nopivot_bufferSizeExt | 查询 aclsparseSgtsv2Nopivot 所需工作区大小 |
+| aclsparseCgtsv2_nopivot | 求解三对角线性方程组（complex64，无选主元，单核/多核 UB 混合并行算法）；C 导出符号名即 `aclsparseCgtsv2_nopivot` |
+| aclsparseCgtsv2_nopivot_bufferSizeExt | 查询 aclsparseCgtsv2_nopivot 所需工作区大小（`AlignUp128(16 * m)` 字节，与 `nrhs` 无关）；C 导出符号名即 `aclsparseCgtsv2_nopivot_bufferSizeExt` |
+
+> **C 导出符号命名说明**：`aclsparseCgtsv2_nopivot` 与 `aclsparseCgtsv2_nopivot_bufferSizeExt` 为社区任务及官方验收工具约定的 complex64 公开 C 导出符号名（保留当前 ABI，不与历史 S 前缀接口命名强行统一），调用方与动态加载工具可直接按上表完整符号名解析。
 
 ## 算子执行接口
 
@@ -130,12 +134,43 @@ aclsparseStatus_t aclsparseSgtsv2Nopivot_bufferSizeExt(
 
 | 精度前缀 | 数据类型 | 支持情况 |
 |---------|---------|---------|
-| S | float（FP32） | 支持 |
+| S | float（FP32） | 支持（`aclsparseSgtsv2Nopivot`） |
 | D | double（FP64） | 不支持 |
-| C | cuComplex（FP32 复数） | 不支持 |
-| Z | cuDoubleComplex（FP64 复数） | 不支持 |
+| C | `aclsparseComplex64`（complex64，`{float real; float imag;}`，8 字节偏移 0/4） | 支持（`aclsparseCgtsv2_nopivot`） |
+| Z | `aclsparseDoubleComplex`（complex128） | 不支持 |
 
-当前仅实现 S 前缀（FP32）版本。
+当前支持 S 前缀（FP32）与 C 前缀（complex64）版本。
+
+## 复数接口说明（aclsparseCgtsv2_nopivot）
+
+### 函数原型
+
+```cpp
+// include/cann_ops_sparse.h: typedef struct aclsparseComplex64 { float real; float imag; } aclsparseComplex64;
+// 内存布局：sizeof == 8，offsetof(real) == 0，offsetof(imag) == 4，
+// 与 aclsparseComplex、cuComplex 及 torch.complex64 逐字节兼容。
+
+aclsparseStatus_t aclsparseCgtsv2_nopivot_bufferSizeExt(
+    aclsparseHandle_t handle, int m, int nrhs,
+    const aclsparseComplex64* dl, const aclsparseComplex64* d,
+    const aclsparseComplex64* du, const aclsparseComplex64* B,
+    int ldb, size_t* bufferSizeInBytes);
+
+aclsparseStatus_t aclsparseCgtsv2_nopivot(
+    aclsparseHandle_t handle, int m, int nrhs,
+    const aclsparseComplex64* dl, const aclsparseComplex64* d,
+    const aclsparseComplex64* du, aclsparseComplex64* B,
+    int ldb, void* pBuffer);
+```
+
+### 工作区公式与约束
+
+- 工作区公式：`bufferSizeInBytes = AlignUp128(16 * (size_t)m)`，仅取决于 `m`，与 `nrhs`、`ldb` 及矩阵类别无关。
+  - `m <= 4096` 时全部中间态驻留在片上寄存器 / UB（最大 176.1 KB ≤ 248 KB 可用 UB），GM 工作区仅作为契约对齐缓冲保留；
+  - `m > 4096` 时在 `pBuffer` 中存放 `w[m]` 与 `d'[m]`（共 `16 * m` 字节），多列 RHS 原地求解，无每列额外工作区；
+  - 完整验收域 `m <= 2^20` 下固有工作区上界为 `16,777,216` 字节（16 MiB），远小于 Ascend 950PR_9579 的 128 MiB L2 Cache。
+- 约束：`m >= 3`、`nrhs >= 1`、`ldb >= m`、`dl/d/du/B/pBuffer` 非空、无字节/地址跨度溢出、`dl`、`d`、`du`、`B`、`pBuffer` 五个缓冲区两两不得内存重叠（包括 `dl`/`d`/`du` 之间不重叠、`B` 不与 `dl`/`d`/`du`/`pBuffer` 重叠、`pBuffer` 不与 `dl`/`d`/`du`/`B` 重叠）、`pBuffer` 128 字节地址对齐、绑定 `handle` stream 异步下发、系数与 `B` 填充区 `[m, ldb)` 逐位只读不变。
+- 无选主元算法适用于严格对角占优或良态三对角系统；零主元或病态系统不进行选主元修正，按 IEEE-754 复数算术传播 `Inf`/`NaN`。
 
 ## 调用示例
 
