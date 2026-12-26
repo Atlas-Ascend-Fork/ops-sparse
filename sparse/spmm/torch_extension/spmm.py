@@ -74,6 +74,7 @@ MATMUL_CAPABILITIES = (
         route="spmm",
         forward=_execute_spmm,
         backward=spmm_backward,
+        backward_needs_accumulator_values=False,
         dtypes=(torch.float16, torch.bfloat16, torch.float32, torch.complex64),
         device_types=("npu", "privateuseone"),
     ),

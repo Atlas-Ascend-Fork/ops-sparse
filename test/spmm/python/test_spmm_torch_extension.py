@@ -210,6 +210,22 @@ def test_complex_spmm_backward_uses_schema_scalar_rules(schema):
         torch.testing.assert_close(mat1.grad.cpu(), expected_a.cpu(), rtol=1e-4, atol=1e-4)
 
 
+@pytest.mark.parametrize("op", (torch.addmm, torch.sparse.addmm))
+def test_addmm_backward_after_broadcast_bias_reuse(op):
+    crow = torch.tensor([0, 1, 2], dtype=torch.int32, device=DEVICE)
+    col = torch.tensor([0, 1], dtype=torch.int32, device=DEVICE)
+    values = torch.tensor([2.0, 3.0], device=DEVICE)
+    left = torch.sparse_csr_tensor(crow, col, values, size=(2, 2), device=DEVICE)
+    right = torch.ones(2, 2, device=DEVICE, requires_grad=True)
+    bias = torch.tensor([1.0, 2.0], device=DEVICE, requires_grad=True)
+    out = op(bias, left, right, beta=2, alpha=3)
+    with torch.no_grad():
+        bias.zero_()
+    grad_right, grad_bias = torch.autograd.grad(out, (right, bias), torch.ones_like(out))
+    torch.testing.assert_close(grad_right.cpu(), torch.tensor([[6.0, 6.0], [9.0, 9.0]]))
+    torch.testing.assert_close(grad_bias.cpu(), torch.tensor([4.0, 4.0]))
+
+
 def test_sparse_csr_gradient_accumulates_across_branches():
     """SpMM-only wheels must provide the shared CSR add helper for VJP accumulation."""
     mat1, mat2, gradient = make_complex_backward_operands()

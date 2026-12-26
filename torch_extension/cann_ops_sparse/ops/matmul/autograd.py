@@ -15,7 +15,7 @@ from dataclasses import dataclass
 import torch
 from torch.autograd.function import once_differentiable
 
-from .dispatch import MatmulRegistry, MatmulRequest
+from .dispatch import DenseAccumulatorMetadata, MatmulRegistry, MatmulRequest
 
 
 @dataclass(frozen=True)
@@ -27,12 +27,17 @@ class _AutogradOptions:
     beta: object
     alpha: object
     registry: MatmulRegistry
+    save_accumulator: bool = True
 
 
 class _MatmulAutograd(torch.autograd.Function):
     @staticmethod
     def forward(ctx, mat1, mat2, self, options):
-        ctx.save_for_backward(mat1, mat2, self)
+        # Only the broadcast shape and gradient flag enter the SpMM addend VJP.
+        ctx.accumulator = None
+        if self is not None and self.layout == torch.strided and not options.save_accumulator:
+            ctx.accumulator = DenseAccumulatorMetadata(self.shape, self.dtype, self.device, self.requires_grad)
+        ctx.save_for_backward(mat1, mat2, self if ctx.accumulator is None else None)
         ctx.options = options
         return options.registry.dispatch(MatmulRequest(
             options.operation, mat1, mat2, self, options.beta, options.alpha, schema=options.schema,
@@ -42,6 +47,8 @@ class _MatmulAutograd(torch.autograd.Function):
     @once_differentiable
     def backward(ctx, grad_output):
         mat1, mat2, self = ctx.saved_tensors
+        if ctx.accumulator is not None:
+            self = ctx.accumulator
         options = ctx.options
         request = MatmulRequest(options.operation, mat1, mat2, self, options.beta, options.alpha,
                                 schema=options.schema)
@@ -73,7 +80,9 @@ def register_autograd(library, registry):
             if sparse and torch.is_grad_enabled() and any(t is not None and t.requires_grad for t in tensors):
                 capability = registry.capability_for(request)
                 if capability is not None and capability.backward is not None:
-                    options = _AutogradOptions(operation, request.schema, beta, alpha, registry)
+                    options = _AutogradOptions(
+                        operation, request.schema, beta, alpha, registry, capability.backward_needs_accumulator_values,
+                    )
                     return _MatmulAutograd.apply(mat1, mat2, self, options)
             fallback = keyset.remove(torch.DispatchKey.AutogradPrivateUse1)
             fallback = fallback.add(torch.DispatchKey.AutogradOther)

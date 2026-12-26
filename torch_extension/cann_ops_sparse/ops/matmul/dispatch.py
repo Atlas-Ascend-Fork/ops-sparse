@@ -17,7 +17,7 @@ ATen autograd for other requests.
 
 from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import Callable, Optional, Tuple
+from typing import Callable, Optional, Tuple, Union
 
 import torch
 from torch._C import _dispatch_has_kernel_for_dispatch_key as has_dispatch_kernel
@@ -37,13 +37,24 @@ BACKWARD_HELPER_KEYS = {
 
 
 @dataclass(frozen=True)
+class DenseAccumulatorMetadata:
+    """Only for VJPs that do not read the values of a validated dense addend."""
+
+    shape: torch.Size
+    dtype: torch.dtype
+    device: torch.device
+    requires_grad: bool
+    layout = torch.strided
+
+
+@dataclass(frozen=True)
 class MatmulRequest:
     """One functional or out matrix-product request."""
 
     operation: str
     mat1: torch.Tensor
     mat2: torch.Tensor
-    self: Optional[torch.Tensor] = None
+    self: Optional[Union[torch.Tensor, DenseAccumulatorMetadata]] = None
     beta: object = 1
     alpha: object = 1
     out: Optional[torch.Tensor] = None
@@ -64,6 +75,7 @@ class MatmulCapability:
     dtypes: Tuple[torch.dtype, ...] = ()
     device_types: Tuple[str, ...] = ()
     backward_helpers: Tuple[Tuple[str, Callable], ...] = ()
+    backward_needs_accumulator_values: bool = True
 
 
 def _kind(tensor):
@@ -120,7 +132,8 @@ def _route(request):
             raise RuntimeError("self must be dense for a dense output")
         # Validate broadcasting without replacing self: backward must reduce
         # the accumulated gradient to the original operand's shape.
-        _ = request.self.expand(request.mat1.size(0), request.mat2.size(1))
+        if not isinstance(request.self, DenseAccumulatorMetadata):
+            _ = request.self.expand(request.mat1.size(0), request.mat2.size(1))
     if request.out is not None:
         expected = request.mat1.layout if route == "spgemm" else torch.strided
         if request.out.layout != expected:
@@ -261,7 +274,8 @@ class MatmulRegistry:
 
         The callback receives original operands and grad_output and returns
         (grad_self, grad_mat1, grad_mat2). It owns sparse gradient structure,
-        scalar conjugation and broadcast reduction.
+        scalar conjugation and broadcast reduction. Opt-in VJPs may receive
+        DenseAccumulatorMetadata in place of the original dense addend.
         """
         if request.out is not None:
             raise RuntimeError("out= matrix products do not support automatic differentiation")
