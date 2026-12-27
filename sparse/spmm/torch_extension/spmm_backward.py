@@ -443,6 +443,16 @@ def _sparse_right_gradient(request, gradient, scale):
     return _dense_product(dense.mH, gradient, scale)
 
 
+def _dense_operand_gradient(sparse, gradient, scale, *, sparse_right=False):
+    """Scale the FP32 accumulator before storing a low-precision dense gradient."""
+    dense = gradient.mH if sparse_right else gradient
+    if dense.dtype in (torch.float16, torch.bfloat16) and scale != 1:
+        product = torch.addmm(dense.new_zeros((sparse.size(0), dense.size(1))), sparse, dense, beta=0, alpha=scale)
+        return product.mH if sparse_right else product
+    product = torch.mm(sparse, dense)
+    return (product.mH if sparse_right else product) * scale
+
+
 @torch.no_grad()
 def spmm_backward(request, grad_output):
     """Return ``(grad_self, grad_mat1, grad_mat2)`` for SpMM."""
@@ -465,7 +475,7 @@ def spmm_backward(request, grad_output):
             grad_mat1 = _sparse_left_gradient(request, gradient, mat1_scale)
         else:
             sparse = _as_csr(request.mat2.detach())
-            grad_mat1 = torch.mm(sparse, gradient.mH).mH * mat1_scale
+            grad_mat1 = _dense_operand_gradient(sparse, gradient, mat1_scale, sparse_right=True)
 
     if request.mat2.requires_grad:
         if mat2_sparse:
@@ -474,6 +484,6 @@ def spmm_backward(request, grad_output):
             transpose = _transpose_csr(request.mat1)
             if transpose is None:
                 transpose = _as_csr(request.mat1.detach()).mH
-            grad_mat2 = torch.mm(transpose, gradient) * mat2_scale
+            grad_mat2 = _dense_operand_gradient(transpose, gradient, mat2_scale)
 
     return grad_self, grad_mat1, grad_mat2

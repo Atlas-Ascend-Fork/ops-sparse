@@ -343,7 +343,6 @@ def test_complex_spmm_backward_dense_left_sparse_right():
 
 
 def test_complex_sparse_mm_backward_without_bias():
-    alpha = complex(1.2, -0.7)
     mat1, mat2, gradient = make_complex_backward_operands()
 
     torch.sparse.mm(mat1, mat2).backward(gradient)
@@ -873,7 +872,7 @@ def test_repeated_calls_are_consistent():
     (400.0, 400.0, 0.125), (400.0, 400.0, -0.125),
     (2.0 ** -12, 2.0 ** -13, 1024.0), (400.0, 400.0, 0.0)))
 def test_sparse_addmm_fp16_gradient_scales_before_rounding(layout, dense_value, grad_value, alpha):
-    values = torch.ones(1, dtype=torch.float16, device=DEVICE)
+    values = torch.full((1,), dense_value, dtype=torch.float16, device=DEVICE)
     if layout == torch.sparse_csr:
         crow = torch.tensor([0, 1], dtype=torch.int32, device=DEVICE)
         col = torch.tensor([0], dtype=torch.int32, device=DEVICE)
@@ -882,7 +881,7 @@ def test_sparse_addmm_fp16_gradient_scales_before_rounding(layout, dense_value, 
         indices = torch.tensor([[0], [0]], dtype=torch.int64, device=DEVICE)
         mat1 = torch.sparse_coo_tensor(indices, values, (1, 1), device=DEVICE).coalesce()
     mat1.requires_grad_()
-    mat2 = torch.tensor([[dense_value]], dtype=torch.float16, device=DEVICE)
+    mat2 = torch.tensor([[dense_value]], dtype=torch.float16, device=DEVICE, requires_grad=True)
     gradient = torch.tensor([[grad_value]], dtype=torch.float16, device=DEVICE)
     result = torch.sparse.addmm(torch.zeros_like(mat2), mat1, mat2, alpha=alpha, beta=0)
     result.backward(gradient)
@@ -890,3 +889,18 @@ def test_sparse_addmm_fp16_gradient_scales_before_rounding(layout, dense_value, 
     expected = (mat2.cpu().double() * gradient.cpu().double() * alpha).half()
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
     assert torch.isfinite(actual).all()
+    # Both factors have the same value, so both VJPs must match the FP64 reference.
+    torch.testing.assert_close(mat2.grad.cpu(), expected, rtol=0, atol=0)
+
+
+def test_addmm_bf16_dense_gradient_with_sparse_right():
+    crow = torch.tensor([0, 1, 2], dtype=torch.int32, device=DEVICE)
+    col = torch.tensor([0, 2], dtype=torch.int32, device=DEVICE)
+    values = torch.tensor([1.0625, -1.0625], dtype=torch.bfloat16, device=DEVICE)
+    sparse = torch.sparse_csr_tensor(crow, col, values, size=(2, 3), device=DEVICE)
+    dense = torch.ones((1, 2), dtype=torch.bfloat16, device=DEVICE, requires_grad=True)
+    grad = torch.tensor([[1.0625, 0.0, 1.0625]], dtype=torch.bfloat16, device=DEVICE)
+
+    torch.addmm(torch.zeros_like(grad), dense, sparse, beta=0, alpha=0.75).backward(grad)
+    expected = (values.cpu().double() * 1.0625 * 0.75).bfloat16().view(1, 2)
+    torch.testing.assert_close(dense.grad.cpu(), expected, rtol=0, atol=0)
