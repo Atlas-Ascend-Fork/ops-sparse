@@ -25,7 +25,7 @@ COO Analysis 通过 `matB.nnz` 发布实际非零元素数；Convert 信任 Anal
 结构（要求与 Analysis 使用同一块 workspace），只写入索引和值。BELL 的结构和
 storage 容量由调用者预置，Convert 只提取固定 pattern 覆盖的稠密块，不发现或
 扩充结构；BELL 使用向上取整的块网格，尾块的越界逻辑元素输出 dtype 正零，
-values 载荷按填充网格（`ceil(rows/b)*b x ellCols`）分配，空槽的块列索引为
+values 载荷按填充网格（`ceil(rows/b)*b x ceil(ellCols/b)*b`）分配，空槽的块列索引为
 `-1`（小于 index base 即视为空）。
 
 接口语义对标 cuSPARSE Generic API 的
@@ -85,10 +85,11 @@ BELL 转换使用调用者在调用前确定的固定 pattern，而不是从稠�
 令 `rows = m`、`cols = n`、`ellBlockSize = b`，则必须满足：
 
 - `b > 0`；
-- `0 <= ellCols <= cols`。
+- `0 <= ellCols <= ceil(cols/b)*b`（等价于 `ceil(ellCols/b) <= ceil(cols/b)`；有列尾块时 `ellCols` 可超过 `cols`）；
+- arch22（Atlas A2/A3）另要求 `ellCols % b == 0`（`ellCols` 必须为 `b` 的整数倍）；仅 arch35（Ascend 950）接受非 `b` 整数倍的 `ellCols`。
 
-`rows`、`cols`、`ellCols` 都不要求被 `b` 整除；不整除时最后一个 block row 或
-block column 是尾块。几何量按向上取整计算：
+`rows`、`cols` 不要求被 `b` 整除；arch35 下 `ellCols` 也不要求被 `b` 整除，arch22 要求 `ellCols` 为 `b` 的整数倍。
+不整除时最后一个 block row 或 block column 是尾块。几何量按向上取整计算：
 
 ```text
 blockRows = ceil(rows / b)

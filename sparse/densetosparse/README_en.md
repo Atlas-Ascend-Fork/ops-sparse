@@ -25,7 +25,7 @@ COO Analysis publishes the actual number of non-zero elements through `matB.nnz`
 Analysis (which must use the same workspace as Analysis) and writes only indexes and values. The structure and
 storage capacity of BELL are preset by the caller, and Convert extracts only the dense blocks covered by the fixed pattern, without discovering or
 expanding the structure; BELL uses a rounded-up block grid, and out-of-range logical elements of tail blocks output positive zero of the dtype,
-the values payload is allocated by the padding grid (`ceil(rows/b)*b x ellCols`), and the block column index of an
+the values payload is allocated by the padding grid (`ceil(rows/b)*b x ceil(ellCols/b)*b`), and the block column index of an
 empty slot is `-1` (a value less than the index base is considered empty).
 
 The API semantics align with the
@@ -85,10 +85,11 @@ nor is insufficient capacity reported.
 Let `rows = m`, `cols = n`, and `ellBlockSize = b`. The following conditions must be satisfied:
 
 - `b > 0`;
-- `0 <= ellCols <= cols`.
+- `0 <= ellCols <= ceil(cols/b)*b` (equivalent to `ceil(ellCols/b) <= ceil(cols/b)`; with a column tail block `ellCols` may exceed `cols`);
+- arch22 (Atlas A2/A3) additionally requires `ellCols % b == 0` (`ellCols` must be a multiple of `b`); only arch35 (Ascend 950) accepts `ellCols` that is not a multiple of `b`.
 
-`rows`, `cols`, and `ellCols` are not required to be divisible by `b`; if they are not divisible, the last block row or
-block column is a tail block. Geometry quantities are computed by rounding up:
+`rows` and `cols` are not required to be divisible by `b`; on arch35 `ellCols` is also not required to be divisible by `b`, while arch22 requires `ellCols` to be a multiple of `b`.
+If they are not divisible, the last block row or block column is a tail block. Geometry quantities are computed by rounding up:
 
 ```text
 blockRows = ceil(rows / b)
