@@ -229,6 +229,7 @@
 | [aclsparseSnnz](../../sparse/nnz/README.md#aclsparsesnnz) | 统计稠密矩阵每行/列及总非零元素个数（FP32） |
 | [aclsparseGatherRaw](../../sparse/gather/README.md) | Gather 原始形式：按索引与基址收集元素（无描述符） |
 | [aclsparseScatter](../../sparse/scatter/README.md#aclsparsescatter) | 按稀疏索引将向量散射写入稠密向量 |
+| [aclsparseAxpyi](../../sparse/axpyi/README.md#aclsparseaxpyi) | 稀疏向量缩放后累加到稠密向量的指定索引位置 |
 | [aclSparseScatterReduce_amax](../../sparse/scatter_reduce_amax_amin/README.md) | 按索引沿指定轴执行最大值散布归约（amax） |
 | [aclSparseScatterReduce_amin](../../sparse/scatter_reduce_amax_amin/README.md) | 按索引沿指定轴执行最小值散布归约（amin） |
 | [aclSparseScatterReduce_getWorkspaceSize](../../sparse/scatter_reduce_amax_amin/README.md) | 查询 ScatterReduce 前向所需工作区字节数 |
@@ -3364,6 +3365,51 @@ aclsparseDestroySpMat(matA);
 aclsparseDestroy(handle);
 aclrtFree(dBuffer);
 ```
+
+---
+
+### aclsparseAxpyi
+
+```c
+aclsparseStatus_t aclsparseAxpyi(aclsparseHandle_t handle, const void *alpha,
+                                 aclsparseConstSpVecDescr_t vecX, aclsparseDnVecDescr_t vecY,
+                                 aclsparseIndexBase_t idxBase);
+```
+
+**功能**：把稀疏向量 `X` 按 `alpha` 缩放后累加到稠密向量 `Y` 的对应位置，`Y[X.indices[i] - idxBase] += alpha * X.values[i]`（i = 0 .. nnz-1）。`idxBase = ONE` 时内部减 1。不需要 workspace，不需要预处理阶段。
+
+**产品支持情况**：
+
+- Ascend 950PR&950DT系列产品（arch35）：支持
+- Atlas A3系列产品（arch22）：支持
+- Atlas A2系列产品（arch22）：支持
+
+**参数说明**：
+
+- `handle`（IN）：HOST，ops-sparse 库上下文句柄，携带 stream，须先调用 `aclsparseSetStream`。
+- `alpha`（IN）：HOST，标量乘子指针，元素类型与 `vecX.valueType` 一致（混合 FP32 累加路径为 FP32）。
+- `vecX`（IN）：HOST(descr)/DEVICE(data)，稀疏向量描述符，读取 `indices` / `values` / `nnz`。
+- `vecY`（IN/OUT）：HOST(descr)/DEVICE(data)，稠密向量描述符，`values` 被原地累加。
+- `idxBase`（IN）：HOST，索引基址，须与 `vecX.idxBase` 一致。
+
+**约束说明**：
+
+- `handle`、`alpha`、`vecX`、`vecY` 不可为空（`handle` 为空返回 `HANDLE_IS_NULLPTR`，其余返回 `INVALID_VALUE`）；`vecX`、`vecY` 须带有合法的 SpVec / DnVec 描述符签名（错型或损坏的描述符返回 `INVALID_VALUE`）
+- 值类型为 `FP32` / `FP16` / `BF16`，索引类型为 `I32` / `I64`；标准路径要求 `vecX.valueType == vecY.valueType`，混合路径允许 `vecX` 为 2 字节而 `vecY` 为 `FP32`
+- `0 <= vecX.nnz <= vecX.size <= vecY.nums`，`vecY.stride == 1`，`idxBase` 与 `vecX.idxBase` 一致
+- `vecX.indices[i] - idxBase` 须落在 `[0, vecY.nums)` 且两两互异，越界或重复为未定义行为
+- `nnz = 0` 或 `alpha = 0` 时直接成功返回，不启动 kernel，`Y` 逐位不变（`X.values` 含 NaN/Inf 时同样不传播 NaN，属与严格 IEEE 逐元素语义的已声明差异）
+- `alpha` 仅支持 Host 指针模式，`handle` 须已通过 `aclsparseSetStream` 绑定非空 stream
+- 异步执行，结果读取前需同步 stream
+
+**返回值**：
+
+- `ACL_SPARSE_STATUS_SUCCESS`：成功
+- `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR`：`handle` 为空
+- `ACL_SPARSE_STATUS_INVALID_VALUE`：参数非法（空指针、描述符签名非法/错型描述符、维度/基址不一致、`size` 超界等）
+- `ACL_SPARSE_STATUS_NOT_SUPPORTED`：值类型/索引类型不支持，`valueType` 组合非法，`vecY.stride != 1` 或 `handle` 处于 DEVICE 指针模式
+- `ACL_SPARSE_STATUS_INTERNAL_ERROR`：设备查询失败（`GetAivCoreCount()` 返回 0）
+- `ACL_SPARSE_STATUS_EXECUTION_FAILED`：kernel 下发失败
 
 ---
 

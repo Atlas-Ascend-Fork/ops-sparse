@@ -57,6 +57,7 @@ Legend: `√` supported, `×` not currently supported. Columns are displayed by 
 | [SpVV](sparse/spvv/README_en.md) | `aclsparseSpvv` | √ | √ |
 | [Gather](sparse/gather/README_en.md) | `aclsparseGather` | √ | √ |
 | [Scatter](sparse/scatter/README_en.md) | `aclsparseScatter` | √ | √ |
+| [Axpyi](sparse/axpyi/README_en.md) | `aclsparseAxpyi` | √ | √ |
 | [ScatterReduce_prod](sparse/scatter_reduce_prod/README_en.md) | `aclSparseScatterReduce_prod` | × | √ |
 | [ScatterReduce_amax_amin](sparse/scatter_reduce_amax_amin/README_en.md) | `aclSparseScatterReduce_amax` / `aclSparseScatterReduce_amin` | × | √ |
 | [DenseToSparse](sparse/densetosparse/README_en.md) | `aclsparseDenseToSparseConvert` | √ | √ |

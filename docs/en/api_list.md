@@ -229,6 +229,7 @@ For the platform-level operator coverage table, see [README · Operator Support]
 | [aclsparseSnnz](../../sparse/nnz/README_en.md#aclsparsesnnz) | Counts the number of non-zero elements per row/column and in total for the dense matrix (FP32) |
 | [aclsparseGatherRaw](../../sparse/gather/README_en.md) | Gather raw form: collects elements by index and index base (no descriptor) |
 | [aclsparseScatter](../../sparse/scatter/README_en.md#aclsparsescatter) | Scatters the vector into the dense vector by sparse indices |
+| [aclsparseAxpyi](../../sparse/axpyi/README_en.md#aclsparseaxpyi) | Scales a sparse vector by alpha and accumulates it into a dense vector at the given indices |
 | [aclSparseScatterReduce_amax](../../sparse/scatter_reduce_amax_amin/README_en.md) | Performs maximum scatter reduction along a specified axis (`amax`) |
 | [aclSparseScatterReduce_amin](../../sparse/scatter_reduce_amax_amin/README_en.md) | Performs minimum scatter reduction along a specified axis (`amin`) |
 | [aclSparseScatterReduce_getWorkspaceSize](../../sparse/scatter_reduce_amax_amin/README_en.md) | Queries the workspace size in bytes required for ScatterReduce forward |
@@ -3360,6 +3361,51 @@ aclsparseDestroySpMat(matA);
 aclsparseDestroy(handle);
 aclrtFree(dBuffer);
 ```
+
+---
+
+### aclsparseAxpyi
+
+```c
+aclsparseStatus_t aclsparseAxpyi(aclsparseHandle_t handle, const void *alpha,
+                                 aclsparseConstSpVecDescr_t vecX, aclsparseDnVecDescr_t vecY,
+                                 aclsparseIndexBase_t idxBase);
+```
+
+**Description**: Scales the sparse vector `X` by `alpha` and accumulates it into the corresponding positions of the dense vector `Y`: `Y[X.indices[i] - idxBase] += alpha * X.values[i]` (i = 0 .. nnz-1). When `idxBase = ONE`, 1 is subtracted internally. No workspace or preprocessing phase is required.
+
+**Product support**:
+
+- Ascend 950PR&950DT series (arch35): supported
+- Atlas A3 series (arch22): supported
+- Atlas A2 series (arch22): supported
+
+**Parameters**:
+
+- `handle` (IN): HOST, ops-sparse library context handle carrying the stream; `aclsparseSetStream` must be called first.
+- `alpha` (IN): HOST, pointer to the scalar multiplier; its element type matches `vecX.valueType` (FP32 for the mixed FP32 accumulation path).
+- `vecX` (IN): HOST(descr)/DEVICE(data), sparse vector descriptor; reads `indices` / `values` / `nnz`.
+- `vecY` (IN/OUT): HOST(descr)/DEVICE(data), dense vector descriptor; `values` is accumulated in place.
+- `idxBase` (IN): HOST, index base; must match `vecX.idxBase`.
+
+**Constraints**:
+
+- `handle`, `alpha`, `vecX` and `vecY` must not be null (`handle` null returns `HANDLE_IS_NULLPTR`; the others return `INVALID_VALUE`); `vecX` and `vecY` must carry valid SpVec / DnVec descriptor signatures (a wrong-type or corrupted descriptor returns `INVALID_VALUE`).
+- Value types are `FP32` / `FP16` / `BF16`, index types are `I32` / `I64`; the standard path requires `vecX.valueType == vecY.valueType`, while the mixed path allows a 2-byte `vecX` with an `FP32` `vecY`.
+- `0 <= vecX.nnz <= vecX.size <= vecY.nums`, `vecY.stride == 1`, and `idxBase` matches `vecX.idxBase`.
+- `vecX.indices[i] - idxBase` must lie in `[0, vecY.nums)` and be pairwise distinct; out-of-range or duplicate indices are undefined behaviour.
+- When `nnz = 0` or `alpha = 0`, returns success directly without launching a kernel and leaves `Y` bit-exact (NaN/Inf in `X.values` are not propagated either; this is a documented deviation from strict IEEE elementwise semantics).
+- `alpha` supports host pointer mode only; the handle must have a non-null stream bound via `aclsparseSetStream`.
+- Asynchronous: synchronize the stream before reading the result.
+
+**Return values**:
+
+- `ACL_SPARSE_STATUS_SUCCESS`: success
+- `ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR`: `handle` is null
+- `ACL_SPARSE_STATUS_INVALID_VALUE`: invalid parameters (null pointers, invalid descriptor signature / wrong-type descriptor, dimension/index-base mismatch, `size` out of range, etc.)
+- `ACL_SPARSE_STATUS_NOT_SUPPORTED`: unsupported value/index type, invalid `valueType` combination, `vecY.stride != 1`, or the handle is in DEVICE pointer mode
+- `ACL_SPARSE_STATUS_INTERNAL_ERROR`: device query failure (`GetAivCoreCount()` returns 0)
+- `ACL_SPARSE_STATUS_EXECUTION_FAILED`: kernel launch failure
 
 ---
 

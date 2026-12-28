@@ -2937,6 +2937,48 @@ aclsparseStatus_t aclsparseSpMMOp(aclsparseHandle_t handle, aclsparseSpMMOpPlan_
                                   const void* beta, aclsparseConstDnMatDescr_t matB, aclsparseDnMatDescr_t matC);
 
 // ============================================================================
+// Generic API: aclsparseAxpyi
+// ============================================================================
+
+/**
+ * @brief 稀疏向量缩放累加到稠密向量的指定索引位置。
+ *
+ * 执行操作：Y[X.indices[i]] += alpha * X.values[i]，i ∈ [0, X.nnz)。
+ * - idxBase = ONE 时，indices 基于 1，内部访问 Y 时减 1 调整（须与 vecX.idxBase 一致）。
+ * - vecX.indices 须两两互异，且 indices[i] - idxBase ∈ [0, vecY.nums)
+ *   （ZERO 基址合法值域 [0, vecY.nums)，ONE 基址合法值域 [1, vecY.nums]）；
+ *   算子不做运行时校验，越界或重复为未定义行为。
+ * - 标准路径要求 vecX.valueType == vecY.valueType，取值 {FP32, FP16, BF16}；idxType ∈ {I32, I64}；
+ *   idxBase ∈ {0, 1}；vecX.size <= vecY.nums；vecY.stride == 1。
+ * - 混合累加路径额外接受 vecX.valueType ∈ {FP16, BF16} 且 vecY.valueType == FP32：x_val 在核内
+ *   升为 FP32 后与 FP32 稠密向量累加（alpha 按 FP32 读取），供 PyTorch 封装层在 FP32 工作缓冲上
+ *   完成 2 字节类型的单次舍入累加；其他不一致组合返回 ACL_SPARSE_STATUS_NOT_SUPPORTED。
+ * - 累加在 FP32 上完成，末端按目的类型单次舍入；alpha 为 HOST 指针（标准路径元素类型与
+ *   vecX.valueType 一致，混合路径为 FP32）。
+ * - alpha = 0 或 nnz = 0 时成功返回且不修改 vecY（保证 alpha = 0 逐位一致）。
+ * - alpha 仅支持 Host 指针模式（ACL_SPARSE_POINTER_MODE_HOST）；handle 设为 DEVICE 指针模式时
+ *   返回 ACL_SPARSE_STATUS_NOT_SUPPORTED。
+ * - 调用前须通过 aclsparseSetStream 为 handle 绑定非空 stream。
+ * - 异步执行，同步由调用方通过 stream 负责；无需 workspace。
+ *
+ * @param handle  IN, HOST, aclsparse 库上下文句柄（须已绑定 stream）。
+ * @param alpha   IN, HOST, 标量乘子指针，元素类型与 vecX.valueType 一致（混合路径为 FP32）。
+ * @param vecX    IN, HOST(descr)/DEVICE(data), 稀疏向量描述符（只读）。
+ * @param vecY    IN/OUT, HOST(descr)/DEVICE(data), 稠密向量描述符，被原地累加。
+ * @param idxBase IN, HOST, 索引基址，须与 vecX.idxBase 一致。
+ * @return aclsparseStatus_t 成功返回 ACL_SPARSE_STATUS_SUCCESS；handle 为空返回
+ *         ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR；空 alpha/vecX/vecY、idxBase 非法或与
+ *         vecX.idxBase 不一致、size 越界、vecX.nnz 超 UINT32_MAX、stream 未绑定返回
+ *         ACL_SPARSE_STATUS_INVALID_VALUE；不支持的 valueType/idxType/stride/dtype 组合或
+ *         DEVICE 指针模式返回 ACL_SPARSE_STATUS_NOT_SUPPORTED；GetAivCoreCount() 返回 0 返回
+ *         ACL_SPARSE_STATUS_INTERNAL_ERROR；kernel 下发失败返回
+ *         ACL_SPARSE_STATUS_EXECUTION_FAILED。
+ */
+aclsparseStatus_t aclsparseAxpyi(aclsparseHandle_t handle, const void* alpha,
+                                 aclsparseConstSpVecDescr_t vecX, aclsparseDnVecDescr_t vecY,
+                                 aclsparseIndexBase_t idxBase);
+
+// ============================================================================
 // Generic API: aclsparseScatter
 // ============================================================================
 
