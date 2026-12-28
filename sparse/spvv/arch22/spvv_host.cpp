@@ -30,9 +30,40 @@
 // range are NOT checked (would require a D2H copy); caller must guarantee.
 // Returns ACL_SPARSE_STATUS_SUCCESS on success, else an error status.
 // ---------------------------------------------------------------------------
+static aclsparseStatus_t ValidateSpvvModes(aclsparseSpVecDescr *xInner, aclsparseDnVecDescr *yInner,
+    aclsparseOperation_t op, aclDataType computeType)
+{
+    if (op != ACL_SPARSE_OP_NON_TRANSPOSE) {
+        fprintf(stderr, "aclsparseSpvv: op %d not supported (only NON_TRANSPOSE)\n", static_cast<int>(op));
+        return ACL_SPARSE_STATUS_NOT_SUPPORTED;
+    }
+    if (computeType != ACL_FLOAT) {
+        fprintf(stderr, "aclsparseSpvv: computeType %d not supported (only FP32)\n", static_cast<int>(computeType));
+        return ACL_SPARSE_STATUS_NOT_SUPPORTED;
+    }
+    if (xInner->idxType != ACL_SPARSE_INDEX_32I) {
+        fprintf(stderr, "aclsparseSpvv: idxType not supported (only INDEX_32I)\n");
+        return ACL_SPARSE_STATUS_NOT_SUPPORTED;
+    }
+    if (xInner->idxBase != ACL_SPARSE_INDEX_BASE_ZERO) {
+        fprintf(stderr, "aclsparseSpvv: idxBase not supported (only BASE_ZERO)\n");
+        return ACL_SPARSE_STATUS_NOT_SUPPORTED;
+    }
+    if (xInner->valueType != ACL_FLOAT && xInner->valueType != ACL_FLOAT16) {
+        fprintf(stderr, "aclsparseSpvv: x valueType %d not supported (FP32/FP16)\n",
+                static_cast<int>(xInner->valueType));
+        return ACL_SPARSE_STATUS_NOT_SUPPORTED;
+    }
+    if (yInner->valueType != xInner->valueType) {
+        fprintf(stderr, "aclsparseSpvv: y valueType %d != x valueType %d\n", static_cast<int>(yInner->valueType),
+                static_cast<int>(xInner->valueType));
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    return ACL_SPARSE_STATUS_SUCCESS;
+}
+
 static aclsparseStatus_t ValidateSpvvParams(aclsparseHandle_t handle, aclsparseOperation_t op,
-    aclsparseSpVecDescr *xInner, aclsparseDnVecDescr *yInner, void *result,
-    aclDataType computeType)
+    aclsparseSpVecDescr *xInner, aclsparseDnVecDescr *yInner, void *result, aclDataType computeType)
 {
     if (handle == nullptr) {
         fprintf(stderr, "aclsparseSpvv: handle is nullptr\n");
@@ -52,35 +83,13 @@ static aclsparseStatus_t ValidateSpvvParams(aclsparseHandle_t handle, aclsparseO
         fprintf(stderr, "aclsparseSpvv: nonempty vectors require bound values and sparse indices\n");
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
-    if (op != ACL_SPARSE_OP_NON_TRANSPOSE) {
-        fprintf(stderr, "aclsparseSpvv: op %d not supported (only NON_TRANSPOSE)\n",
-            static_cast<int>(op));
+    // The sparse vector is indexed contiguously into the dense vector (yGm_.GetValue(idx)),
+    // so non-unit stride is unsupported when nnz > 0; keep the empty-vector path unchanged.
+    if (xInner->nnz > 0 && yInner->stride != 1) {
+        fprintf(stderr, "aclsparseSpvv: non-unit dense vector stride is not supported\n");
         return ACL_SPARSE_STATUS_NOT_SUPPORTED;
     }
-    if (computeType != ACL_FLOAT) {
-        fprintf(stderr, "aclsparseSpvv: computeType %d not supported (only FP32)\n",
-            static_cast<int>(computeType));
-        return ACL_SPARSE_STATUS_NOT_SUPPORTED;
-    }
-    if (xInner->idxType != ACL_SPARSE_INDEX_32I) {
-        fprintf(stderr, "aclsparseSpvv: idxType not supported (only INDEX_32I)\n");
-        return ACL_SPARSE_STATUS_NOT_SUPPORTED;
-    }
-    if (xInner->idxBase != ACL_SPARSE_INDEX_BASE_ZERO) {
-        fprintf(stderr, "aclsparseSpvv: idxBase not supported (only BASE_ZERO)\n");
-        return ACL_SPARSE_STATUS_NOT_SUPPORTED;
-    }
-    if (xInner->valueType != ACL_FLOAT && xInner->valueType != ACL_FLOAT16) {
-        fprintf(stderr, "aclsparseSpvv: x valueType %d not supported (FP32/FP16)\n",
-            static_cast<int>(xInner->valueType));
-        return ACL_SPARSE_STATUS_NOT_SUPPORTED;
-    }
-    if (yInner->valueType != xInner->valueType) {
-        fprintf(stderr, "aclsparseSpvv: y valueType %d != x valueType %d\n",
-            static_cast<int>(yInner->valueType), static_cast<int>(xInner->valueType));
-        return ACL_SPARSE_STATUS_INVALID_VALUE;
-    }
-    return ACL_SPARSE_STATUS_SUCCESS;
+    return ValidateSpvvModes(xInner, yInner, op, computeType);
 }
 
 // ---------------------------------------------------------------------------
