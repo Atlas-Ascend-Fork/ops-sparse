@@ -258,14 +258,15 @@ static aclsparseStatus_t ConvertCommon(
         static_cast<int32_t>(numBlocks), 0
     };
     auto *h = Csr2gebsrToInternalHandle(handle);
-    csr2gebsr_convert_fast_kernel_do(
-        reinterpret_cast<GM_ADDR>(const_cast<void *>(csrValA)),
-        reinterpret_cast<GM_ADDR>(const_cast<int *>(csrRowPtrA)),
-        reinterpret_cast<GM_ADDR>(const_cast<int *>(csrColIndA)),
-        reinterpret_cast<GM_ADDR>(bsrRowPtrC), reinterpret_cast<GM_ADDR>(bsrColIndC),
-        reinterpret_cast<GM_ADDR>(bsrValC), reinterpret_cast<GM_ADDR>(pBuffer),
-        tiling, numBlocks, h->stream);
-    return ACL_SPARSE_STATUS_SUCCESS;
+    return AclsparseLaunchChecked(apiName, h->stream, [&]() {
+        csr2gebsr_convert_fast_kernel_do(
+            reinterpret_cast<GM_ADDR>(const_cast<void *>(csrValA)),
+            reinterpret_cast<GM_ADDR>(const_cast<int *>(csrRowPtrA)),
+            reinterpret_cast<GM_ADDR>(const_cast<int *>(csrColIndA)),
+            reinterpret_cast<GM_ADDR>(bsrRowPtrC), reinterpret_cast<GM_ADDR>(bsrColIndC),
+            reinterpret_cast<GM_ADDR>(bsrValC), reinterpret_cast<GM_ADDR>(pBuffer),
+            tiling, numBlocks, h->stream);
+    });
 }
 
 static aclsparseStatus_t ValidateNnzPointerMode(
@@ -439,11 +440,16 @@ aclsparseStatus_t aclsparseXcsr2gebsrNnz(
         ? nullptr
         : (isHostPtr ? static_cast<int *>(pBuffer) : nnzTotalDevHostPtr);
 
-    csr2gebsr_nnz_fused_kernel_do(
-        reinterpret_cast<GM_ADDR>(const_cast<int *>(csrRowPtrA)),
-        reinterpret_cast<GM_ADDR>(const_cast<int *>(csrColIndA)),
-        reinterpret_cast<GM_ADDR>(bsrRowPtrC), reinterpret_cast<GM_ADDR>(nnzbDevPtr),
-        reinterpret_cast<GM_ADDR>(pBuffer), tiling, numBlocks, h->stream);
+    st = AclsparseLaunchChecked("aclsparseXcsr2gebsrNnz", h->stream, [&]() {
+        csr2gebsr_nnz_fused_kernel_do(
+            reinterpret_cast<GM_ADDR>(const_cast<int *>(csrRowPtrA)),
+            reinterpret_cast<GM_ADDR>(const_cast<int *>(csrColIndA)),
+            reinterpret_cast<GM_ADDR>(bsrRowPtrC), reinterpret_cast<GM_ADDR>(nnzbDevPtr),
+            reinterpret_cast<GM_ADDR>(pBuffer), tiling, numBlocks, h->stream);
+    });
+    if (st != ACL_SPARSE_STATUS_SUCCESS) {
+        return st;
+    }
 
     if (isHostPtr) {
         return CopyBackNnzHostTotal(nnzTotalDevHostPtr, nnzbDevPtr, h->stream);

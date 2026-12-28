@@ -271,9 +271,10 @@ static aclsparseStatus_t LaunchEmptyGebsr2Gebsc(
 {
     uint32_t tiles = CeilDiv<uint32_t>(static_cast<uint32_t>(nb + 1), kGebsr2GebscThreadsPerBlock);
     uint32_t emptyBlocks = std::min(aivCoreNum, std::max<uint32_t>(1u, tiles));
-    gebsr2gebsc_empty_kernel_do(
-        reinterpret_cast<GM_ADDR>(bscColPtr), nb, ToIndexBaseValue(idxBase), emptyBlocks, stream);
-    return ACL_SPARSE_STATUS_SUCCESS;
+    return AclsparseLaunchChecked("aclsparseGebsr2gebsc", stream, [&]() {
+        gebsr2gebsc_empty_kernel_do(
+            reinterpret_cast<GM_ADDR>(bscColPtr), nb, ToIndexBaseValue(idxBase), emptyBlocks, stream);
+    });
 }
 
 static aclsparseStatus_t ExecuteCommon(
@@ -313,14 +314,15 @@ static aclsparseStatus_t ExecuteCommon(
                          copyMode, copyValues, idxBase, dirA, valSize, numBlocks, tiling)) {
         return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
-    gebsr2gebsc_fused_kernel_do(
-        reinterpret_cast<GM_ADDR>(const_cast<int *>(bsrRowPtrA)),
-        reinterpret_cast<GM_ADDR>(const_cast<int *>(bsrColIndA)),
-        reinterpret_cast<GM_ADDR>(const_cast<void *>(bsrValA)),
-        reinterpret_cast<GM_ADDR>(bscColPtr), reinterpret_cast<GM_ADDR>(bscRowInd),
-        reinterpret_cast<GM_ADDR>(bscVal), reinterpret_cast<GM_ADDR>(pBuffer),
-        tiling, numBlocks, h->stream);
-    return ACL_SPARSE_STATUS_SUCCESS;
+    return AclsparseLaunchChecked(apiName, h->stream, [&]() {
+        gebsr2gebsc_fused_kernel_do(
+            reinterpret_cast<GM_ADDR>(const_cast<int *>(bsrRowPtrA)),
+            reinterpret_cast<GM_ADDR>(const_cast<int *>(bsrColIndA)),
+            reinterpret_cast<GM_ADDR>(const_cast<void *>(bsrValA)),
+            reinterpret_cast<GM_ADDR>(bscColPtr), reinterpret_cast<GM_ADDR>(bscRowInd),
+            reinterpret_cast<GM_ADDR>(bscVal), reinterpret_cast<GM_ADDR>(pBuffer),
+            tiling, numBlocks, h->stream);
+    });
 }
 
 }  // namespace

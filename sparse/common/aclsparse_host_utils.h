@@ -23,6 +23,7 @@
 
 #include "log/log.h"
 #include "tiling/platform/platform_ascendc.h"
+#include "acl/acl_rt.h"
 #include "cann_ops_sparse.h"
 
 /// 校验 Legacy MatDescr（aclsparseMatDescr_t）三连约束：非空、
@@ -54,6 +55,30 @@ inline aclsparseStatus_t AclsparseValidateMatDescr(const char *apiTag,
     }
 
     return ACL_SPARSE_STATUS_SUCCESS;
+}
+
+/// Launch a kernel on the handle stream and report enqueue failures as EXECUTION_FAILED.
+/// The AscendC <<<>>> launcher has no return value, so stale thread errors are cleared and
+/// only an error reported during launch submission is attributed to this call. On failure the
+/// stream is synchronized before returning so no in-flight kernel outlives the API call.
+template <typename LaunchFn>
+inline aclsparseStatus_t AclsparseLaunchChecked(const char *apiTag, aclrtStream stream, const LaunchFn &launch)
+{
+    const aclError stale = aclrtGetLastError(ACL_RT_THREAD_LEVEL);
+    if (stale != ACL_SUCCESS) {
+        OP_LOGE(apiTag, "ignoring stale thread error %d before kernel launch", static_cast<int>(stale));
+    }
+    launch();
+    const aclError launchError = aclrtPeekAtLastError(ACL_RT_THREAD_LEVEL);
+    if (launchError == ACL_SUCCESS) {
+        return ACL_SPARSE_STATUS_SUCCESS;
+    }
+    OP_LOGE(apiTag, "kernel launch failed: %d", static_cast<int>(launchError));
+    const aclError syncError = aclrtSynchronizeStream(stream);
+    if (syncError != ACL_SUCCESS) {
+        OP_LOGE(apiTag, "stream synchronize after launch failure failed: %d", static_cast<int>(syncError));
+    }
+    return ACL_SPARSE_STATUS_EXECUTION_FAILED;
 }
 
 #ifndef CHECK_RET
