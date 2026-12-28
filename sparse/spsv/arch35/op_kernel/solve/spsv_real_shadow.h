@@ -214,7 +214,8 @@ __simt_callee__ inline uint32_t SpsvFloatOperandFlags(float a, float b, float c)
     aa &= 0x7fffffffU;
     bb &= 0x7fffffffU;
     cc &= 0x7fffffffU;
-    uint32_t flags = ((aa - 1U < 0x007fffffU) || (bb - 1U < 0x007fffffU) || (cc - 1U < 0x007fffffU)) ? 2U : 0U;
+    // Values outside the certified fast-component interval need shadow recovery.
+    uint32_t flags = (!SpsvFastComponent(a) || !SpsvFastComponent(b) || !SpsvFastComponent(c)) ? 2U : 0U;
     return flags | ((aa >= 0x7f800000U || bb >= 0x7f800000U || cc >= 0x7f800000U) ? 3U : 0U);
 }
 
