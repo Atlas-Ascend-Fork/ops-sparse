@@ -37,6 +37,17 @@ class Sparse2DenseOpBuilder(OpBuilder):
 
 _sparse2dense_op_builder = Sparse2DenseOpBuilder()
 
+_INT32_MAX = (1 << 31) - 1
+_SUPPORTED_LAYOUTS = (torch.sparse_csr, torch.sparse_csc, torch.sparse_coo)
+_SUPPORTED_DTYPES = (
+    torch.int8,
+    torch.int32,
+    torch.float16,
+    torch.bfloat16,
+    torch.float32,
+    torch.complex64,
+)
+
 
 def _apply_dtype(out: torch.Tensor, dtype: Optional[torch.dtype]) -> torch.Tensor:
     if dtype is None or out.dtype == dtype:
@@ -151,7 +162,37 @@ def _safe_nnz(tensor: torch.Tensor) -> int:
     return int(tensor.values().numel())
 
 
+def _validate_sparse_input(tensor: torch.Tensor) -> None:
+    if tensor.dim() != 2:
+        raise RuntimeError(
+            f"SparseToDense supports only 2-D matrices, but got {tensor.dim()} dimensions"
+        )
+    if tensor.layout not in _SUPPORTED_LAYOUTS:
+        raise RuntimeError(
+            f"SparseToDense expects a sparse layout, but got {tensor.layout}"
+        )
+    if tensor.layout == torch.sparse_coo and (
+        tensor.sparse_dim() != 2 or tensor.dense_dim() != 0
+    ):
+        raise RuntimeError(
+            "SparseToDense supports only plain 2-D sparse tensors, "
+            f"but got sparse_dim={tensor.sparse_dim()} dense_dim={tensor.dense_dim()}"
+        )
+    if tensor.dtype not in _SUPPORTED_DTYPES:
+        raise RuntimeError(
+            "SparseToDense supports int8, int32, float16, bfloat16, float32 and complex64, "
+            f"but got {tensor.dtype}"
+        )
+    nnz = _safe_nnz(tensor)
+    if tensor.size(0) > _INT32_MAX or tensor.size(1) > _INT32_MAX or nnz > _INT32_MAX:
+        raise RuntimeError(
+            f"SparseToDense exceeds the int32 limit: shape {tuple(tensor.shape)} "
+            f"with nnz {nnz} must stay within {_INT32_MAX}"
+        )
+
+
 def _sparse_to_dense(tensor: torch.Tensor, dtype: Optional[torch.dtype]) -> torch.Tensor:
+    _validate_sparse_input(tensor)
     tensor = _normalize_for_aclsparse(tensor)
     # Prefer values().numel() over Tensor._nnz() (protected-member access)
     # wherever the public accessor is legal; uncoalesced COO needs _nnz().

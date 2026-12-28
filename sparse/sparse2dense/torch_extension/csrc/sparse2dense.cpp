@@ -118,6 +118,12 @@ void CheckSparseInput(const at::Tensor &tensor)
         " dimensions");
     TORCH_CHECK(tensor.is_sparse() || tensor.layout() == at::kSparseCsr || tensor.layout() == at::kSparseCsc,
         "SparseToDense expects a sparse layout, but got ", tensor.layout());
+    if (tensor.is_sparse()) {
+        TORCH_CHECK(tensor.sparse_dim() == 2 && tensor.dense_dim() == 0,
+                    "SparseToDense supports only plain 2-D COO tensors, but got sparse_dim=", tensor.sparse_dim(),
+                    " dense_dim=", tensor.dense_dim());
+    }
+    (void)ToAclDataType(tensor.scalar_type());
     TORCH_CHECK(tensor.size(0) <= kInt32Max && tensor.size(1) <= kInt32Max && tensor._nnz() <= kInt32Max,
         "SparseToDense exceeds the int32 limit: shape ", tensor.sizes(), " with nnz ", tensor._nnz(),
         " must stay within ", kInt32Max);
