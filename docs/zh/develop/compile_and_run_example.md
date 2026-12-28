@@ -3,7 +3,7 @@
 ## 前提说明
 
 - 请确保基础环境已搭建完成，包括 NPU 驱动与固件、CANN 软件包（toolkit + ops）等。环境搭建请参考[环境部署](../install/quick_install.md)。
-- 本文的 `aclsparseSnnz` 示例仅适用于 Ascend 950PR&950DT系列产品：该接口当前只有 arch35 实现，arch22 没有对应实现。`build.sh` 支持某个 `--soc` 值不代表该平台实现了所有接口。
+- 本文的 `aclsparseSnnz` 示例仅适用于 Ascend 950PR&950DT 系列产品：该接口当前只有 arch35 实现，arch22 没有对应实现。`build.sh` 支持某个 `--soc` 值不代表该平台实现了所有接口。
 - Atlas A2系列产品和 Atlas A3系列产品可按 [补充：Atlas A2/A3 独立 SpMV 样例](#spmv-a2-a3)在仓外编译、链接已安装的库并运行。若需运行仓内测试，可参考[SpMV 仓内测试](../../../test/spmv/README.md)，并在仓库根目录分别指定目标 SOC 运行：
   - Atlas A2系列产品：`bash build.sh --soc=ascend910b --ops=spmv --run`
   - Atlas A3系列产品：`bash build.sh --soc=ascend910_93 --ops=spmv --run`

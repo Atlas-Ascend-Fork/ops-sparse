@@ -97,8 +97,8 @@ test/{op_name}/
    ```bash
    source <CANN>/set_env.sh
    cd ops-sparse
-   bash build.sh --ops={op} --run              # 默认卡0
-   bash build.sh --ops={op} --run --device=1   # 指定卡1
+   bash build.sh --ops={op} --run              # 默认卡 0
+   bash build.sh --ops={op} --run --device=1   # 指定卡 1
    ```
    通过标准：`[  PASSED  ] N tests.`，Summary 中 `Failed: 0`。
 
