@@ -297,31 +297,8 @@ static aclsparseStatus_t LaunchGatherKernelRaw(
 // ===========================================================================
 // 描述符路径参数校验（aclsparseGather 原生 API 使用）
 // ===========================================================================
-static aclsparseStatus_t ValidateGatherParams(
-    aclsparseHandle_t handle, aclsparseConstDnVecDescr_t vecY, aclsparseSpVecDescr_t vecX)
+static aclsparseStatus_t ValidateGatherTypes(aclsparseSpVecDescr_t vecX, aclsparseConstDnVecDescr_t vecY)
 {
-    if (handle == nullptr) {
-        OP_LOGE("aclsparseGather", "handle is nullptr");
-        return ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR;
-    }
-    if (vecY == nullptr || vecX == nullptr) {
-        OP_LOGE("aclsparseGather", "%s is nullptr", vecY == nullptr ? "vecY" : "vecX");
-        return ACL_SPARSE_STATUS_INVALID_VALUE;
-    }
-    if (vecX->nnz > std::numeric_limits<uint32_t>::max() ||
-        vecY->nums > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
-        OP_LOGE("aclsparseGather", "vector lengths exceed the supported range");
-        return ACL_SPARSE_STATUS_INVALID_VALUE;
-    }
-    if (vecX->nnz > 0 && vecY->stride != 1) {
-        OP_LOGE("aclsparseGather", "non-unit dense vector stride is not supported");
-        return ACL_SPARSE_STATUS_NOT_SUPPORTED;
-    }
-    if (vecY->nums > 0 && vecY->values == nullptr) {
-        OP_LOGE("aclsparseGather", "nonempty vecY requires bound values, size=%llu",
-                static_cast<unsigned long long>(vecY->nums));
-        return ACL_SPARSE_STATUS_INVALID_VALUE;
-    }
     // value type 必须 X / Y 一致
     if (vecX->valueType != vecY->valueType) {
         OP_LOGE("aclsparseGather", "value type mismatch: X=%d, Y=%d", vecX->valueType, vecY->valueType);
@@ -342,6 +319,43 @@ static aclsparseStatus_t ValidateGatherParams(
     if (vecX->idxBase != ACL_SPARSE_INDEX_BASE_ZERO && vecX->idxBase != ACL_SPARSE_INDEX_BASE_ONE) {
         OP_LOGE("aclsparseGather", "unsupported idxBase %d (only ZERO/ONE)", vecX->idxBase);
         return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    return ACL_SPARSE_STATUS_SUCCESS;
+}
+
+static aclsparseStatus_t ValidateGatherParams(
+    aclsparseHandle_t handle, aclsparseConstDnVecDescr_t vecY, aclsparseSpVecDescr_t vecX)
+{
+    if (handle == nullptr) {
+        OP_LOGE("aclsparseGather", "handle is nullptr");
+        return ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR;
+    }
+    if (vecY == nullptr || vecX == nullptr) {
+        OP_LOGE("aclsparseGather", "%s is nullptr", vecY == nullptr ? "vecY" : "vecX");
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    // 描述符签名校验（与 arch35 一致）：错型或损坏签名的描述符不得继续读取字段。
+    if (vecY->signature != kDnVecSignature || vecX->signature != kSpVecSignature) {
+        OP_LOGE("aclsparseGather", "invalid DnVec/SpVec descriptor signature");
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    if (vecX->nnz > std::numeric_limits<uint32_t>::max() ||
+        vecY->nums > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+        OP_LOGE("aclsparseGather", "vector lengths exceed the supported range");
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    if (vecX->nnz > 0 && vecY->stride != 1) {
+        OP_LOGE("aclsparseGather", "non-unit dense vector stride is not supported");
+        return ACL_SPARSE_STATUS_NOT_SUPPORTED;
+    }
+    if (vecY->nums > 0 && vecY->values == nullptr) {
+        OP_LOGE("aclsparseGather", "nonempty vecY requires bound values, size=%llu",
+                static_cast<unsigned long long>(vecY->nums));
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    const aclsparseStatus_t typeStatus = ValidateGatherTypes(vecX, vecY);
+    if (typeStatus != ACL_SPARSE_STATUS_SUCCESS) {
+        return typeStatus;
     }
     // 注意：Gather 合法性取决于每个 index 的落点 ∈ [0, y_len)，与 vecY->nums / vecX->size
     // 的基数关系无关（重复索引合法，nnz 可大于 y_len）。逐索引范围校验统一在
@@ -373,6 +387,17 @@ aclsparseStatus_t aclsparseGather(aclsparseHandle_t handle, aclsparseConstDnVecD
     if (handle == nullptr) {
         OP_LOGE("aclsparseGather", "handle is nullptr");
         return ACL_SPARSE_STATUS_HANDLE_IS_NULLPTR;
+    }
+
+    // 读取 vecX->nnz 前校验 SpVec/DnVec 签名：错型/损坏描述符不能进入 no-op 早退
+    // 或触发未定义字段读取；非空 vecY 同样校验，保持两条路径签名口径对称。
+    if (vecX != nullptr && vecX->signature != kSpVecSignature) {
+        OP_LOGE("aclsparseGather", "invalid SpVec descriptor signature");
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
+    }
+    if (vecY != nullptr && vecY->signature != kDnVecSignature) {
+        OP_LOGE("aclsparseGather", "invalid DnVec descriptor signature");
+        return ACL_SPARSE_STATUS_INVALID_VALUE;
     }
 
     // n == 0：no-op。依据 interface-spec §2 校验顺序，handle 之后的第二步即在任何描述符
