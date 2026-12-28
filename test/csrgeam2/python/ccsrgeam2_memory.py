@@ -237,7 +237,12 @@ class NativeMemoryTrace:
         if len(samples) < 3 or len(capacities) != 1 or samples[0][4] != "start":
             raise ValueError("incomplete device-total memory series")
         device_deltas = [samples[0][2] - s[2] for s in samples]
-        inputs = next(d for d, s in zip(device_deltas, samples) if s[4] == "inputs")
+        inputs = next(
+            (d for d, s in zip(device_deltas, samples) if s[4] == "inputs"),
+            None,
+        )
+        if inputs is None:
+            raise ValueError("missing inputs sample in device-total memory series")
         # A device gauge can change while aclrtMalloc/Free is still in flight. Count all
         # known allocations that could overlap the gauge query before labeling a rise unexplained.
         by_address, starts, releases = {}, [], []

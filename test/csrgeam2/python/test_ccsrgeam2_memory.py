@@ -10,7 +10,7 @@
 
 import unittest
 
-from ccsrgeam2_memory import reconstruct
+from ccsrgeam2_memory import NativeMemoryTrace, reconstruct
 
 
 def event(t, op, address, size, kind=1, device=0, pid=123):
@@ -55,6 +55,19 @@ class TestNativeMemory(unittest.TestCase):
         self.buffers["row_b"] = (200, 4)
         with self.assertRaisesRegex(ValueError, "overlap"):
             reconstruct(self.trace, 123, 0, 5, self.buffers)
+
+    def test_device_crosscheck_missing_inputs_sample_raises_value_error(self):
+        trace = object.__new__(NativeMemoryTrace)
+        trace.pid = 123
+        trace.device = 0
+        trace.device_samples = [
+            (10, 9, 1000, 2000, "start"),
+            (20, 19, 900, 2000, "poll"),
+            (30, 29, 800, 2000, "poll"),
+        ]
+        summary = {"baseline_bytes": 100, "peak_bytes": 200, "workspace_peak_bytes": 100}
+        with self.assertRaisesRegex(ValueError, "missing inputs sample in device-total memory series"):
+            trace.device_crosscheck([], summary)
 
 
 if __name__ == "__main__":
