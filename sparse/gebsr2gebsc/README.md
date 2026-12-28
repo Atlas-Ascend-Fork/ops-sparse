@@ -83,7 +83,7 @@ aclsparseStatus_t aclsparseGebsr2gebsc_bufferSize(
 - `nb <= INT32_MAX - 1`
 - `mb == 0` 时 `nnzb` 必为 0，`nb == 0` 时 `nnzb` 必为 0
 - `valType` 仅支持 ACL_FLOAT / ACL_FLOAT16 / ACL_BF16 / ACL_INT32 / ACL_INT8
-- `mb == 0 || nb == 0 || nnzb == 0` 时 workspace 大小为 0
+- `nnzb == 0` 时 workspace 大小为 256 字节（`mb == 0` 或 `nb == 0` 时 `nnzb` 必为 0）
 
 ### aclsparseGebsr2gebsc
 
@@ -146,6 +146,7 @@ aclsparseStatus_t aclsparseGebsr2gebsc(
 - `bscColPtr` 不可为 nullptr
 - `nnzb > 0` 时 `bscRowInd` 不可为 nullptr
 - `nnzb > 0 && NUMERIC` 时 `bscVal` 不可为 nullptr
+- `nnzb > 0` 时 `pBuffer` 不可为 nullptr（否则返回 `ACL_SPARSE_STATUS_INVALID_VALUE`）；`nnzb == 0` 时可为 nullptr
 
 ### 返回值
 
@@ -161,19 +162,15 @@ aclsparseStatus_t aclsparseGebsr2gebsc(
 
 ### workspace 计算公式
 
-- workspace 大小 = `(1 + stripeCount) × (nb + 1) × sizeof(int32_t)`
-- `stripeCount = min(ceil(nnzb/256), aivCoreNum, 16MB/((nb+1)×4))`
-- `pBuffer` 可为 nullptr，此时使用 handle 内置 workspace（需足够大）
+- `nnzb == 0`（空矩阵）时 workspace 固定为 `256 B`；`nnzb > 0` 时精确公式为
+  `ws = 5 × AlignUp256(4 × nnzb) + 8 × AlignUp256(numBlocks × 256 × 4) + AlignUp256(numBlocks × 8 × 256 × 4)`。
+- 变量定义：`AlignUp256(x) = ceil(x / 256) × 256`；`numBlocks = max(1, min(min(AIV 核数, 60), max(ceil(nnzb / 1024), ceil(max(1, nb) / 1024))))`（与 `ComputeNumBlocks` 一致；`nnzb == 0` 时 `numBlocks = 1`，此时直接走 256 B 分支，不套用上式）。
+- 公式三项依次对应：KeyA/KeyB/ValA/ValB/RowArr 五个 `AlignUp256(4 × nnzb)` 数组、8 轮基数排序的 `blockHist`（每轮 `numBlocks × 256` 个 int32）、`warpOff`（`numBlocks × 8 × 256` 个 int32）；`blockHist` 与 `warpOff` 是不同数组，非重复项。
+- `nnzb > 0` 时 `pBuffer` 必须非空且容量不小于上述 `ws`（`nnzb == 0` 时可为 nullptr）；实现直接使用 `pBuffer`，不使用 handle 内置 workspace（`ValidateExecutePointers` 在 `nnzb > 0` 且 `pBuffer == nullptr` 时返回 `ACL_SPARSE_STATUS_INVALID_VALUE`）。
 
 ### 实现架构
 
-采用与 csr2csc_ex2 相同的五阶段 kernel 流水线（块级结构转换等价）：
-
-1. **CountCols**：遍历 bsrColIndA，原子加统计每 stripe 列直方图
-2. **SumStripeHist**：对 stripeHist 按列求和重建 colCount
-3. **PrefixSum**：单 warp 并行 exclusive prefix sum -> bscColPtr
-4. **StripeBase**：stripe 直方图按列前缀和 -> 每 stripe 写游标基址
-5. **Scatter**：每 block 单线程顺序 scatter 写 bscRowInd / bscVal（含块值 direct copy / transpose）
+采用单 Kernel 融合的 8-bit 多轮稳定基数排序（workspace 布局见 `ComputeLayout`，与下文“语义、Workspace 与边界说明”一致）：直方图统计、前缀和与 scatter 在同一融合 kernel 内按 block 完成，不拆分五阶段流水线。
 
 ## 调用示例
 

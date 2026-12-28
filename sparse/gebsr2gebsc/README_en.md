@@ -83,7 +83,7 @@ aclsparseStatus_t aclsparseGebsr2gebsc_bufferSize(
 - `nb <= INT32_MAX - 1`
 - When `mb == 0`, `nnzb` must be 0; when `nb == 0`, `nnzb` must be 0
 - `valType` supports only ACL_FLOAT / ACL_FLOAT16 / ACL_BF16 / ACL_INT32 / ACL_INT8
-- When `mb == 0 || nb == 0 || nnzb == 0`, the workspace size is 0
+- When `nnzb == 0`, the workspace size is 256 bytes (`nnzb` must be 0 when `mb == 0` or `nb == 0`)
 
 ### aclsparseGebsr2gebsc
 
@@ -146,6 +146,7 @@ aclsparseStatus_t aclsparseGebsr2gebsc(
 - `bscColPtr` cannot be nullptr
 - When `nnzb > 0`, `bscRowInd` cannot be nullptr
 - When `nnzb > 0 && NUMERIC`, `bscVal` cannot be nullptr
+- When `nnzb > 0`, `pBuffer` cannot be nullptr (otherwise `ACL_SPARSE_STATUS_INVALID_VALUE` is returned); it may be nullptr when `nnzb == 0`
 
 ### Returns
 
@@ -161,19 +162,15 @@ aclsparseStatus_t aclsparseGebsr2gebsc(
 
 ### workspace Calculation Formula
 
-- workspace size = `(1 + stripeCount) × (nb + 1) × sizeof(int32_t)`
-- `stripeCount = min(ceil(nnzb/256), aivCoreNum, 16MB/((nb+1)×4))`
-- `pBuffer` can be nullptr, in which case the built-in workspace of the handle is used (which must be large enough)
+- When `nnzb == 0` (empty matrix), the workspace is fixed at `256 B`; when `nnzb > 0`, the exact formula is:
+  `ws = 5 × AlignUp256(4 × nnzb) + 8 × AlignUp256(numBlocks × 256 × 4) + AlignUp256(numBlocks × 8 × 256 × 4)`.
+- Definitions: `AlignUp256(x) = ceil(x / 256) × 256`; `numBlocks = max(1, min(min(AIV core count, 60), max(ceil(nnzb / 1024), ceil(max(1, nb) / 1024))))` (matching `ComputeNumBlocks`; when `nnzb == 0`, `numBlocks = 1` and the fixed 256 B branch applies instead of the formula).
+- The three terms are the five `AlignUp256(4 × nnzb)` arrays (KeyA/KeyB/ValA/ValB/RowArr), the `blockHist` array for the 8 radix passes (`numBlocks × 256` int32 per pass), and `warpOff` (`numBlocks × 8 × 256` int32); `blockHist` and `warpOff` are distinct arrays, not duplicate terms.
+- When `nnzb > 0`, `pBuffer` must be non-null and at least `ws` bytes (it may be nullptr when `nnzb == 0`); the implementation consumes `pBuffer` directly and does not use a built-in handle workspace (`ValidateExecutePointers` returns `ACL_SPARSE_STATUS_INVALID_VALUE` when `nnzb > 0` and `pBuffer == nullptr`).
 
 ### Implementation Architecture
 
-The operator adopts the same five-phase kernel pipeline as csr2csc_ex2 (equivalent block-level structure conversion):
-
-1. **CountCols**: traverse bsrColIndA, and atomically add to collect the column histogram of each stripe
-2. **SumStripeHist**: sum stripeHist by column to rebuild colCount
-3. **PrefixSum**: single-warp parallel exclusive prefix sum -> bscColPtr
-4. **StripeBase**: column-wise prefix sum of the stripe histogram -> writes the cursor base for each stripe
-5. **Scatter**: each block uses a single thread to scatter-write bscRowInd / bscVal in order (including block value direct copy / transpose)
+The operator uses a single fused 8-bit multi-pass stable radix-sort kernel (workspace layout in `ComputeLayout`, consistent with the formula and notes later in this document): histogram, prefix sum, and scatter are completed per block inside the same kernel rather than a five-phase pipeline.
 
 ## Invocation example
 
