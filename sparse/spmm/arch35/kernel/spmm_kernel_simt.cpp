@@ -249,12 +249,35 @@ __simt_callee__ __aicore__ inline SpmmComplex64 SpmmComplexConj(SpmmComplex64 va
     return SpmmComplex64{value.real, -value.imag};
 }
 
+__simt_callee__ __aicore__ inline void SpmmScaleComplexProductInputs(
+    float &valueReal, float &valueImag, float &bReal, float &bImag,
+    float alphaReal, float alphaImag, bool preScale)
+{
+    if (!preScale) {
+        return;
+    }
+    const float valueMagnitude = fmaxf(fabsf(valueReal), fabsf(valueImag));
+    const float bMagnitude = fmaxf(fabsf(bReal), fabsf(bImag));
+    if (valueMagnitude >= bMagnitude) {
+        const float scaledReal = alphaReal * valueReal - alphaImag * valueImag;
+        const float scaledImag = alphaReal * valueImag + alphaImag * valueReal;
+        valueReal = scaledReal;
+        valueImag = scaledImag;
+    } else {
+        const float scaledReal = alphaReal * bReal - alphaImag * bImag;
+        const float scaledImag = alphaReal * bImag + alphaImag * bReal;
+        bReal = scaledReal;
+        bImag = scaledImag;
+    }
+}
+
 template<int32_t Chunk>
 __simt_callee__ __aicore__ inline void AccumulateSpmmComplexProduct(
     __gm__ const int32_t *colInd, __gm__ const float *values,
     __gm__ const float *matB, int32_t start, int32_t end, int32_t indexBase,
     int32_t n, int32_t ldb, int32_t colFirst, bool bContiguous,
-    uint64_t bStride, int32_t opB, float *accReal, float *accImag)
+    uint64_t bStride, int32_t opB, float *accReal, float *accImag,
+    float alphaReal, float alphaImag, bool preScale)
 {
     for (int32_t position = start; position < end; ++position) {
         const int32_t column = colInd[position] - indexBase;
@@ -271,11 +294,16 @@ __simt_callee__ __aicore__ inline void AccumulateSpmmComplexProduct(
             if (colFirst + j < n) {
                 const uint64_t bOffset =
                     (bBase + static_cast<uint64_t>(j) * bStride) * 2u;
-                const float bReal = matB[bOffset];
-                const float bImag = opB == 2 ? -matB[bOffset + 1u] :
+                float bReal = matB[bOffset];
+                float bImag = opB == 2 ? -matB[bOffset + 1u] :
                     matB[bOffset + 1u];
-                accReal[j] += valueReal * bReal - valueImag * bImag;
-                accImag[j] += valueReal * bImag + valueImag * bReal;
+                float scaledValueReal = valueReal;
+                float scaledValueImag = valueImag;
+                SpmmScaleComplexProductInputs(scaledValueReal, scaledValueImag,
+                    bReal, bImag,
+                    alphaReal, alphaImag, preScale);
+                accReal[j] += scaledValueReal * bReal - scaledValueImag * bImag;
+                accImag[j] += scaledValueReal * bImag + scaledValueImag * bReal;
             }
         }
     }
@@ -368,6 +396,29 @@ __aicore__ inline bool SpmmComplexIsZero(SpmmComplex64 value)
     return value.real == 0.0f && value.imag == 0.0f;
 }
 
+__simt_callee__ __aicore__ inline float SpmmComplexMagnitude(SpmmComplex64 value)
+{
+    return fmaxf(fabsf(value.real), fabsf(value.imag));
+}
+
+__simt_callee__ __aicore__ inline bool SpmmPreScaleComplexAlpha(SpmmComplex64 alpha)
+{
+    const float magnitude = SpmmComplexMagnitude(alpha);
+    return magnitude != 0.0F && magnitude < 0x1p-32F;
+}
+
+__simt_callee__ __aicore__ inline SpmmComplex64 SpmmComplexScale(
+    SpmmComplex64 alpha, SpmmComplex64 value)
+{
+    if (alpha.imag == 0.0F) {
+        return SpmmComplex64{alpha.real * value.real, alpha.real * value.imag};
+    }
+    if (alpha.real == 0.0F) {
+        return SpmmComplex64{-alpha.imag * value.imag, alpha.imag * value.real};
+    }
+    return SpmmComplexMul(alpha, value);
+}
+
 } // namespace
 
 // ============================================================================
@@ -403,12 +454,19 @@ __simt_callee__ __aicore__ inline SpmmScalarFlags GetSpmmScalarFlags(
     }
 }
 
+__simt_callee__ __aicore__ inline bool SpmmPreScaleAlpha(float alpha)
+{
+    // Keep the existing path for ordinary values. Very small alpha values
+    // are scaled into the dot product to avoid an intermediate 2^128 sum.
+    return alpha != 0.0F && alpha < 0x1p-32F && alpha > -0x1p-32F;
+}
+
 template<typename ValT, bool UseKahan, int32_t Chunk>
 __simt_callee__ __aicore__ inline void AccumulateSpmmFloatCsr(
     __gm__ const int32_t *colInd, __gm__ const ValT *values,
     __gm__ const ValT *matB, int32_t start, int32_t end, int32_t indexBase,
     int32_t colFirst, int32_t n, bool bContiguous, uint64_t bStride,
-    int32_t ldb, float *acc, float *comp)
+    int32_t ldb, float alpha, bool preScale, float *acc, float *comp)
 {
     for (int32_t position = start; position < end; ++position) {
         const int32_t column = colInd[position] - indexBase;
@@ -419,8 +477,11 @@ __simt_callee__ __aicore__ inline void AccumulateSpmmFloatCsr(
 #pragma unroll
         for (int j = 0; j < Chunk; ++j) {
             if (colFirst + j >= n) continue;
-            const float product = value * static_cast<float>(
+            const float bValue = static_cast<float>(
                 matB[bBase + static_cast<uint64_t>(j) * bStride]);
+            const float product = preScale ?
+                (fabsf(value) >= fabsf(bValue) ? (value * alpha) * bValue :
+                    value * (bValue * alpha)) : value * bValue;
             if constexpr (UseKahan) {
                 const float y = product - comp[j];
                 const float sum = acc[j] + y;
@@ -479,21 +540,31 @@ __simt_callee__ __aicore__ inline void AccumulateSpmmComplexCsr(
     __gm__ const int32_t *colInd, __gm__ const ValT *values,
     __gm__ const ValT *matB, const SpmmCsrTile &tile, int32_t indexBase,
     int32_t n, bool bContiguous, uint64_t bStride, int32_t ldb, int32_t opB,
-    SpmmComplex64 *acc)
+    SpmmComplex64 alpha, bool preScale, SpmmComplex64 *acc)
 {
     for (int32_t p = tile.start; p < tile.end; ++p) {
         const int32_t column = colInd[p] - indexBase;
         const uint64_t bBase = bContiguous ?
             static_cast<uint64_t>(column) * ldb + tile.colFirst :
             static_cast<uint64_t>(tile.colFirst) * ldb + column;
-        const SpmmComplex64 value{values[p].real, values[p].imag};
+        const SpmmComplex64 inputValue{values[p].real, values[p].imag};
 #pragma unroll
         for (int j = 0; j < Chunk; ++j) {
             if (tile.colFirst + j >= n) continue;
             SpmmComplex64 bValue{matB[bBase + static_cast<uint64_t>(j) * bStride].real,
                 matB[bBase + static_cast<uint64_t>(j) * bStride].imag};
             if (opB == 2) bValue = SpmmComplexConj(bValue);
-            acc[j] = SpmmComplexAdd(acc[j], SpmmComplexMul(value, bValue));
+            if (preScale) {
+                SpmmComplex64 value = inputValue;
+                if (SpmmComplexMagnitude(value) >= SpmmComplexMagnitude(bValue)) {
+                    value = SpmmComplexScale(alpha, value);
+                } else {
+                    bValue = SpmmComplexScale(alpha, bValue);
+                }
+                acc[j] = SpmmComplexAdd(acc[j], SpmmComplexMul(value, bValue));
+            } else {
+                acc[j] = SpmmComplexAdd(acc[j], SpmmComplexMul(inputValue, bValue));
+            }
         }
     }
 }
@@ -639,14 +710,20 @@ __simt_callee__ __aicore__ inline void ProcessSpmmCsrTile(
     ScalarT comp[Chunk];
     InitializeSpmmAccumulators<ScalarT, UseKahan, Chunk>(acc, accWide, comp);
     if constexpr (SpmmIsSame<ScalarT, SpmmComplex64>::value) {
+        const bool preScale = SpmmPreScaleComplexAlpha(alpha);
+        const SpmmComplex64 effectiveAlpha = preScale ? SpmmComplex64{1.0F, 0.0F} : alpha;
+        SpmmScalarFlags storeFlags = flags;
+        storeFlags.alphaOne = flags.alphaOne || preScale;
         AccumulateSpmmComplexCsr<ValT, Chunk>(colInd, values, matB, tile,
-            indexBase, n, bContiguous, bStride, ldb, opB, acc);
+            indexBase, n, bContiguous, bStride, ldb, opB, alpha, preScale, acc);
         StoreSpmmComplexCsr<CT, Chunk>(initialC, matC, tile, n, cStride,
-            alpha, beta, flags, acc);
+            effectiveAlpha, beta, storeFlags, acc);
     } else if constexpr (SpmmIsSame<ScalarT, float>::value) {
+        const bool preScale = SpmmPreScaleAlpha(alpha);
         AccumulateSpmmFloatCsr<ValT, UseKahan, Chunk>(colInd, values, matB,
             tile.start, tile.end, indexBase, tile.colFirst, n, bContiguous,
-            bStride, ldb, acc, comp);
+            bStride, ldb, alpha, preScale, acc, comp);
+        if (preScale) alpha = 1.0F;
         StoreSpmmFloatCsr<ValT, CT, Chunk>(initialC, matC, tile, n, cStride,
             alpha, beta, flags, acc);
     } else {
@@ -738,12 +815,16 @@ __simt_callee__ __aicore__ inline void ProcessSpmmComplexCsrTile(
         accReal[j] = 0.0f;
         accImag[j] = 0.0f;
     }
+    const SpmmComplex64 alpha{alphaReal, alphaImag};
+    const bool preScale = SpmmPreScaleComplexAlpha(alpha);
+    const float effectiveAlphaReal = preScale ? 1.0F : alphaReal;
+    const float effectiveAlphaImag = preScale ? 0.0F : alphaImag;
     AccumulateSpmmComplexProduct<Chunk>(colInd, values, matB, tile.start,
         tile.end, indexBase, n, ldb, tile.colFirst, bContiguous, bStride,
-        opB, accReal, accImag);
+        opB, accReal, accImag, alphaReal, alphaImag, preScale);
     StoreSpmmComplexProduct<Chunk>(initialC, matC, tile.cBase, cStride,
-        tile.colFirst, n, alphaReal, alphaImag, betaReal, betaImag,
-        flags.alphaOne, flags.betaZero, flags.betaOne, accReal, accImag);
+        tile.colFirst, n, effectiveAlphaReal, effectiveAlphaImag, betaReal, betaImag,
+        flags.alphaOne || preScale, flags.betaZero, flags.betaOne, accReal, accImag);
 }
 
 // Complex64 is kept out of the generic ScalarT path. On dav-3510, arrays of a

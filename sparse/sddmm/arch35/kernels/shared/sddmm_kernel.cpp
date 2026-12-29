@@ -91,6 +91,32 @@ static __simt_callee__ __aicore__ inline void SddmmStoreComplex(
     parts[1] = value.imag;
 }
 
+static __simt_callee__ __aicore__ inline float SddmmComplexMagnitude(
+    const SddmmComplexValue &value)
+{
+    return fmaxf(fabsf(value.real), fabsf(value.imag));
+}
+
+static __simt_callee__ __aicore__ inline bool SddmmPreScaleComplexAlpha(
+    const SddmmComplexValue &alpha)
+{
+    const float magnitude = SddmmComplexMagnitude(alpha);
+    return magnitude != 0.0F && magnitude < 0x1p-32F;
+}
+
+static __simt_callee__ __aicore__ inline SddmmComplexValue SddmmComplexScale(
+    const SddmmComplexValue &alpha, const SddmmComplexValue &value)
+{
+    if (alpha.imag == 0.0F) {
+        return SddmmComplexValue{alpha.real * value.real, alpha.real * value.imag};
+    }
+    if (alpha.real == 0.0F) {
+        return SddmmComplexValue{-alpha.imag * value.imag, alpha.imag * value.real};
+    }
+    return SddmmComplexValue{alpha.real * value.real - alpha.imag * value.imag,
+        alpha.real * value.imag + alpha.imag * value.real};
+}
+
 static __simt_callee__ __aicore__ inline int64_t SddmmFindMajor(
     __gm__ const int32_t *offsets, int64_t majorCount, int64_t sparseIndex, int32_t indexBase)
 {
@@ -167,6 +193,21 @@ static __simt_callee__ __aicore__ inline void SddmmResolveLogicalOutput(
     SddmmResolveOutput(offsets, columns, tiling, batch, localOutput, row, column, valueIndex);
 }
 
+static __simt_callee__ __aicore__ inline bool SddmmPreScaleAlpha(float alpha) {
+    return alpha != 0.0F && alpha < 0x1p-32F && alpha > -0x1p-32F;
+}
+
+static __simt_callee__ __aicore__ inline float SddmmScaledFma(
+    float accumulator, float xValue, float yValue, float alpha)
+{
+    // Scale the larger operand so a tiny factor does not overflow the product
+    // or underflow the smaller operand before multiplication.
+    if (fabsf(xValue) >= fabsf(yValue)) {
+        return __fmaf_rn(xValue * alpha, yValue, accumulator);
+    }
+    return __fmaf_rn(xValue, yValue * alpha, accumulator);
+}
+
 template <int32_t InputType, int32_t OutputType>
 __simt_vf__ __aicore__ __launch_bounds__(kSddmmThreadsPerBlock) inline void SddmmRealSimtCompute(
     SddmmSimtBuffers buffers,
@@ -189,6 +230,8 @@ __simt_vf__ __aicore__ __launch_bounds__(kSddmmThreadsPerBlock) inline void Sddm
         SddmmResolveLogicalOutput(buffers.offsets, buffers.columns, tiling, output,
             batch, row, column, valueIndex);
 
+        const bool preScale = SddmmPreScaleAlpha(alpha);
+        const float effectiveAlpha = preScale ? 1.0F : alpha;
         float accumulator = 0.0F;
         if (alpha != 0.0F) {
             const int64_t batchX = tiling.batchCountX == 1 ? 0 : batch;
@@ -210,11 +253,13 @@ __simt_vf__ __aicore__ __launch_bounds__(kSddmmThreadsPerBlock) inline void Sddm
                 const int64_t yIndex = yStart + reduction * yStep;
                 const float xValue = SddmmLoadReal<InputType>(buffers.matX, xIndex);
                 const float yValue = SddmmLoadReal<InputType>(buffers.matY, yIndex);
-                accumulator = __fmaf_rn(xValue, yValue, accumulator);
+                accumulator = preScale ?
+                    SddmmScaledFma(accumulator, xValue, yValue, alpha) :
+                    __fmaf_rn(xValue, yValue, accumulator);
             }
         }
         const float oldValue = beta == 0.0F ? 0.0F : SddmmLoadReal<OutputType>(buffers.sparseValues, valueIndex);
-        const float outputValue = __fmaf_rn(alpha, accumulator, beta * oldValue);
+        const float outputValue = __fmaf_rn(effectiveAlpha, accumulator, beta * oldValue);
         SddmmStoreReal<OutputType>(buffers.sparseValues, valueIndex, outputValue);
     }
 }
@@ -268,6 +313,8 @@ static __simt_callee__ __aicore__ inline void SddmmCsrPackedRow(
     SddmmSimtBuffers buffers, const SddmmTilingData &tiling,
     const SddmmCsrRowState &state, int32_t lane, float alpha, float beta)
 {
+    const bool preScale = SddmmPreScaleAlpha(alpha);
+    const float effectiveAlpha = preScale ? 1.0F : alpha;
     int32_t packedBase4[kSddmmCsrOutputsPerThread];
     float accumulator[kSddmmCsrOutputsPerThread];
 #pragma unroll
@@ -290,10 +337,17 @@ static __simt_callee__ __aicore__ inline void SddmmCsrPackedRow(
 #pragma unroll
             for (int32_t output = 0; output < kSddmmCsrOutputsPerThread; ++output) {
                 const float4 y = packedValues[packedBase4[output] + chunk];
-                accumulator[output] = __fmaf_rn(x.x, y.x, accumulator[output]);
-                accumulator[output] = __fmaf_rn(x.y, y.y, accumulator[output]);
-                accumulator[output] = __fmaf_rn(x.z, y.z, accumulator[output]);
-                accumulator[output] = __fmaf_rn(x.w, y.w, accumulator[output]);
+                if (preScale) {
+                    accumulator[output] = SddmmScaledFma(accumulator[output], x.x, y.x, alpha);
+                    accumulator[output] = SddmmScaledFma(accumulator[output], x.y, y.y, alpha);
+                    accumulator[output] = SddmmScaledFma(accumulator[output], x.z, y.z, alpha);
+                    accumulator[output] = SddmmScaledFma(accumulator[output], x.w, y.w, alpha);
+                } else {
+                    accumulator[output] = __fmaf_rn(x.x, y.x, accumulator[output]);
+                    accumulator[output] = __fmaf_rn(x.y, y.y, accumulator[output]);
+                    accumulator[output] = __fmaf_rn(x.z, y.z, accumulator[output]);
+                    accumulator[output] = __fmaf_rn(x.w, y.w, accumulator[output]);
+                }
             }
         }
     }
@@ -305,7 +359,7 @@ static __simt_callee__ __aicore__ inline void SddmmCsrPackedRow(
         const int64_t valueIndex = state.valuesBase + sparseIndex;
         const float oldValue = beta == 0.0F ? 0.0F :
             SddmmLoadReal<OutputType>(buffers.sparseValues, valueIndex);
-        const float result = __fmaf_rn(alpha, accumulator[output], beta * oldValue);
+        const float result = __fmaf_rn(effectiveAlpha, accumulator[output], beta * oldValue);
         SddmmStoreReal<OutputType>(buffers.sparseValues, valueIndex, result);
     }
 }
@@ -314,7 +368,7 @@ template <int32_t InputType>
 static __simt_callee__ __aicore__ inline void SddmmCsrAccumulateTile(
     SddmmSimtBuffers buffers, const SddmmTilingData &tiling,
     const SddmmCsrRowState &state, const int32_t *column,
-    const bool *valid, float *accumulator)
+    const bool *valid, float alpha, bool preScale, float *accumulator)
 {
     for (int64_t reduction = 0; reduction < tiling.k; ++reduction) {
         const float xValue = SddmmLoadReal<InputType>(buffers.matX, state.xRowBase + reduction);
@@ -325,7 +379,9 @@ static __simt_callee__ __aicore__ inline void SddmmCsrAccumulateTile(
                     state.yBase + static_cast<int64_t>(column[output]) * tiling.k + reduction :
                     state.yBase + reduction * tiling.ldY + column[output];
                 const float yValue = SddmmLoadReal<InputType>(buffers.matY, yIndex);
-                accumulator[output] = __fmaf_rn(xValue, yValue, accumulator[output]);
+                accumulator[output] = preScale ?
+                    SddmmScaledFma(accumulator[output], xValue, yValue, alpha) :
+                    __fmaf_rn(xValue, yValue, accumulator[output]);
             }
         }
     }
@@ -336,6 +392,8 @@ static __simt_callee__ __aicore__ inline void SddmmCsrGeneralRow(
     SddmmSimtBuffers buffers, const SddmmTilingData &tiling,
     const SddmmCsrRowState &state, int32_t lane, float alpha, float beta)
 {
+    const bool preScale = SddmmPreScaleAlpha(alpha);
+    const float effectiveAlpha = preScale ? 1.0F : alpha;
     for (int64_t tileStart = state.rowStart; tileStart < state.rowEnd;
          tileStart += kSddmmCsrOutputsPerTile) {
         int64_t sparseIndex[kSddmmCsrOutputsPerThread];
@@ -355,7 +413,7 @@ static __simt_callee__ __aicore__ inline void SddmmCsrGeneralRow(
 
         if (alpha != 0.0F) {
             SddmmCsrAccumulateTile<InputType>(buffers, tiling, state,
-                column, valid, accumulator);
+                column, valid, alpha, preScale, accumulator);
         }
 
 #pragma unroll
@@ -364,7 +422,7 @@ static __simt_callee__ __aicore__ inline void SddmmCsrGeneralRow(
                 const int64_t valueIndex = state.valuesBase + sparseIndex[output];
                 const float oldValue = beta == 0.0F ? 0.0F :
                     SddmmLoadReal<OutputType>(buffers.sparseValues, valueIndex);
-                const float result = __fmaf_rn(alpha, accumulator[output], beta * oldValue);
+                const float result = __fmaf_rn(effectiveAlpha, accumulator[output], beta * oldValue);
                 SddmmStoreReal<OutputType>(buffers.sparseValues, valueIndex, result);
             }
         }
@@ -568,6 +626,8 @@ SddmmRealBsr4K32SimtCompute(
         int32_t column = 0;
         uint32_t valueIndex = 0;
         SddmmResolveBsr4Output(buffers.offsets, buffers.columns, tiling, output, row, column, valueIndex);
+        const bool preScale = SddmmPreScaleAlpha(alpha);
+        const float effectiveAlpha = preScale ? 1.0F : alpha;
         float accumulator = 0.0F;
         if (alpha != 0.0F) {
             const int64_t xStart = static_cast<int64_t>(row) * 32;
@@ -576,13 +636,15 @@ SddmmRealBsr4K32SimtCompute(
             for (int32_t reduction = 0; reduction < 32; ++reduction) {
                 const float xValue = SddmmLoadReal<InputType>(buffers.matX, xStart + reduction);
                 const float yValue = SddmmLoadReal<InputType>(buffers.matY, yOffset);
-                accumulator = __fmaf_rn(xValue, yValue, accumulator);
+                accumulator = preScale ?
+                    SddmmScaledFma(accumulator, xValue, yValue, alpha) :
+                    __fmaf_rn(xValue, yValue, accumulator);
                 yOffset += tiling.ldY;
             }
         }
         const float oldValue = beta == 0.0F ? 0.0F :
             SddmmLoadReal<OutputType>(buffers.sparseValues, valueIndex);
-        const float outputValue = __fmaf_rn(alpha, accumulator, beta * oldValue);
+        const float outputValue = __fmaf_rn(effectiveAlpha, accumulator, beta * oldValue);
         SddmmStoreReal<OutputType>(buffers.sparseValues, valueIndex, outputValue);
     }
 }
@@ -607,6 +669,22 @@ static __simt_callee__ __aicore__ inline void SddmmComplexEpilogue(
         SddmmComplexValue{scaledDot.real + scaledOld.real, scaledDot.imag + scaledOld.imag});
 }
 
+static __simt_callee__ __aicore__ inline void SddmmAccumulateComplexProduct(
+    SddmmComplexValue &accumulator, const SddmmComplexValue &xValue,
+    SddmmComplexValue yValue, const SddmmComplexValue &alpha, bool preScale)
+{
+    SddmmComplexValue scaledX = xValue;
+    if (preScale && SddmmComplexMagnitude(xValue) >= SddmmComplexMagnitude(yValue)) {
+        scaledX = SddmmComplexScale(alpha, xValue);
+    } else if (preScale) {
+        yValue = SddmmComplexScale(alpha, yValue);
+    }
+    accumulator.real = __fmaf_rn(scaledX.real, yValue.real, accumulator.real);
+    accumulator.real = __fmaf_rn(-scaledX.imag, yValue.imag, accumulator.real);
+    accumulator.imag = __fmaf_rn(scaledX.real, yValue.imag, accumulator.imag);
+    accumulator.imag = __fmaf_rn(scaledX.imag, yValue.real, accumulator.imag);
+}
+
 // The small-block path keeps the generic complex arithmetic order, while
 // resolving fixed BSR4 coordinates without dynamic divisions or batch work.
 __simt_vf__ __aicore__ __launch_bounds__(kSddmmThreadsPerBlock) inline void
@@ -623,6 +701,8 @@ SddmmComplexBsr4K32SimtCompute(
     const uint32_t gridStride = static_cast<uint32_t>(threadsPerCore) *
         static_cast<uint32_t>(tiling.numBlocks);
     const bool alphaIsZero = alpha.real == 0.0F && alpha.imag == 0.0F;
+    const bool preScale = SddmmPreScaleComplexAlpha(alpha);
+    const SddmmComplexValue effectiveAlpha = preScale ? SddmmComplexValue{1.0F, 0.0F} : alpha;
     const int64_t yStep = tiling.ldY * 2;
     for (uint32_t output = globalThread; output < totalOutputs; output += gridStride) {
         int32_t row = 0;
@@ -639,17 +719,14 @@ SddmmComplexBsr4K32SimtCompute(
 #pragma unroll 4
             for (int32_t reduction = 0; reduction < 32; ++reduction) {
                 const SddmmComplexValue xValue{x[0], x[1]};
-                const SddmmComplexValue yValue{y[yOffset], y[yOffset + 1]};
-                accumulator.real = __fmaf_rn(xValue.real, yValue.real, accumulator.real);
-                accumulator.real = __fmaf_rn(-xValue.imag, yValue.imag, accumulator.real);
-                accumulator.imag = __fmaf_rn(xValue.real, yValue.imag, accumulator.imag);
-                accumulator.imag = __fmaf_rn(xValue.imag, yValue.real, accumulator.imag);
+                SddmmComplexValue yValue{y[yOffset], y[yOffset + 1]};
+                SddmmAccumulateComplexProduct(accumulator, xValue, yValue, alpha, preScale);
                 x += 2;
                 yOffset += yStep;
             }
         }
 
-        SddmmComplexEpilogue(buffers.sparseValues, valueIndex, accumulator, alpha, beta);
+        SddmmComplexEpilogue(buffers.sparseValues, valueIndex, accumulator, effectiveAlpha, beta);
     }
 }
 
@@ -667,6 +744,8 @@ __simt_vf__ __aicore__ __launch_bounds__(kSddmmThreadsPerBlock) inline void Sddm
     const uint64_t gridStride = static_cast<uint64_t>(threadsPerCore) *
         static_cast<uint64_t>(tiling.numBlocks);
     const bool alphaIsZero = alpha.real == 0.0F && alpha.imag == 0.0F;
+    const bool preScale = SddmmPreScaleComplexAlpha(alpha);
+    const SddmmComplexValue effectiveAlpha = preScale ? SddmmComplexValue{1.0F, 0.0F} : alpha;
     for (uint64_t output = globalThread; output < totalOutputs; output += gridStride) {
         int64_t batch = 0;
         int64_t row = 0;
@@ -692,15 +771,12 @@ __simt_vf__ __aicore__ __launch_bounds__(kSddmmThreadsPerBlock) inline void Sddm
                 const int64_t xIndex = xStart + reduction * xStep;
                 const int64_t yIndex = yStart + reduction * yStep;
                 const SddmmComplexValue xValue = SddmmLoadComplex(buffers.matX, xIndex);
-                const SddmmComplexValue yValue = SddmmLoadComplex(buffers.matY, yIndex);
-                accumulator.real = __fmaf_rn(xValue.real, yValue.real, accumulator.real);
-                accumulator.real = __fmaf_rn(-xValue.imag, yValue.imag, accumulator.real);
-                accumulator.imag = __fmaf_rn(xValue.real, yValue.imag, accumulator.imag);
-                accumulator.imag = __fmaf_rn(xValue.imag, yValue.real, accumulator.imag);
+                SddmmComplexValue yValue = SddmmLoadComplex(buffers.matY, yIndex);
+                SddmmAccumulateComplexProduct(accumulator, xValue, yValue, alpha, preScale);
             }
         }
 
-        SddmmComplexEpilogue(buffers.sparseValues, valueIndex, accumulator, alpha, beta);
+        SddmmComplexEpilogue(buffers.sparseValues, valueIndex, accumulator, effectiveAlpha, beta);
     }
 }
 
