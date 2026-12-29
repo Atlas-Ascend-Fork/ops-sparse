@@ -1477,7 +1477,14 @@ aclsparseStatus_t LaunchPreparedSddmm(const SddmmCallContext &context,
 {
     const auto &preparedState = context.matC->sddmmPrepared;
     const bool hostZeroAlpha = IsHostZeroAlpha(context, tiling);
-    if (context.useCsrCube && !hostZeroAlpha &&
+    // The Cube producer accumulates the dense band before applying alpha.
+    // Bypass it for tiny host alpha values so a large dot product cannot
+    // overflow before scaling. The generic path pre-scales each product.
+    const bool tinyHostAlpha = tiling.pointerMode == 0 &&
+        tiling.computeType == SDDMM_VALUE_FP32 &&
+        tiling.alphaReal != 0.0F &&
+        tiling.alphaReal < 0x1p-16F && tiling.alphaReal > -0x1p-16F;
+    if (context.useCsrCube && !hostZeroAlpha && !tinyHostAlpha &&
         HasCsrCubePattern(preparedState.patternFlags, preparedState.patternLogicalFirstColumn)) {
         return LaunchCsrCube(context, tiling, workspace, numBlocks);
     }
@@ -1492,10 +1499,10 @@ aclsparseStatus_t LaunchPreparedSddmm(const SddmmCallContext &context,
             tiling, numBlocks, context.handle->stream);
         return ACL_SPARSE_STATUS_SUCCESS;
     }
-    if (context.useComplexBsrCube && !hostZeroAlpha) {
+    if (context.useComplexBsrCube && !hostZeroAlpha && !tinyHostAlpha) {
         return LaunchComplexBsrCube(context, tiling, workspace, numBlocks);
     }
-    if (context.useBsrCube && !hostZeroAlpha) {
+    if (context.useBsrCube && !hostZeroAlpha && !tinyHostAlpha) {
         return LaunchBsrCube(context, tiling, workspace, numBlocks);
     }
     return LaunchGenericSddmm(context, tiling, workspace, numBlocks, coreCount);

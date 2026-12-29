@@ -13,6 +13,8 @@
 // Functional, resource, and NPU regression test registrations.
 #include "sddmm_test_support.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <iostream>
 #include <limits>
@@ -771,6 +773,157 @@ TEST_F(SddmmExtendedNpuTest, CsrPackedVectorCyclic64OffsetsDerived)
     }
 }
 
+TEST_F(SddmmExtendedNpuTest, TinyAlphaPreScaleCsrPackedAndGeneralRemainFinite)
+{
+    for (const bool perturbOneColumn : {false, true}) {
+        for (const float alpha : {std::ldexp(1.0F, -40), -std::ldexp(1.0F, -40)}) {
+            for (const float beta : {0.0F, 0.25F}) {
+                CsrCubeRealCase testCase;
+                const std::string path = perturbOneColumn ? "CSR_GENERAL" : "CSR_PACKED";
+                const std::string sign = alpha < 0.0F ? "NEG" : "POS";
+                const std::string betaMode = beta == 0.0F ? "ZERO_BETA" : "NONZERO_BETA";
+                testCase.name = path + "_TINY_ALPHA_LARGE_PRODUCT_" + sign + "_" + betaMode;
+                testCase.dataType = ACL_FLOAT;
+                testCase.indexBase = ACL_SPARSE_INDEX_BASE_ZERO;
+                testCase.logicalFirstColumn = 64;
+                testCase.perturbOneColumn = perturbOneColumn;
+                testCase.alpha = alpha;
+                testCase.beta = beta;
+                testCase.m = 128;
+                testCase.n = 512;
+                testCase.denseValueOverride = true;
+                testCase.denseValue = std::ldexp(1.0F, 65);
+
+                SCOPED_TRACE(testCase.name);
+                const auto result = RunCsrCubeRealCase(stream(), testCase);
+                ASSERT_TRUE(StagesSucceeded(result.run.stages));
+                ASSERT_TRUE(VerifyRealRun(result.run, ACL_FLOAT, testCase.name));
+                ASSERT_TRUE(std::all_of(result.run.actual.begin(), result.run.actual.end(),
+                    [](float value) { return std::isfinite(value); }));
+                ASSERT_TRUE(std::all_of(result.run.golden.begin(), result.run.golden.end(),
+                    [](float value) { return std::isfinite(value); }));
+            }
+        }
+    }
+}
+
+TEST_F(SddmmExtendedNpuTest, TinyAlphaPreScaleBsr4RemainsFinite)
+{
+    BsrRealCase testCase;
+    testCase.blockRows = 2;
+    testCase.blockCols = 2;
+    testCase.blockSize = 4;
+    testCase.k = 32;
+    testCase.zeroBasedOffsets = {0, 1, 2};
+    testCase.zeroBasedColumns = {0, 1};
+    testCase.inputType = ACL_FLOAT;
+    testCase.outputType = ACL_FLOAT;
+    testCase.denseValueOverride = true;
+    testCase.denseValue = std::ldexp(1.0F, 65);
+
+    for (const float alpha : {std::ldexp(1.0F, -40), -std::ldexp(1.0F, -40)}) {
+        for (const float beta : {0.0F, 0.25F}) {
+            testCase.alpha = alpha;
+            testCase.beta = beta;
+            testCase.name = std::string("BSR4_TINY_ALPHA_LARGE_PRODUCT_") +
+                (alpha < 0.0F ? "NEG_" : "POS_") +
+                (beta == 0.0F ? "ZERO_BETA" : "NONZERO_BETA");
+
+            SCOPED_TRACE(testCase.name);
+            const auto result = RunBsrRealCase(stream(), testCase);
+            ASSERT_TRUE(StagesSucceeded(result.stages));
+            ASSERT_TRUE(VerifyRealRun(result, ACL_FLOAT, testCase.name));
+            ASSERT_TRUE(std::all_of(result.actual.begin(), result.actual.end(),
+                [](float value) { return std::isfinite(value); }));
+            ASSERT_TRUE(std::all_of(result.golden.begin(), result.golden.end(),
+                [](float value) { return std::isfinite(value); }));
+        }
+    }
+}
+
+TEST_F(SddmmExtendedNpuTest, TinyAlphaPreScaleCsrPackedAsymmetricOperandsRemainFinite)
+{
+    CsrCubeRealCase testCase;
+    testCase.name = "CSR_PACKED_TINY_ALPHA_ASYMMETRIC_OPERANDS";
+    testCase.dataType = ACL_FLOAT;
+    testCase.indexBase = ACL_SPARSE_INDEX_BASE_ZERO;
+    testCase.logicalFirstColumn = 64;
+    testCase.alpha = std::ldexp(1.0F, -32);
+    testCase.beta = 0.0F;
+    testCase.m = 128;
+    testCase.n = 512;
+    testCase.denseOperandsOverride = true;
+    testCase.denseXValue = std::ldexp(1.0F, 120);
+    testCase.denseYValue = std::ldexp(1.0F, -120);
+
+    SCOPED_TRACE(testCase.name);
+    const auto result = RunCsrCubeRealCase(stream(), testCase);
+    ASSERT_TRUE(StagesSucceeded(result.run.stages));
+    ASSERT_TRUE(VerifyRealRun(result.run, ACL_FLOAT, testCase.name));
+    ASSERT_TRUE(std::all_of(result.run.actual.begin(), result.run.actual.end(),
+        [](float value) { return std::isfinite(value); }));
+    ASSERT_TRUE(std::all_of(result.run.golden.begin(), result.run.golden.end(),
+        [](float value) { return std::isfinite(value); }));
+    ASSERT_GT(std::fabs(result.run.actual.front()), 1.0e-12F);
+}
+
+TEST_F(SddmmExtendedNpuTest, AlphaAtPreScaleBoundaryUsesRegularPath)
+{
+    for (const bool perturbOneColumn : {false, true}) {
+        for (const float alpha : {std::ldexp(1.0F, -16),
+                                  -std::ldexp(1.0F, -16)}) {
+            CsrCubeRealCase testCase;
+            testCase.name = std::string(perturbOneColumn ?
+                "CSR_GENERAL_ALPHA_BOUNDARY_" : "CSR_PACKED_ALPHA_BOUNDARY_") +
+                (alpha < 0.0F ? "NEG" : "POS");
+            testCase.dataType = ACL_FLOAT;
+            testCase.indexBase = ACL_SPARSE_INDEX_BASE_ZERO;
+            testCase.logicalFirstColumn = 64;
+            testCase.perturbOneColumn = perturbOneColumn;
+            testCase.alpha = alpha;
+            testCase.beta = 0.25F;
+            testCase.m = 128;
+            testCase.n = 512;
+            testCase.denseValueOverride = true;
+            testCase.denseValue = 1.0F;
+
+            SCOPED_TRACE(testCase.name);
+            const auto result = RunCsrCubeRealCase(stream(), testCase);
+            ASSERT_TRUE(StagesSucceeded(result.run.stages));
+            ASSERT_TRUE(VerifyRealRun(result.run, ACL_FLOAT, testCase.name));
+            ASSERT_TRUE(std::all_of(result.run.actual.begin(), result.run.actual.end(),
+                [](float value) { return std::isfinite(value); }));
+        }
+    }
+}
+
+TEST_F(SddmmExtendedNpuTest, TinyAlphaPreScaleBsrCubeRemainsFinite)
+{
+    BsrRealCase testCase;
+    testCase.name = "BSR_CUBE_TINY_ALPHA_LARGE_PRODUCT";
+    testCase.blockRows = 1;
+    testCase.blockCols = 1;
+    testCase.blockSize = 16;
+    testCase.k = 32;
+    testCase.zeroBasedOffsets = {0, 1};
+    testCase.zeroBasedColumns = {0};
+    testCase.inputType = ACL_FLOAT;
+    testCase.outputType = ACL_FLOAT;
+    testCase.alpha = std::ldexp(1.0F, -40);
+    testCase.beta = 0.0F;
+    testCase.denseValueOverride = true;
+    testCase.denseValue = std::ldexp(1.0F, 65);
+
+    SCOPED_TRACE(testCase.name);
+    const auto result = RunBsrRealCase(stream(), testCase);
+    ASSERT_TRUE(StagesSucceeded(result.stages));
+    ASSERT_TRUE(VerifyRealRun(result, ACL_FLOAT, testCase.name));
+    ASSERT_TRUE(std::all_of(result.actual.begin(), result.actual.end(),
+        [](float value) { return std::isfinite(value); }));
+    ASSERT_TRUE(std::all_of(result.golden.begin(), result.golden.end(),
+        [](float value) { return std::isfinite(value); }));
+}
+
 TEST_F(SddmmExtendedNpuTest, CsrWeakCyclic64PatternFallsBack)
 {
     const CsrCubeRealCase testCase = {
@@ -1033,6 +1186,46 @@ TEST_F(SddmmExtendedNpuTest, BsrComplexRandomFastPathsPreserveBoundsAndInputs)
             }
         }
     }
+}
+
+TEST_F(SddmmExtendedNpuTest, BsrComplexTinyAlphaPreScaleRemainsFinite)
+{
+    BsrComplexCase testCase;
+    testCase.name = "BSR_COMPLEX_TINY_ALPHA_PRE_SCALE";
+    testCase.blockRows = 2;
+    testCase.blockCols = 2;
+    testCase.blockSize = 4;
+    testCase.k = 32;
+    testCase.zeroBasedOffsets = {0, 1, 2};
+    testCase.zeroBasedColumns = {0, 1};
+    testCase.alpha = {std::ldexp(1.0F, -40), -std::ldexp(1.0F, -41)};
+    testCase.beta = {0.0F, 0.0F};
+    testCase.randomValues = true;
+
+    const auto result = RunBsrComplexCase(stream(), testCase);
+    ASSERT_TRUE(StagesSucceeded(result.stages));
+    ASSERT_TRUE(VerifyComplexRun(result, testCase.name));
+}
+
+TEST_F(SddmmExtendedNpuTest, BsrFp16TinyAlphaPreScaleRemainsFinite)
+{
+    BsrRealCase testCase;
+    testCase.name = "BSR_FP16_TINY_ALPHA_PRE_SCALE";
+    testCase.blockRows = 2;
+    testCase.blockCols = 2;
+    testCase.blockSize = 8;
+    testCase.k = 32;
+    testCase.zeroBasedOffsets = {0, 1, 2};
+    testCase.zeroBasedColumns = {0, 1};
+    testCase.inputType = ACL_FLOAT16;
+    testCase.outputType = ACL_FLOAT;
+    testCase.alpha = std::ldexp(1.0F, -40);
+    testCase.beta = 0.0F;
+    testCase.randomValues = true;
+
+    const auto result = RunBsrRealCase(stream(), testCase);
+    ASSERT_TRUE(StagesSucceeded(result.stages));
+    ASSERT_TRUE(VerifyRealRun(result, ACL_FLOAT, testCase.name));
 }
 
 TEST_F(SddmmExtendedNpuTest, BsrGuardedAlphaZeroSuppressesNanInf)

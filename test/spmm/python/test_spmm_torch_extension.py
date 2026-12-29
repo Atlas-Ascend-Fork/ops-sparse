@@ -168,6 +168,49 @@ def test_shared_router_registers_spmm_capabilities():
     assert registry.capabilities[("spmm", "addmm")].owner == "spmm"
 
 
+@pytest.mark.skipif(not _HAS_NPU, reason="requires an Ascend NPU")
+def test_spmm_tiny_alpha_keeps_large_finite_product():
+    """Exercise the tiny-alpha path before the product can overflow."""
+    value = 2.0 ** 65
+    alpha = 2.0 ** -32
+    crow = torch.tensor([0, 1], dtype=torch.int32, device=DEVICE)
+    col = torch.tensor([0], dtype=torch.int32, device=DEVICE)
+    sparse = torch.sparse_csr_tensor(
+        crow, col, torch.tensor([value], dtype=torch.float32, device=DEVICE),
+        size=(1, 1), device=DEVICE)
+    dense = torch.tensor([[value]], dtype=torch.float32, device=DEVICE)
+    bias = torch.zeros((1, 1), dtype=torch.float32, device=DEVICE)
+    actual = torch.sparse.addmm(bias, sparse, dense, alpha=alpha, beta=0.0)
+    expected = 2.0 ** 98
+    assert torch.isfinite(actual).all()
+    assert float(actual.cpu().item()) == pytest.approx(expected, rel=2.0e-6)
+
+
+@pytest.mark.skipif(not _HAS_NPU, reason="requires an Ascend NPU")
+def test_spmm_tiny_alpha_multirow_matches_double_reference():
+    """Cover the float CSR accumulation branch with several products."""
+    value = 2.0 ** 65
+    alpha = 2.0 ** -40
+    beta = 0.25
+    crow = torch.tensor([0, 2, 4], dtype=torch.int32, device=DEVICE)
+    col = torch.tensor([0, 1, 0, 1], dtype=torch.int32, device=DEVICE)
+    sparse = torch.sparse_csr_tensor(
+        crow, col, torch.full((4,), value, dtype=torch.float32, device=DEVICE),
+        size=(2, 2), device=DEVICE)
+    dense = torch.full((2, 2), value, dtype=torch.float32, device=DEVICE)
+    bias = torch.full((2, 2), 0.5, dtype=torch.float32, device=DEVICE)
+    actual = torch.sparse.addmm(bias, sparse, dense, alpha=alpha, beta=beta)
+
+    value64 = float(value)
+    expected = torch.full(
+        (2, 2), alpha * (2.0 * value64 * value64) + beta * 0.5,
+        dtype=torch.float64,
+    )
+    actual_cpu = actual.cpu().to(torch.float64)
+    assert torch.isfinite(actual_cpu).all()
+    torch.testing.assert_close(actual_cpu, expected, rtol=2.0e-6, atol=2.0e-6)
+
+
 def test_sparse_public_apis_route_to_spmm():
     bias, mat1, mat2 = make_operands(torch.float32)
     addmm = torch.sparse.addmm(bias, mat1, mat2)

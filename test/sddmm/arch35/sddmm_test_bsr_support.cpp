@@ -554,6 +554,10 @@ private:
             testCase.inputType) : QuantizeRealVector(
             MakeRealValues(testCase.yBatchCount, yStride, -0.0625F),
             testCase.inputType);
+        if (testCase.denseValueOverride) {
+            std::fill(x.begin(), x.end(), testCase.denseValue);
+            std::fill(y.begin(), y.end(), testCase.denseValue);
+        }
         if (testCase.specialDenseValues) {
             std::fill(x.begin(), x.end(),
                 std::numeric_limits<float>::quiet_NaN());

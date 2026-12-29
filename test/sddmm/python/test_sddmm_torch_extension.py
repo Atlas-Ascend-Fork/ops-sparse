@@ -482,5 +482,26 @@ class TestSddmmTorchExtension(unittest.TestCase):
             self.assertFalse(any(Path(directory).iterdir()), "import produced JIT build artifacts")
 
 
+    @unittest.skipUnless(_HAS_NPU, "requires an Ascend NPU")
+    def test_sampled_addmm_tiny_alpha_keeps_large_finite_product(self):
+        """Exercise the tiny-alpha path before the product can overflow."""
+        value = 2.0 ** 65
+        alpha = 2.0 ** -32
+        pattern = torch.sparse_csr_tensor(
+            torch.tensor([0, 1], dtype=torch.int32, device="npu"),
+            torch.tensor([0], dtype=torch.int32, device="npu"),
+            torch.tensor([value], dtype=torch.float32, device="npu"),
+            size=(1, 1),
+        )
+        mat1 = torch.tensor([[value]], dtype=torch.float32, device="npu")
+        mat2 = torch.tensor([[value]], dtype=torch.float32, device="npu")
+        actual = torch.sparse.sampled_addmm(pattern, mat1, mat2,
+                                            alpha=alpha, beta=0.0)
+        expected = 2.0 ** 98
+        self.assertTrue(torch.isfinite(actual.values()).all())
+        self.assertAlmostEqual(float(actual.values().cpu()[0]), expected,
+                               delta=expected * 2.0e-6)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -304,6 +304,14 @@ private:
             MakeRealValues(1, m * k, 0.0625F), testCase.dataType);
         y = QuantizeRealVector(
             MakeRealValues(1, k * n, -0.03125F), testCase.dataType);
+        if (testCase.denseValueOverride) {
+            std::fill(x.begin(), x.end(), testCase.denseValue);
+            std::fill(y.begin(), y.end(), testCase.denseValue);
+        }
+        if (testCase.denseOperandsOverride) {
+            std::fill(x.begin(), x.end(), testCase.denseXValue);
+            std::fill(y.begin(), y.end(), testCase.denseYValue);
+        }
         if (testCase.specialDenseValues) {
             std::fill(x.begin(), x.end(),
                 std::numeric_limits<float>::quiet_NaN());

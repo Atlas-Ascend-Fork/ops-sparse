@@ -31,6 +31,11 @@ constexpr int32_t kPackedVectorReductionHalf = 64;
 constexpr int32_t kPackedVectorFp32ElementsPerBlock = 8;
 constexpr int32_t kPackedVectorSamplesPerRow = 64;
 
+__aicore__ inline bool SddmmPackedPreScaleAlpha(float alpha)
+{
+    return alpha != 0.0F && alpha < 0x1p-16F && alpha > -0x1p-16F;
+}
+
 template <int32_t ColumnsPerTile>
 class SddmmPackedVectorKernelFp32 {
     static_assert(ColumnsPerTile == 8 || ColumnsPerTile == 16,
@@ -200,19 +205,55 @@ private:
         yQueue_.EnQue(yLocal);
         yLocal = yQueue_.DeQue<float>();
 
-        ComputeDotProducts(xLocal, yLocal, active);
+        const bool preScale = SddmmPackedPreScaleAlpha(alpha);
+        ComputeDotProducts(xLocal, yLocal, active, alpha, preScale);
         yQueue_.FreeTensor(yLocal);
-        WriteSegment(segment, active, alpha, beta);
+        WriteSegment(segment, active, preScale ? 1.0F : alpha, beta);
+    }
+
+    __aicore__ inline void ComputeTinyAlphaDotProducts(
+        AscendC::LocalTensor<float> &xLocal,
+        AscendC::LocalTensor<float> &yLocal,
+        int32_t active, float alpha,
+        AscendC::LocalTensor<float> &accumulator)
+    {
+        // Scalar GetValue/SetValue accesses share storage with vector/MTE2
+        // operations. Synchronize both directions around the scalar loop.
+        AscendC::PipeBarrier<PIPE_ALL>();
+        for (int32_t output = 0; output < active; ++output) {
+            float sum = 0.0F;
+            for (int32_t k = 0; k < kPackedVectorReductionSize; ++k) {
+                const float xValue = xLocal.GetValue(k);
+                const float yValue = yLocal.GetValue(
+                    output * kPackedVectorReductionSize + k);
+                const float absX = xValue < 0.0F ? -xValue : xValue;
+                const float absY = yValue < 0.0F ? -yValue : yValue;
+                if (absX >= absY) {
+                    sum += (xValue * alpha) * yValue;
+                } else {
+                    sum += xValue * (yValue * alpha);
+                }
+            }
+            accumulator.SetValue(output, sum);
+        }
+        AscendC::PipeBarrier<PIPE_ALL>();
     }
 
     __aicore__ inline void ComputeDotProducts(
         AscendC::LocalTensor<float> &xLocal,
         AscendC::LocalTensor<float> &yLocal,
-        int32_t active)
+        int32_t active, float alpha, bool preScale)
     {
         AscendC::LocalTensor<float> product = productBuffer_.Get<float>();
         AscendC::LocalTensor<float> accumulator = accumulatorBuffer_.Get<float>();
         AscendC::LocalTensor<float> partial = partialBuffer_.Get<float>();
+
+        if (preScale) {
+            // Scale the larger operand element-wise to avoid underflow.
+            ComputeTinyAlphaDotProducts(
+                xLocal, yLocal, active, alpha, accumulator);
+            return;
+        }
 
         AscendC::BinaryRepeatParams multiplyParams;
         multiplyParams.dstBlkStride = 1;

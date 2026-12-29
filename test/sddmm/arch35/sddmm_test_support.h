@@ -191,6 +191,8 @@ struct BsrRealCase {
     bool randomValues = false;
     bool guardedRepeat = false;
     bool subnormalDenseValues = false;
+    bool denseValueOverride = false;
+    float denseValue = 0.0F;
     std::vector<float> initialValuesOverride;
 };
 
@@ -262,6 +264,11 @@ struct CsrCubeRealCase {
     int64_t n = 512;
     bool specialDenseValues = false;
     int64_t rowStride = sddmm_arch35::kSddmmCsrCubeRowColumnStride;
+    bool denseValueOverride = false;
+    float denseValue = 0.0F;
+    bool denseOperandsOverride = false;
+    float denseXValue = 0.0F;
+    float denseYValue = 0.0F;
 };
 
 struct CsrCubeRealRunResult {
