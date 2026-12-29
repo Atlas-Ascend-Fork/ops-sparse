@@ -47,6 +47,48 @@ struct GridThreadInfo {
     uint64_t gridStride;
 };
 
+// Hit state keeps the valid bit and a saturated count of zero factors.
+// 0 means no element, 1 means valid with no zero, 3 means one zero, and
+// 5 means at least two zeros.  The latter lets backward paths avoid Inf*0.
+template <int32_t DtypeId>
+__simt_callee__ inline uint8_t UpdateHitState(
+    uint8_t state, typename ProdTraits<DtypeId>::AccT value)
+{
+    if (state == 0U) {
+        state = 1U;
+    }
+    bool isZero = (value == static_cast<typename ProdTraits<DtypeId>::AccT>(0));
+    if constexpr (DtypeId == kDtypeFp64) {
+        isZero = (value & 0x7FFFFFFFFFFFFFFFULL) == 0ULL;
+    }
+    if (isZero) {
+        uint8_t zeroCount = static_cast<uint8_t>(state >> 1U);
+        if (zeroCount < 2U) {
+            ++zeroCount;
+        }
+        state = static_cast<uint8_t>(1U | (zeroCount << 1U));
+    }
+    return state;
+}
+
+__simt_callee__ inline bool HasMultipleZeros(uint8_t state)
+{
+    return (state >> 1U) >= 2U;
+}
+
+__simt_callee__ inline bool HasAnyZeros(uint8_t state)
+{
+    return (state >> 1U) != 0U;
+}
+
+__simt_callee__ inline uint8_t MergeHitState(uint8_t lhs, uint8_t rhs)
+{
+    const uint8_t zeroCount = static_cast<uint8_t>(((lhs >> 1U) + (rhs >> 1U)) > 2U
+                                                       ? 2U
+                                                       : ((lhs >> 1U) + (rhs >> 1U)));
+    return static_cast<uint8_t>(((lhs | rhs) & 1U) | (zeroCount << 1U));
+}
+
 __simt_callee__ inline GridThreadInfo GetGridThreadInfo()
 {
     const uint32_t localTid = static_cast<uint32_t>(threadIdx.x);
@@ -128,7 +170,7 @@ __simt_callee__ inline void UpdateUbSlot(
     if (bucket >= 0 && bucket < mLen) {
         const uint64_t sl = static_cast<uint64_t>(bucket) * slotStride + laneId;
         accPool[sl] = ProdTraits<DtypeId>::Mul(accPool[sl], val);
-        hitPool[sl] = 1U;
+        hitPool[sl] = UpdateHitState<DtypeId>(hitPool[sl], val);
     }
 }
 

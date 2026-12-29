@@ -114,7 +114,7 @@ __simt_vf__ __aicore__ __launch_bounds__(kMaxThreadsPerBlock) inline void BwdUbD
         BwdUbDirectFwdPass<DtypeId>(self, idxPtr, src, gradSrc, prefixFp32Ws, off, tPtr,
                                     gt.tpb, gt.localTid, accPool, hitPool);
         BwdUbDirectRevPass<DtypeId>(gradOut, idxPtr, src, gradSrc, prefixFp32Ws, off, tPtr,
-                                    gt.tpb, gt.localTid, accPool);
+                                    gt.tpb, gt.localTid, accPool, hitPool);
         if (tPtr->needGradSelf != 0) {
             StoreGradSelfFromUb<DtypeId>(gradOut, gradSelf, off, tPtr->selfDimSize, tPtr,
                                          gt.tpb, gt.localTid, accPool, hitPool);
@@ -191,13 +191,14 @@ __simt_callee__ inline void BwdSplitKStage2Bucket(
             chunkSuff[gmOff] = runSuff;
         }
         runSuff = Tr::Mul(runSuff, cp);
-        if (needGS && !incSelf) {
-            anyHit |= chunkHit[gmOff];
+        if (needGS || needGSrc) {
+            anyHit = MergeHitState(anyHit, chunkHit[gmOff]);
         }
     }
     const AccT go = Tr::Load(gradOut + off.gradOutBase + m * tPtr->gradOutDimStride);
     if (needGS) {
-        AccT gs = incSelf ? Tr::Mul(go, runSuff) : ((anyHit != 0U) ? Tr::Zero() : go);
+        AccT gs = HasAnyZeros(anyHit) ? Tr::Zero()
+                                           : (incSelf ? Tr::Mul(go, runSuff) : ((anyHit != 0U) ? Tr::Zero() : go));
         Tr::Store(gradSelf + off.gradSelfBase + m * tPtr->gradSelfDimStride, gs);
     }
     if (needGSrc) {
@@ -205,7 +206,7 @@ __simt_callee__ inline void BwdSplitKStage2Bucket(
         for (uint32_t c = 0U; c < chunks; ++c) {
             const int64_t gmOff = static_cast<int64_t>(c) * chunkStride + baseOff;
             const AccT cp = chunkProd[gmOff];
-            chunkProd[gmOff] = Tr::Mul(go, runPref);
+            chunkProd[gmOff] = HasMultipleZeros(anyHit) ? Tr::Zero() : Tr::Mul(go, runPref);
             runPref = Tr::Mul(runPref, cp);
         }
     }
@@ -258,6 +259,7 @@ __simt_vf__ __aicore__ __launch_bounds__(kMaxThreadsPerBlock) inline void BwdSpl
     auto *gradSrc = reinterpret_cast<__gm__ typename Tr::ElemT *>(gradSrcRaw);
     const auto *chunkGoPref = reinterpret_cast<__gm__ const typename Tr::AccT *>(wsRaw + tPtr->wsChunkProdOffset);
     auto *chunkSuff = reinterpret_cast<__gm__ typename Tr::AccT *>(wsRaw + tPtr->wsChunkSuffOffset);
+    const auto *chunkHit = wsRaw + tPtr->wsChunkHitOffset;
     const auto *prefixFp32Ws = (tPtr->useFp32PrefixWs != 0)
                                    ? reinterpret_cast<__gm__ const float *>(wsRaw + tPtr->wsPrefixOffset)
                                    : nullptr;
@@ -271,10 +273,10 @@ __simt_vf__ __aicore__ __launch_bounds__(kMaxThreadsPerBlock) inline void BwdSpl
     for (int64_t s = w.sStart + static_cast<int64_t>(localTid); s < w.sEnd; s += static_cast<int64_t>(tpb)) {
         const SliceOffsets off = DecodeIdxSlice(tPtr, s);
         if (tPtr->useUbInSplitK >= 2) {
-            BwdSplitKStage3DualUb<DtypeId>(idxPtr, src, gradSrc, chunkGoPref, chunkSuff, prefixFp32Ws,
+            BwdSplitKStage3DualUb<DtypeId>(idxPtr, src, gradSrc, chunkGoPref, chunkSuff, chunkHit, prefixFp32Ws,
                                            off, w, s, tPtr, tpb, localTid, ubSuff, ubGoPref);
         } else {
-            BwdSplitKStage3SingleUbOrGm<DtypeId>(idxPtr, src, gradSrc, chunkGoPref, chunkSuff, prefixFp32Ws,
+            BwdSplitKStage3SingleUbOrGm<DtypeId>(idxPtr, src, gradSrc, chunkGoPref, chunkSuff, chunkHit, prefixFp32Ws,
                                                  off, w, s, tPtr, tpb, localTid, ubSuff);
         }
     }
@@ -353,7 +355,7 @@ __simt_callee__ inline void BwdGmFwdStep(
         Tr::Store(accPtr, Tr::Mul(cur, val));
     }
     if (gmHit != nullptr) {
-        gmHit[pos] = 1U;
+        gmHit[pos] = UpdateHitState<DtypeId>(gmHit[pos], val);
     }
 }
 
@@ -421,7 +423,7 @@ __simt_callee__ inline void BwdGmRevStep(
         Tr::Store(accPtr, nextSuff);
     }
     if (tPtr->needGradSrc == 0 && gmHit != nullptr) {
-        gmHit[pos] = 1U;
+        gmHit[pos] = UpdateHitState<DtypeId>(gmHit[pos], val);
     }
 }
 
@@ -532,7 +534,6 @@ __simt_vf__ __aicore__ __launch_bounds__(kMaxThreadsPerBlock) inline void BwdBlo
     auto *ubProd = reinterpret_cast<__ubuf__ AccT *>(mySliceUb);
     auto *ubSuff = reinterpret_cast<__ubuf__ AccT *>(mySliceUb + bytesProd);
     auto *ubHit = mySliceUb + 2ULL * bytesProd;
-    auto *ubHit64 = reinterpret_cast<__ubuf__ uint64_t *>(ubHit);
     const int64_t kPerLane = (tPtr->idxDimSize + static_cast<int64_t>(kSubWarpLanes) - 1) /
                              static_cast<int64_t>(kSubWarpLanes);
     const int64_t kStart = static_cast<int64_t>(sw.lane) * kPerLane;
@@ -545,7 +546,7 @@ __simt_vf__ __aicore__ __launch_bounds__(kMaxThreadsPerBlock) inline void BwdBlo
         SliceOffsets off{};
         if (active) {
             off = DecodeSelfSlice(tPtr, s);
-            BwdSubWarpInitSlice<DtypeId>(mLen, sw.lane, ubProd, ubHit64);
+            BwdSubWarpInitSlice<DtypeId>(mLen, sw.lane, ubProd, ubHit);
         }
         asc_syncthreads();
         if (active) {
@@ -554,12 +555,12 @@ __simt_vf__ __aicore__ __launch_bounds__(kMaxThreadsPerBlock) inline void BwdBlo
         }
         asc_syncthreads();
         if (active) {
-            BwdSubWarpMergeLanes<DtypeId>(gradOut, self, gradSelf, off, sw.lane, tPtr, ubProd, ubSuff, ubHit64);
+            BwdSubWarpMergeLanes<DtypeId>(gradOut, self, gradSelf, off, sw.lane, tPtr, ubProd, ubSuff, ubHit);
         }
         asc_syncthreads();
         if (active && tPtr->needGradSrc != 0) {
             BwdSubWarpRevSweep<DtypeId>(idxPtr, src, gradSrc, prefixFp32Ws, off, kStart, kEnd,
-                                        sw.lane, tPtr, ubProd, ubSuff);
+                                        sw.lane, tPtr, ubProd, ubSuff, ubHit);
         }
         asc_syncthreads();
     }

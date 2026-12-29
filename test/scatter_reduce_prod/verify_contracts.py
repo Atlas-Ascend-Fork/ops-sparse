@@ -140,6 +140,48 @@ def test_zero_factor_and_partial_grad():
                 _check_zero_factor_combo(dt, inc, req_self, req_src)
 
 
+def test_long_zero_suffix_backward():
+    """Cover long prefix/suffix products that used to overflow before multiplying by zero."""
+    LOGGER.info("== 3b. Long zero-factor suffix backward ==")
+    for inc in (True, False):
+        self_cpu = torch.ones((1,), dtype=torch.float32, requires_grad=True)
+        src_cpu = torch.cat((torch.zeros((2,)), torch.full((129,), 2.0))).requires_grad_()
+        idx_cpu = torch.zeros((131,), dtype=torch.int64)
+        go_cpu = torch.ones((1,), dtype=torch.float32)
+        y_cpu = torch.scatter_reduce(self_cpu, 0, idx_cpu, src_cpu, reduce="prod", include_self=inc)
+        gs_cpu, gv_cpu = torch.autograd.grad(y_cpu, (self_cpu, src_cpu))
+
+        self_npu = self_cpu.detach().npu().requires_grad_()
+        src_npu = src_cpu.detach().npu().requires_grad_()
+        y_npu = torch.scatter_reduce(self_npu, 0, idx_cpu.npu(), src_npu, reduce="prod", include_self=inc)
+        gs_npu, gv_npu = torch.autograd.grad(y_npu, (self_npu, src_npu), go_cpu.npu())
+        check(torch.isfinite(y_npu).all().item(), f"long zero suffix forward inc={inc}")
+        check(torch.equal(gs_npu.cpu(), gs_cpu) and torch.equal(gv_npu.cpu(), gv_cpu),
+              f"long zero suffix gradients inc={inc}")
+
+
+def test_single_zero_after_overflow_prefix_backward():
+    """Cover one zero after an overflowing prefix in the direct backward path."""
+    LOGGER.info("== 3c. Single zero after overflowing prefix ==")
+    for inc in (True, False):
+        self_cpu = torch.ones((1,), dtype=torch.float32, requires_grad=True)
+        src_cpu = torch.cat((torch.full((129,), 2.0), torch.zeros((1,)), torch.full((2,), 3.0)))
+        src_cpu.requires_grad_()
+        idx_cpu = torch.zeros((132,), dtype=torch.int64)
+        y_cpu = torch.scatter_reduce(self_cpu, 0, idx_cpu, src_cpu, reduce="prod", include_self=inc)
+        gs_cpu, gv_cpu = torch.autograd.grad(y_cpu, (self_cpu, src_cpu))
+
+        self_npu = self_cpu.detach().npu().requires_grad_()
+        src_npu = src_cpu.detach().npu().requires_grad_()
+        y_npu = torch.scatter_reduce(self_npu, 0, idx_cpu.npu(), src_npu, reduce="prod", include_self=inc)
+        gs_npu, gv_npu = torch.autograd.grad(y_npu, (self_npu, src_npu))
+        check(torch.isfinite(y_npu).all().item(), f"single zero overflow prefix forward inc={inc}")
+        check((~torch.isnan(gs_npu)).all().item() and (~torch.isnan(gv_npu)).all().item(),
+              f"single zero overflow prefix gradients are not NaN inc={inc}")
+        check(torch.equal(gs_npu.cpu(), gs_cpu) and torch.equal(gv_npu.cpu(), gv_cpu),
+              f"single zero overflow prefix gradients inc={inc}")
+
+
 def test_nonfinite_backward_classification():
     """Compare non-finite backward classification against PyTorch 2.10 CPU."""
     LOGGER.info("== 4. Non-Finite Backward Classification vs PyTorch 2.10 CPU ==")
@@ -357,6 +399,8 @@ def main():
     test_all_9_dtypes_and_ranks()
     test_empty_source_with_nonzero_offset()
     test_zero_factor_and_partial_grad()
+    test_long_zero_suffix_backward()
+    test_single_zero_after_overflow_prefix_backward()
     nf_report = test_nonfinite_backward_classification()
     test_deterministic_and_autograd_contracts()
     test_inplace_src_only_grad()
