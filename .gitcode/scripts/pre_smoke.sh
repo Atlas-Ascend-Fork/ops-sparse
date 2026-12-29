@@ -56,14 +56,17 @@ CHECK_ENV_VAR REPOSITORY_NAME
 CHECK_ENV_VAR pr_id
 CHECK_ENV_VAR WORKSPACE
 CHECK_ENV_VAR smoke_run_file_url
-CHECK_ENV_VAR obs_smoke_path
+if [[ "${SPARSE_REQUIRE_A5_SMOKE:-0}" != 1 ]]; then
+    CHECK_ENV_VAR obs_smoke_path
+fi
 
 LOG_HEAD "REPOSITORY_NAME: ${REPOSITORY_NAME}"
 LOG_HEAD "pr_id: ${pr_id}"
 LOG_HEAD "smoke_run_file_url: ${smoke_run_file_url}"
 LOG_HEAD "WORKSPACE: ${WORKSPACE}"
 
-cd "${WORKSPACE}"
+CDPATH= cd -- "${WORKSPACE}"
+WORKSPACE="$PWD"
 
 export ASCEND_GLOBAL_LOG_LEVEL=2
 export ASCEND_SLOG_PRINT_TO_STDOUT=0
@@ -80,16 +83,31 @@ log "start downloading packages and running test case ..."
 
 arm_package=$(basename "${smoke_run_file_url}")
 echo "Starting to download file: ${arm_package}"
-# set -e 下保留“包不存在则跳过冒烟”的原语义：下载失败不中断，由后续存在性检查兜底。
-wget -nv --no-clobber "${smoke_run_file_url}" || LOG_ERROR "download failed (treated as no package)"
+require_a5=${SPARSE_REQUIRE_A5_SMOKE:-0}
+if [[ "$require_a5" == 1 ]]; then
+    if [[ "$arm_package" != cann-ops-sparse-A5_ubuntu24_linux-x86_64.run ]]; then
+        LOG_ERROR "A5 smoke expected package cann-ops-sparse-A5_ubuntu24_linux-x86_64.run, got ${arm_package}"
+        exit 1
+    fi
+    package_dir=$(mktemp -d)
+    arm_package="${package_dir}/${arm_package}"
+    trap 'rm -f -- "$arm_package"; rmdir -- "$package_dir"' EXIT
+    wget -nv -O "$arm_package" "${smoke_run_file_url}"
+else
+    wget -nv --no-clobber "${smoke_run_file_url}" || LOG_ERROR "download failed (treated as no package)"
+fi
 
-if [ ! -f "${arm_package}" ]; then
+if [ ! -f "${arm_package}" ] && [[ "$require_a5" != 1 ]]; then
     echo "File ${arm_package} does not exist, no need to execute smoke test task"
     exit 0
 fi
 
 FILE_SIZE=$(stat -c%s "${arm_package}" 2>/dev/null || echo 0)
 if [ "${FILE_SIZE}" -lt 15360 ]; then
+    if [[ "$require_a5" == 1 ]]; then
+        LOG_ERROR "A5 smoke requires a compiled package"
+        exit 1
+    fi
     echo "No compiled operators, no need to execute smoke test task"
     rm -f "${arm_package}"
     touch slog.tar.gz
@@ -99,7 +117,12 @@ echo "File download completed, size ${FILE_SIZE}, starting installation."
 
 set +e
 yes "y" | bash "${arm_package}" --install --install-path=/usr/local/Ascend --quiet
+install_status=${PIPESTATUS[1]}
 set -e
+if [[ "$require_a5" == 1 && "$install_status" != 0 ]]; then
+    LOG_ERROR "A5 package installation failed: ${install_status}"
+    exit "$install_status"
+fi
 
 if [ -f "/usr/local/Ascend/cann/bin/setenv.bash" ]; then
     source /usr/local/Ascend/cann/bin/setenv.bash
@@ -122,17 +145,9 @@ LOG_HEAD "Detected SOC_VERSION=${SOC_VERSION}, ARCH_DIR=${ARCH_DIR} from package
 # ==============================
 # 确定仓库根目录
 # ==============================
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-root_hint="${1:-${REPO_ROOT:-${WORKSPACE:-}}}"
-if [[ -n "${root_hint}" ]]; then
-    REPO_ROOT="$(cd -- "${root_hint}" && pwd)"
-else
-    REPO_ROOT="${SCRIPT_DIR}"
-    while [[ ! -f "${REPO_ROOT}/build.sh" || ! -d "${REPO_ROOT}/sparse" || ! -d "${REPO_ROOT}/test" ]]; do
-        [[ "${REPO_ROOT}" != / ]] || break
-        REPO_ROOT="$(dirname -- "${REPO_ROOT}")"
-    done
-fi
+# WORKSPACE is required and was resolved before changing directories.
+root_hint="${1:-${REPO_ROOT:-${WORKSPACE}}}"
+REPO_ROOT="$(CDPATH= cd -- "${root_hint}" && pwd)"
 
 if [[ ! -f "${REPO_ROOT}/build.sh" || ! -d "${REPO_ROOT}/sparse" || ! -d "${REPO_ROOT}/test" ]]; then
     LOG_ERROR "Invalid repository root: ${REPO_ROOT}"
@@ -284,6 +299,9 @@ for test_dir in test/*/; do
         nested_test_src="test/${op}/${op}/${ARCH_DIR}/${op}_test.cpp"
         if [[ -f "${nested_test_src}" ]]; then
             test_src="${nested_test_src}"
+        elif [[ "${op}" == "nnz" && -f "test/nnz/snnz/${ARCH_DIR}/snnz_test.cpp" ]]; then
+            # The nnz test target uses the snnz variant.
+            test_src="test/nnz/snnz/${ARCH_DIR}/snnz_test.cpp"
         fi
     fi
 
@@ -401,6 +419,10 @@ if [[ "${SELECTED_COUNT}" -gt 0 && "${#PASSED_OPS[@]}" -eq 0 ]]; then
     exit 1
 fi
 if [[ "${#PASSED_OPS[@]}" -eq 0 ]]; then
+    if [[ "$require_a5" == 1 ]]; then
+        LOG_ERROR "A5 smoke did not execute any operator tests"
+        exit 1
+    fi
     LOG_INFO "${date_time} : no operator test passed; skipping is allowed (selected=${SELECTED_COUNT}, skipped=${#SKIPPED_OPS[@]})"
     exit 0
 fi

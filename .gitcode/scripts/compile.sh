@@ -114,6 +114,10 @@ if  [[ "${task_name}" == *A2* ]];then
    LOG_DO bash build.sh --soc=ascend910b --pkg
 elif [[ "${task_name}" == *A5* ]];then
    LOG_DO bash build.sh --soc=ascend950 --pkg
+else
+   LOG_ERROR "Unsupported task_name '${task_name}': expected a task name containing A2 or A5"
+   LOG_ERROR "hint: task_name values are set by callers in .gitcode/workflows/PR-pipeline_ops-sparse.yml"
+   exit 1
 fi
 BUILD_EXIT_CODE=$?
 set -e

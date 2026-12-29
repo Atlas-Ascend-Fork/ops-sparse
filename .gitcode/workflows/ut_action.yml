@@ -1,0 +1,28 @@
+name: ops-sparse_host_ut
+
+on:
+  workflow_call:
+    inputs:
+      image_version:
+        required: true
+        type: string
+
+jobs:
+  JOB_host_ut:
+    name: HostUT
+    permissions:
+      repository: read
+    steps:
+      - name: Checkout
+        identifier: process_checkout
+        uses: checkout
+        with:
+          ref: ${{ atomgit.event.pull_request.merge_commit_sha }}
+      - name: Run Host UT
+        run: |
+          set -e
+          cd "${{ steps.process_checkout.outputs.path }}"
+          bash scripts/ci/run_py_ut.sh
+    runs-on: ["self-hosted", "arch=x64", "spec=small"]
+    container:
+      image: swr.cn-north-4.myhuaweicloud.com/ci_cann/${{ inputs.image_version }}

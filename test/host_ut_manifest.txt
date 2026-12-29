@@ -1,0 +1,9 @@
+# Common Host regressions using Python unittest, Bash and g++, without CANN/NPU.
+test/host/test_bell_steady_cache.py
+test/host/test_ci_dispatch_paths.py
+test/host/test_fp16_utils.py
+test/host/test_gather_arch22.py
+test/host/test_verify_nonfinite.py
+test/host/test_host_ut_runner.py
+test/host/test_sparse_jit_sources.sh
+test/host/test_eigen_discovery.sh
