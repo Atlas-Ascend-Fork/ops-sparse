@@ -14,6 +14,7 @@
 Run with python3 test/host/test_gather_arch22.py (requires g++, no CANN/NPU).
 """
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -55,9 +56,11 @@ constexpr int ACL_DEV_ATTR_VECTOR_CORE_NUM=0, ACL_MEMCPY_DEVICE_TO_HOST=0;
 struct aclsparseContext { void *stream=nullptr; };
 using aclsparseHandle_t = aclsparseContext *;
 struct aclsparseDnVecDescr {
+    uint32_t signature=kDnVecSignature;
     uint64_t nums=1; void *values=nullptr; int64_t stride=1; aclDataType valueType=ACL_FLOAT;
 };
 struct aclsparseSpVecDescr {
+    uint32_t signature=kSpVecSignature;
     uint64_t size=1, nnz=1; void *indices=nullptr, *values=nullptr;
     int idxType=ACL_SPARSE_INDEX_32I; aclsparseIndexBase_t idxBase=0; aclDataType valueType=ACL_FLOAT;
 };
@@ -120,6 +123,13 @@ int main() {
     aclsparseSpVecDescr x; x.indices=indices; x.values=output;
     assert(aclsparseGather(&handle,nullptr,&x)==ACL_SPARSE_STATUS_INVALID_VALUE);
     assert(aclsparseGather(&handle,&y,nullptr)==ACL_SPARSE_STATUS_INVALID_VALUE);
+    x.nnz=0;
+    assert(aclsparseGather(&handle,&y,&x)==ACL_SPARSE_STATUS_SUCCESS);
+    y.signature=kSpVecSignature;
+    assert(aclsparseGather(&handle,&y,&x)==ACL_SPARSE_STATUS_INVALID_VALUE);
+    y.signature=kDnVecSignature;
+    x.signature=kDnVecSignature;
+    assert(aclsparseGather(&handle,&y,&x)==ACL_SPARSE_STATUS_INVALID_VALUE);
     assert(queries==0 && copies==0 && launches==0);
     auto raw = [&](int64_t nnz, int64_t len=1) {
         return aclsparseGatherRaw(&handle,&value,len,ACL_FLOAT,indices,output,nnz,0);
@@ -144,6 +154,25 @@ int main() {
 '''
 
 
+def descriptor_signature_declarations():
+    """Mirror signature declarations from the production common header.
+
+    The host regression deliberately builds without CANN headers. Reading the
+    canonical enum keeps this standalone stub independent of duplicated numeric
+    literals while still failing loudly when the production names change.
+    """
+    header = ROOT / "sparse/common/aclsparse_descr_internal.h"
+    text = header.read_text(encoding="utf-8")
+    declarations = []
+    for name in ("kDnVecSignature", "kSpVecSignature"):
+        match = re.search(rf"^\s*{re.escape(name)}\s*=\s*(0x[0-9A-Fa-f]+|[0-9]+)\s*,?\s*$",
+                          text, flags=re.MULTILINE)
+        if match is None:
+            raise AssertionError(f"{name} is missing from {header}")
+        declarations.append(f"constexpr uint32_t {name}={match.group(1)};")
+    return "\n".join(declarations) + "\n"
+
+
 class GatherHostTest(unittest.TestCase):
     def test_core_query_recovery(self):
         compiler = shutil.which("g++")
@@ -151,7 +180,8 @@ class GatherHostTest(unittest.TestCase):
             raise RuntimeError("g++ is required to compile the Gather host regression")
         compiler = str(Path(compiler).absolute())
         op = ROOT / "sparse/gather/arch22"
-        source = (STUBS + without_includes(op / "gather_tiling_data.h")
+        source = (descriptor_signature_declarations() + STUBS
+                  + without_includes(op / "gather_tiling_data.h")
                   + without_includes(op / "gather_kernel.h")
                   + without_includes(op / "gather_host.cpp") + CASES)
         with tempfile.TemporaryDirectory() as directory:
