@@ -223,8 +223,9 @@ protected:
         EXPECT_DOUBLE_EQ(hGradSelf[0], 0.0);
         EXPECT_DOUBLE_EQ(hGradSrc[0], 0.0);
         EXPECT_DOUBLE_EQ(hGradSrc[7 * sLen], 0.0);
+        // k=1 and k=8 both map to bucket 1, which has no zero factors.
         EXPECT_DOUBLE_EQ(hGradSrc[1 * sLen], 1.5);
-        EXPECT_DOUBLE_EQ(hGradSrc[8 * sLen], 0.0);
+        EXPECT_DOUBLE_EQ(hGradSrc[8 * sLen], 1.5);
     }
 
     aclrtStream stream_ = nullptr;

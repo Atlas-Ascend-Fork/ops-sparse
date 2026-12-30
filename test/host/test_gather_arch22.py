@@ -170,7 +170,7 @@ def descriptor_signature_declarations():
         if match is None:
             raise AssertionError(f"{name} is missing from {header}")
         declarations.append(f"constexpr uint32_t {name}={match.group(1)};")
-    return "\n".join(declarations) + "\n"
+    return "#include <cstdint>\n" + "\n".join(declarations) + "\n"
 
 
 class GatherHostTest(unittest.TestCase):
