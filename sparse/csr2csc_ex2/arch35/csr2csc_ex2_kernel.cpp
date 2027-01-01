@@ -77,13 +77,12 @@ Csr2CscCountColsSimtCompute(
     __gm__ const int32_t *csrColInd,
     __gm__ int32_t *stripeHist,
     int32_t nnz, int32_t n, int32_t idxBase,
-    int32_t stripeCount, int32_t stripeSize,
+    int32_t stripeCount, int32_t stripeSize, int32_t stripeStride,
     int32_t numBlocks)
 {
     int32_t globalTid = static_cast<int32_t>(threadIdx.x) +
         static_cast<int32_t>(blockIdx.x) * static_cast<int32_t>(blockDim.x);
     int32_t gridStride = static_cast<int32_t>(blockDim.x) * numBlocks;
-    int32_t stripeStride = n + 1;
 
     // 循环前一次除法定位初始 stripe 与下一 stripe 边界，循环内以
     // "边界比较 + 加法推进" 增量维护 stripe（idx 单调递增，等价于 idx / stripeSize），
@@ -110,7 +109,7 @@ public:
     __aicore__ inline void Init(
         GM_ADDR gmColInd, GM_ADDR gmStripeHist,
         int32_t nnz, int32_t n, int32_t idxBase,
-        int32_t stripeCount, int32_t stripeSize, int32_t numBlocks)
+        int32_t stripeCount, int32_t stripeSize, int32_t stripeStride, int32_t numBlocks)
     {
         csrColInd_ = (__gm__ const int32_t *)gmColInd;
         stripeHist_ = (__gm__ int32_t *)gmStripeHist;
@@ -119,6 +118,7 @@ public:
         idxBase_ = idxBase;
         stripeCount_ = stripeCount;
         stripeSize_ = stripeSize;
+        stripeStride_ = stripeStride;
         numBlocks_ = numBlocks;
     }
 
@@ -128,7 +128,7 @@ public:
 
         asc_vf_call<Csr2CscCountColsSimtCompute>(dim3{simtThreadNum},
             csrColInd_, stripeHist_, nnz_, n_, idxBase_,
-            stripeCount_, stripeSize_, numBlocks_);
+            stripeCount_, stripeSize_, stripeStride_, numBlocks_);
     }
 
 private:
@@ -139,18 +139,19 @@ private:
     int32_t idxBase_{0};
     int32_t stripeCount_{0};
     int32_t stripeSize_{0};
+    int32_t stripeStride_{0};
     int32_t numBlocks_{0};
 };
 
 extern "C" __global__ __aicore__ void csr2csc_count_kernel(
     GM_ADDR csrColInd, GM_ADDR stripeHist,
     int32_t nnz, int32_t n, int32_t idxBase,
-    int32_t stripeCount, int32_t stripeSize, int32_t numBlocks)
+    int32_t stripeCount, int32_t stripeSize, int32_t stripeStride, int32_t numBlocks)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
     Csr2CscCountColsDispatcher launcher;
     launcher.Init(csrColInd, stripeHist, nnz, n, idxBase,
-                  stripeCount, stripeSize, numBlocks);
+                  stripeCount, stripeSize, stripeStride, numBlocks);
     launcher.Process();
 }
 
@@ -165,6 +166,7 @@ extern "C" void csr2csc_count_kernel_do(
         csrColInd, stripeHist,
         tiling.nnz, tiling.n, tiling.idxBase,
         tiling.stripeCount, tiling.stripeSize,
+        tiling.stripeStride,
         static_cast<int32_t>(numBlocks));
 }
 
@@ -180,12 +182,11 @@ __simt_vf__ __aicore__ __launch_bounds__(kCsr2CscThreadsPerBlock) inline void
 Csr2CscSumStripeHistSimtCompute(
     __gm__ const int32_t *stripeHist,
     __gm__ int32_t *colCount,
-    int32_t n, int32_t stripeCount, int32_t numBlocks)
+    int32_t n, int32_t stripeCount, int32_t stripeStride, int32_t numBlocks)
 {
     int32_t globalTid = static_cast<int32_t>(threadIdx.x) +
         static_cast<int32_t>(blockIdx.x) * static_cast<int32_t>(blockDim.x);
     int32_t gridStride = static_cast<int32_t>(blockDim.x) * numBlocks;
-    int32_t stripeStride = n + 1;
 
     for (int32_t j = globalTid; j < n; j += gridStride) {
         int32_t sum = 0;
@@ -201,12 +202,13 @@ class Csr2CscSumStripeHistDispatcher {
 public:
     __aicore__ inline void Init(
         GM_ADDR gmStripeHist, GM_ADDR gmWorkspace,
-        int32_t n, int32_t stripeCount, int32_t numBlocks)
+        int32_t n, int32_t stripeCount, int32_t stripeStride, int32_t numBlocks)
     {
         stripeHist_ = (__gm__ const int32_t *)gmStripeHist;
         colCount_ = (__gm__ int32_t *)gmWorkspace;
         n_ = n;
         stripeCount_ = stripeCount;
+        stripeStride_ = stripeStride;
         numBlocks_ = numBlocks;
     }
 
@@ -215,7 +217,7 @@ public:
         uint32_t simtThreadNum = ComputeSimtThreadNum(n_);
 
         asc_vf_call<Csr2CscSumStripeHistSimtCompute>(dim3{simtThreadNum},
-            stripeHist_, colCount_, n_, stripeCount_, numBlocks_);
+            stripeHist_, colCount_, n_, stripeCount_, stripeStride_, numBlocks_);
     }
 
 private:
@@ -223,16 +225,17 @@ private:
     __gm__ int32_t *colCount_{nullptr};
     int32_t n_{0};
     int32_t stripeCount_{0};
+    int32_t stripeStride_{0};
     int32_t numBlocks_{0};
 };
 
 extern "C" __global__ __aicore__ void csr2csc_sum_stripe_hist_kernel(
     GM_ADDR stripeHist, GM_ADDR workspace,
-    int32_t n, int32_t stripeCount, int32_t numBlocks)
+    int32_t n, int32_t stripeCount, int32_t stripeStride, int32_t numBlocks)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
     Csr2CscSumStripeHistDispatcher launcher;
-    launcher.Init(stripeHist, workspace, n, stripeCount, numBlocks);
+    launcher.Init(stripeHist, workspace, n, stripeCount, stripeStride, numBlocks);
     launcher.Process();
 }
 
@@ -245,7 +248,7 @@ extern "C" void csr2csc_sum_stripe_hist_kernel_do(
 {
     csr2csc_sum_stripe_hist_kernel<<<numBlocks, 0, stream>>>(
         stripeHist, workspace,
-        tiling.n, tiling.stripeCount,
+        tiling.n, tiling.stripeCount, tiling.stripeStride,
         static_cast<int32_t>(numBlocks));
 }
 
@@ -381,12 +384,11 @@ Csr2CscStripeBaseSimtCompute(
     __gm__ int32_t *stripeBase,
     __gm__ const int32_t *cscColPtr,
     int32_t n, int32_t idxBase,
-    int32_t stripeCount, int32_t numBlocks)
+    int32_t stripeCount, int32_t stripeStride, int32_t numBlocks)
 {
     int32_t globalTid = static_cast<int32_t>(threadIdx.x) +
         static_cast<int32_t>(blockIdx.x) * static_cast<int32_t>(blockDim.x);
     int32_t gridStride = static_cast<int32_t>(blockDim.x) * numBlocks;
-    int32_t stripeStride = n + 1;
 
     for (int32_t col = globalTid; col < n; col += gridStride) {
         // colStart = cscColPtr[col] 的 0-based 偏移（与 golden 的 colOffset 约定一致）
@@ -405,13 +407,14 @@ class Csr2CscStripeBaseDispatcher {
 public:
     __aicore__ inline void Init(
         GM_ADDR gmStripeBase, GM_ADDR gmCscColPtr,
-        int32_t n, int32_t idxBase, int32_t stripeCount, int32_t numBlocks)
+        int32_t n, int32_t idxBase, int32_t stripeCount, int32_t stripeStride, int32_t numBlocks)
     {
         stripeBase_ = (__gm__ int32_t *)gmStripeBase;
         cscColPtr_ = (__gm__ const int32_t *)gmCscColPtr;
         n_ = n;
         idxBase_ = idxBase;
         stripeCount_ = stripeCount;
+        stripeStride_ = stripeStride;
         numBlocks_ = numBlocks;
     }
 
@@ -420,7 +423,7 @@ public:
         uint32_t simtThreadNum = ComputeSimtThreadNum(n_);
 
         asc_vf_call<Csr2CscStripeBaseSimtCompute>(dim3{simtThreadNum},
-            stripeBase_, cscColPtr_, n_, idxBase_, stripeCount_, numBlocks_);
+            stripeBase_, cscColPtr_, n_, idxBase_, stripeCount_, stripeStride_, numBlocks_);
     }
 
 private:
@@ -429,16 +432,17 @@ private:
     int32_t n_{0};
     int32_t idxBase_{0};
     int32_t stripeCount_{0};
+    int32_t stripeStride_{0};
     int32_t numBlocks_{0};
 };
 
 extern "C" __global__ __aicore__ void csr2csc_stripebase_kernel(
     GM_ADDR stripeBase, GM_ADDR cscColPtr,
-    int32_t n, int32_t idxBase, int32_t stripeCount, int32_t numBlocks)
+    int32_t n, int32_t idxBase, int32_t stripeCount, int32_t stripeStride, int32_t numBlocks)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
     Csr2CscStripeBaseDispatcher launcher;
-    launcher.Init(stripeBase, cscColPtr, n, idxBase, stripeCount, numBlocks);
+    launcher.Init(stripeBase, cscColPtr, n, idxBase, stripeCount, stripeStride, numBlocks);
     launcher.Process();
 }
 
@@ -452,6 +456,7 @@ extern "C" void csr2csc_stripebase_kernel_do(
     csr2csc_stripebase_kernel<<<numBlocks, 0, stream>>>(
         stripeBase, cscColPtr,
         tiling.n, tiling.idxBase, tiling.stripeCount,
+        tiling.stripeStride,
         static_cast<int32_t>(numBlocks));
 }
 
@@ -501,7 +506,7 @@ Csr2CscScatterSimtCompute(
     __gm__ ValT *cscVal,
     __gm__ int32_t *stripeCursor,
     int32_t m, int32_t n, int32_t nnz, int32_t idxBase,
-    int32_t copyValues, int32_t stripeSize)
+    int32_t copyValues, int32_t stripeSize, int32_t stripeStride)
 {
     int32_t stripe = static_cast<int32_t>(blockIdx.x);
     int64_t kStart = static_cast<int64_t>(stripe) * stripeSize;
@@ -517,7 +522,7 @@ Csr2CscScatterSimtCompute(
     int32_t row = FindScatterStartRow(csrRowPtr, m, idxBase, kFirst);
 
     // 防溢出：stripe * (n+1) 用 int64_t
-    __gm__ int32_t *cursor = stripeCursor + static_cast<int64_t>(stripe) * (n + 1);
+    __gm__ int32_t *cursor = stripeCursor + static_cast<int64_t>(stripe) * stripeStride;
     // 缓存当前行结束位置，row 前进时才重新从 GM 加载，避免内层循环每轮重读 csrRowPtr[row+1]
     int32_t rowEnd = csrRowPtr[row + 1] - idxBase;
 
@@ -547,7 +552,7 @@ public:
         GM_ADDR gmRowPtr, GM_ADDR gmColInd, GM_ADDR gmCsrVal,
         GM_ADDR gmCscRowInd, GM_ADDR gmCscVal, GM_ADDR gmStripeCursor,
         int32_t m, int32_t n, int32_t nnz, int32_t idxBase,
-        int32_t copyValues, int32_t stripeSize)
+        int32_t copyValues, int32_t stripeSize, int32_t stripeStride)
     {
         csrRowPtr_ = (__gm__ const int32_t *)gmRowPtr;
         csrColInd_ = (__gm__ const int32_t *)gmColInd;
@@ -561,6 +566,7 @@ public:
         idxBase_ = idxBase;
         copyValues_ = copyValues;
         stripeSize_ = stripeSize;
+        stripeStride_ = stripeStride;
     }
 
     __aicore__ inline void Process()
@@ -569,7 +575,7 @@ public:
         asc_vf_call<Csr2CscScatterSimtCompute<ValT>>(dim3{1},
             csrRowPtr_, csrColInd_, csrVal_,
             cscRowInd_, cscVal_, stripeCursor_,
-            m_, n_, nnz_, idxBase_, copyValues_, stripeSize_);
+            m_, n_, nnz_, idxBase_, copyValues_, stripeSize_, stripeStride_);
     }
 
 private:
@@ -585,13 +591,14 @@ private:
     int32_t idxBase_{0};
     int32_t copyValues_{0};
     int32_t stripeSize_{0};
+    int32_t stripeStride_{0};
 };
 
 extern "C" __global__ __aicore__ void csr2csc_scatter_kernel(
     GM_ADDR csrRowPtr, GM_ADDR csrColInd, GM_ADDR csrVal,
     GM_ADDR cscRowInd, GM_ADDR cscVal, GM_ADDR stripeCursor,
     int32_t m, int32_t n, int32_t nnz, int32_t idxBase,
-    int32_t copyValues, int32_t stripeSize, uint32_t valSize)
+    int32_t copyValues, int32_t stripeSize, int32_t stripeStride, uint32_t valSize)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
 
@@ -599,19 +606,19 @@ extern "C" __global__ __aicore__ void csr2csc_scatter_kernel(
         Csr2CscScatterDispatcher<int8_t> launcher;
         launcher.Init(csrRowPtr, csrColInd, csrVal,
                       cscRowInd, cscVal, stripeCursor,
-                      m, n, nnz, idxBase, copyValues, stripeSize);
+                      m, n, nnz, idxBase, copyValues, stripeSize, stripeStride);
         launcher.Process();
     } else if (valSize == sizeof(uint16_t)) {
         Csr2CscScatterDispatcher<uint16_t> launcher;
         launcher.Init(csrRowPtr, csrColInd, csrVal,
                       cscRowInd, cscVal, stripeCursor,
-                      m, n, nnz, idxBase, copyValues, stripeSize);
+                      m, n, nnz, idxBase, copyValues, stripeSize, stripeStride);
         launcher.Process();
     } else if (valSize == sizeof(float)) {
         Csr2CscScatterDispatcher<float> launcher;
         launcher.Init(csrRowPtr, csrColInd, csrVal,
                       cscRowInd, cscVal, stripeCursor,
-                      m, n, nnz, idxBase, copyValues, stripeSize);
+                      m, n, nnz, idxBase, copyValues, stripeSize, stripeStride);
         launcher.Process();
     } else {
         // host 侧 GetValSize 已校验 valType 仅支持 1/2/4 字节，此分支不可达
@@ -634,5 +641,5 @@ extern "C" void csr2csc_scatter_kernel_do(
         csrRowPtr, csrColInd, csrVal,
         cscRowInd, cscVal, stripeCursor,
         tiling.m, tiling.n, tiling.nnz, tiling.idxBase,
-        tiling.copyValues, tiling.stripeSize, tiling.valSize);
+        tiling.copyValues, tiling.stripeSize, tiling.stripeStride, tiling.valSize);
 }

@@ -80,7 +80,9 @@ static uint32_t ComputeStripeCount(int32_t nnz, int32_t n, uint32_t aivCoreNum)
         CeilDiv<uint32_t>(static_cast<uint32_t>(nnz), elementsPerStripe),
         maxBlocks);
     // workspace 上限保护：限制 stripeHist 区总大小不超过 kCsr2CscMaxStripeWorkspaceBytes
-    size_t perStripeBytes = (static_cast<size_t>(n) + 1) * sizeof(int32_t);
+    size_t rawStripeBytes = (static_cast<size_t>(n) + 1) * sizeof(int32_t);
+    size_t perStripeBytes = (rawStripeBytes + kCsr2CscWorkspaceAlignment - 1) /
+                            kCsr2CscWorkspaceAlignment * kCsr2CscWorkspaceAlignment;
     if (perStripeBytes > 0) {
         uint32_t stripeCap = static_cast<uint32_t>(
             kCsr2CscMaxStripeWorkspaceBytes / perStripeBytes);
@@ -98,7 +100,9 @@ static uint32_t ComputeStripeCount(int32_t nnz, int32_t n, uint32_t aivCoreNum)
 /// 计算 workspace 字节数：固定段（colCount）+ stripeCount 段直方图/游标
 static size_t ComputeWorkspaceBytes(int32_t n, uint32_t stripeCount)
 {
-    size_t segmentBytes = (static_cast<size_t>(n) + 1) * sizeof(int32_t);
+    size_t rawSegmentBytes = (static_cast<size_t>(n) + 1) * sizeof(int32_t);
+    size_t segmentBytes = (rawSegmentBytes + kCsr2CscWorkspaceAlignment - 1) /
+                          kCsr2CscWorkspaceAlignment * kCsr2CscWorkspaceAlignment;
     return (static_cast<size_t>(kCsr2CscWorkspaceSegments) + stripeCount) *
            segmentBytes;
 }
@@ -333,10 +337,12 @@ static aclsparseStatus_t SetupCsr2cscEx2Workspace(
 /// 计算 stripe 直方图/游标区在 workspace 中的起始 GM_ADDR
 static GM_ADDR GetStripeHistPtr(void *workspace, int32_t n)
 {
+    size_t rawSegmentBytes = (static_cast<size_t>(n) + 1) * sizeof(int32_t);
+    size_t segmentBytes = (rawSegmentBytes + kCsr2CscWorkspaceAlignment - 1) /
+                          kCsr2CscWorkspaceAlignment * kCsr2CscWorkspaceAlignment;
     return reinterpret_cast<GM_ADDR>(
         static_cast<uint8_t *>(workspace) +
-        static_cast<size_t>(kCsr2CscWorkspaceSegments) *
-        (static_cast<size_t>(n) + 1) * sizeof(int32_t));
+        static_cast<size_t>(kCsr2CscWorkspaceSegments) * segmentBytes);
 }
 
 // Kernel 1 (CountCols): 遍历 csrColInd，统计每 stripe 列直方图（不再写 colCount）
@@ -351,6 +357,10 @@ static void LaunchCountCols(
     tiling.idxBase = baseVal;
     tiling.stripeCount = static_cast<int32_t>(numBlocks);
     tiling.stripeSize = stripeSize;
+    size_t rawSegmentBytes = (static_cast<size_t>(n) + 1) * sizeof(int32_t);
+    tiling.stripeStride = static_cast<int32_t>((rawSegmentBytes +
+        kCsr2CscWorkspaceAlignment - 1) / kCsr2CscWorkspaceAlignment *
+        kCsr2CscWorkspaceAlignment / sizeof(int32_t));
     csr2csc_count_kernel_do(gmColInd, gmStripeHist, tiling, numBlocks, stream);
     OP_LOGD("aclsparseCsr2cscEx2", "Kernel 1 (CountCols) launched, blocks=%u", numBlocks);
 }
@@ -363,6 +373,10 @@ static void LaunchSumStripeHist(
     Csr2CscSumStripeHistTilingData tiling{};
     tiling.n = n;
     tiling.stripeCount = static_cast<int32_t>(stripeCount);
+    size_t rawSegmentBytes = (static_cast<size_t>(n) + 1) * sizeof(int32_t);
+    tiling.stripeStride = static_cast<int32_t>((rawSegmentBytes +
+        kCsr2CscWorkspaceAlignment - 1) / kCsr2CscWorkspaceAlignment *
+        kCsr2CscWorkspaceAlignment / sizeof(int32_t));
     csr2csc_sum_stripe_hist_kernel_do(gmStripeHist, gmWorkspace, tiling, numBlocks, stream);
     OP_LOGD("aclsparseCsr2cscEx2",
             "Kernel 1.5 (SumStripeHist) launched, blocks=%u", numBlocks);
@@ -389,6 +403,10 @@ static void LaunchStripeBase(
     tiling.n = n;
     tiling.idxBase = baseVal;
     tiling.stripeCount = static_cast<int32_t>(numBlocks);
+    size_t rawSegmentBytes = (static_cast<size_t>(n) + 1) * sizeof(int32_t);
+    tiling.stripeStride = static_cast<int32_t>((rawSegmentBytes +
+        kCsr2CscWorkspaceAlignment - 1) / kCsr2CscWorkspaceAlignment *
+        kCsr2CscWorkspaceAlignment / sizeof(int32_t));
     csr2csc_stripebase_kernel_do(gmStripeHist, gmCscColPtr, tiling, numBlocks, stream);
     OP_LOGD("aclsparseCsr2cscEx2", "Kernel 3 (StripeBase) launched, blocks=%u", numBlocks);
 }
@@ -409,6 +427,10 @@ static void LaunchScatter(
     tiling.copyValues = copyVal;
     tiling.stripeSize = stripeSize;
     tiling.valSize = valSize;
+    size_t rawSegmentBytes = (static_cast<size_t>(n) + 1) * sizeof(int32_t);
+    tiling.stripeStride = static_cast<int32_t>((rawSegmentBytes +
+        kCsr2CscWorkspaceAlignment - 1) / kCsr2CscWorkspaceAlignment *
+        kCsr2CscWorkspaceAlignment / sizeof(int32_t));
     csr2csc_scatter_kernel_do(
         gmRowPtr, gmColInd, gmCsrVal,
         gmCscRowInd, gmCscVal, gmStripeHist,

@@ -39,6 +39,11 @@ constexpr uint32_t kCsr2CscWarpSize = 32;
 /// 段 1 起为 stripe 直方图/游标区（stripeCount 段，每段 (n+1) 个 int32）
 constexpr uint32_t kCsr2CscWorkspaceSegments = 1;
 
+/// GM segment alignment.  SIMT kernels may access each stripe segment with
+/// vector-width transactions, so every segment (including its stride) must
+/// start on a 32-byte boundary.
+constexpr size_t kCsr2CscWorkspaceAlignment = 32;
+
 /// Stripe 直方图区 workspace 上限（字节）。当 n 较大时，每 stripe 需要 (n+1)×sizeof(int32_t)
 /// 空间，stripeCount 过大会导致：(1) workspace 过大；(2) StripeBase kernel 复杂度
 /// O(n × stripeCount) 过高。本常量限制 stripeHist 区总大小，使大 n 场景自动退化为较少
@@ -63,6 +68,7 @@ struct Csr2CscCountTilingData {
     int32_t idxBase;     ///< 索引基值 (0 或 1)
     int32_t stripeCount; ///< Scatter 分段数（stripe 直方图段数）
     int32_t stripeSize;  ///< 每 stripe 覆盖的 nnz 元素数
+    int32_t stripeStride; ///< stripeHist 每段的 int32 元素数（含对齐填充）
 };
 
 /// Kernel 1.5 (SumStripeHist) TilingData
@@ -74,6 +80,7 @@ struct Csr2CscCountTilingData {
 struct Csr2CscSumStripeHistTilingData {
     int32_t n;           ///< CSR 列数 / CSC 行数
     int32_t stripeCount; ///< Scatter 分段数
+    int32_t stripeStride; ///< stripeHist 每段的 int32 元素数（含对齐填充）
 };
 
 /// Kernel 2 (PrefixSum) TilingData
@@ -87,6 +94,7 @@ struct Csr2CscStripeBaseTilingData {
     int32_t n;           ///< CSR 列数 / CSC 行数
     int32_t idxBase;     ///< 索引基值 (0 或 1)
     int32_t stripeCount; ///< Scatter 分段数
+    int32_t stripeStride; ///< stripeHist 每段的 int32 元素数（含对齐填充）
 };
 
 /// Kernel 4 (Scatter) TilingData
@@ -98,6 +106,7 @@ struct Csr2CscScatterTilingData {
     int32_t copyValues; ///< kCsr2CscSymbolic=仅结构, kCsr2CscNumeric=结构+值
     int32_t stripeSize; ///< 每 stripe 覆盖的 nnz 元素数
     uint32_t valSize;   ///< 值类型字节数 (1/2/4)
+    int32_t stripeStride; ///< stripeHist 每段的 int32 元素数（含对齐填充）
     int32_t reserved = 0; ///< 保留字段，补齐到 32 字节（8 字节对齐）
 };
 
